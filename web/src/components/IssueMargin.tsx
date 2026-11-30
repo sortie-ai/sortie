@@ -6,7 +6,7 @@ import { ExternalLinkIcon } from "@/components/icons";
 import { BudgetMeter, FigureLine } from "@/components/BudgetMeter";
 import { NotedFigure } from "@/components/NotedFigure";
 import { Pair, Pairs, Panel } from "@/components/Panel";
-import { NameText } from "@/components/NameText";
+import { NameStandIn, NameText } from "@/components/NameText";
 import { Parts } from "@/components/Parts";
 import { ServedText } from "@/components/ServedText";
 import { StateBadge } from "@/components/StateBadge";
@@ -23,6 +23,7 @@ import { budgetOf, moneyBudgetFigure } from "@/lib/budget";
 import { cn } from "@/lib/cn";
 import {
   LABEL_CACHE_HIT_RATE,
+  MODEL_AGENT_DEFAULT,
   NOT_MEASURED,
   TOKENS_LOWER_BOUND,
   issueCostFigure,
@@ -54,6 +55,7 @@ import type {
   NextOutcomeResponse,
   PendingReactionResponse,
   RunResponse,
+  RunningEntryResponse,
   StateResponse,
 } from "@/api/types.gen";
 import type { KindValues } from "@/components/TokenKinds";
@@ -654,24 +656,36 @@ function BudgetPanel({ detail, state, chained }: BudgetPanelProps) {
   );
 }
 
+/** The issue's running entry while it runs, else its last run: the one record its agent, model and effort are read from, so a session that has not reported its model never borrows the previous run's. */
+export function agentRecordOf(
+  detail: IssueDetailResponse,
+): RunningEntryResponse | RunResponse | undefined {
+  return detail.running ?? detail.history?.runs?.[0];
+}
+
+/** The model the agent record reports, else the one it was configured with; undefined when it has neither. */
+export function modelNameOf(detail: IssueDetailResponse): string | undefined {
+  const record = agentRecordOf(detail);
+  return record?.model_name || record?.configured_model || undefined;
+}
+
 function agentOf(detail: IssueDetailResponse): ReactNode {
-  const kind = detail.running?.agent_kind ?? detail.history?.runs?.[0]?.agent_kind;
+  const kind = agentRecordOf(detail)?.agent_kind;
   return kind ? <NameText name={kind} label={agentLabel(kind)} /> : undefined;
 }
 
 function modelOf(detail: IssueDetailResponse): ReactNode {
-  const { running } = detail;
-  const last = detail.history?.runs?.[0];
-  const model =
-    running?.model_name || running?.configured_model || last?.model_name || last?.configured_model;
-  return model ? <NameText name={model} label={modelLabel(model)} /> : "agent default";
+  const model = modelNameOf(detail);
+  return model ? (
+    <NameText name={model} label={modelLabel(model)} />
+  ) : (
+    <NameStandIn text={MODEL_AGENT_DEFAULT} />
+  );
 }
 
 // Only an agent that takes a reasoning effort carries one, so an empty value shows no row.
 function effortOf(detail: IssueDetailResponse): string | undefined {
-  return (
-    detail.running?.configured_effort || detail.history?.runs?.[0]?.configured_effort || undefined
-  );
+  return agentRecordOf(detail)?.configured_effort || undefined;
 }
 
 function ruleOf(detail: IssueDetailResponse): string | undefined {
@@ -723,7 +737,9 @@ function RoutePanel({ detail, position }: RoutePanelProps) {
         {agent === undefined ? undefined : <Pair label="Agent">{agent}</Pair>}
         {agent === undefined ? undefined : <Pair label="Model">{modelOf(detail)}</Pair>}
         {agent === undefined || effort === undefined ? undefined : (
-          <Pair label="Effort">{effort}</Pair>
+          <Pair label="Effort">
+            <NameText name={effort} />
+          </Pair>
         )}
       </Pairs>
     </Panel>
