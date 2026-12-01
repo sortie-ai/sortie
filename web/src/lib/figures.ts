@@ -62,6 +62,7 @@ export const LABEL_AGENT_REPORTED = "Agent reported";
 export const LABEL_PRICED_FROM = "Priced from";
 export const LABEL_MODEL = "Model";
 export const MODEL_NOT_REPORTED = "not reported";
+export const MODEL_AGENT_DEFAULT = "agent default";
 
 export const UNMEASURED_ENDED_EARLY =
   "The run ended before the agent reported any usage. It will not be measured later, and nothing needs doing on your side.";
