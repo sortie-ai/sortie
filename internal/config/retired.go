@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -195,6 +196,12 @@ type retiredGroup struct {
 	record   AgentKindConversion
 
 	ruleBlocks []ruleBlockConversion
+
+	// topBlock is the top-level replacement block once rewriteRetiredGroup
+	// has run, and nil when that block is not a mapping. added lists, in
+	// ascending order, the keys the conversion put into it.
+	topBlock map[string]any
+	added    []string
 }
 
 // ruleBlockConversion is one dispatch rule's settings block for a
@@ -205,6 +212,13 @@ type ruleBlockConversion struct {
 	settings map[string]any
 	local    registry.AgentConversion
 	remote   registry.AgentConversion
+
+	// block is the rule's replacement block once rewriteRuleBlocks has
+	// run, and nil when it is not a mapping. overrides lists, in ascending
+	// order, the keys written into it with a value that differs from the
+	// top-level replacement block's.
+	block     map[string]any
+	overrides []string
 }
 
 func (c ruleBlockConversion) conversionFor(remote bool) registry.AgentConversion {
@@ -298,9 +312,9 @@ func convertRetiredAgents(raw, extensions map[string]any, lookup RetiredAgentLoo
 
 	advisories := make([]Advisory, len(groups))
 	for i, group := range groups {
-		advisories[i] = retiredAgentAdvisory(group, remote, group.kind == defaultKind)
 		rewriteRetiredGroup(raw, extensions, group, remote)
 		rewriteRuleBlocks(group, remote)
+		advisories[i] = retiredAgentAdvisory(group, remote, group.kind == defaultKind)
 	}
 	return records, advisories, nil
 }
@@ -431,8 +445,8 @@ func commandsEqual(a, b domain.AgentCommand) bool {
 }
 
 // rewriteRetiredGroup points every reference of the group at the
-// replacement kind, removes the retired kind's settings block, and
-// merges the conversion's settings into the replacement block.
+// replacement kind, removes the retired kind's settings block, and, when the
+// conversion governs sessions, merges its settings into the replacement block.
 func rewriteRetiredGroup(raw, extensions map[string]any, group *retiredGroup, remote bool) {
 	replacement := group.decl.Replacement
 	for _, ref := range group.refs {
@@ -457,19 +471,28 @@ func rewriteRetiredGroup(raw, extensions map[string]any, group *retiredGroup, re
 	if !isMapping {
 		return
 	}
-	for key, value := range group.conversionFor(remote).Settings {
-		if _, has := block[key]; !has {
-			block[key] = value
+	group.topBlock = block
+	if !group.record.governs() {
+		return
+	}
+	settings := group.conversionFor(remote).Settings
+	for _, key := range maputil.SortedKeys(settings) {
+		if _, has := block[key]; has {
+			continue
 		}
+		block[key] = settings[key]
+		group.added = append(group.added, key)
 	}
 }
 
 // rewriteRuleBlocks replaces each converted rule's retired-kind block with
 // the conversion merged into its replacement-kind block, keeping keys the
-// rule already sets.
+// rule already sets. A key the top-level block gained that the rule's own
+// settings drop is written as null, so the rule does not inherit it.
 func rewriteRuleBlocks(group *retiredGroup, remote bool) {
 	replacement := group.decl.Replacement
-	for _, converted := range group.ruleBlocks {
+	for i := range group.ruleBlocks {
+		converted := &group.ruleBlocks[i]
 		rule := converted.rule
 		registerCredentialLeaves(fmt.Sprintf("dispatch.rules[%d]", converted.index), map[string]any{group.kind: rule[group.kind]}, false)
 		delete(rule, group.kind)
@@ -483,11 +506,34 @@ func rewriteRuleBlocks(group *retiredGroup, remote bool) {
 		if !isMapping {
 			continue
 		}
-		for key, value := range converted.conversionFor(remote).Settings {
+		converted.block = block
+		if !group.record.governs() {
+			continue
+		}
+
+		own := converted.conversionFor(remote).Settings
+		var written []string
+		for _, key := range maputil.SortedKeys(own) {
 			if _, has := block[key]; !has {
-				block[key] = value
+				block[key] = own[key]
+				written = append(written, key)
 			}
 		}
+		for _, key := range group.added {
+			_, kept := own[key]
+			_, has := block[key]
+			if !kept && !has {
+				block[key] = nil
+				written = append(written, key)
+			}
+		}
+		for _, key := range written {
+			if top, held := group.topBlock[key]; held && reflect.DeepEqual(top, block[key]) {
+				continue
+			}
+			converted.overrides = append(converted.overrides, key)
+		}
+		slices.Sort(converted.overrides)
 	}
 }
 
@@ -513,11 +559,16 @@ func retiredAgentAdvisory(group *retiredGroup, remote, wasDefault bool) Advisory
 			credentials = fmt.Sprintf(", and a remote launch carries %s as agent kind %q did", names, record.Kind)
 			passenv = fmt.Sprintf(" and list %s under worker.ssh_pass_env", names)
 		}
-		remedy := fmt.Sprintf("agent kind %q launches this invocation only as the default agent kind, with it in agent.command%s", record.Replacement, passenv)
-		if wasDefault {
-			remedy = fmt.Sprintf("name agent kind %q where the workflow names %q and give it this invocation in agent.command%s", record.Replacement, record.Kind, passenv)
+		settings := group.describeSettings()
+		settingsRemedy := ""
+		if settings != "" {
+			settingsRemedy = " and the settings above"
 		}
-		text = prefix + "its sessions launch " + describeLaunch(conv, group.command) + credentials + describeDropped(record.Kind, group.settings, conv.Carried, group.droppedRuleKeys(remote)) + "." + suffix + remedy
+		remedy := fmt.Sprintf("agent kind %q launches this invocation only as the default agent kind, with it in agent.command%s%s", record.Replacement, settingsRemedy, passenv)
+		if wasDefault {
+			remedy = fmt.Sprintf("name agent kind %q where the workflow names %q and give it this invocation in agent.command%s%s", record.Replacement, record.Kind, settingsRemedy, passenv)
+		}
+		text = prefix + "its sessions launch " + describeLaunch(conv, group.command) + settings + credentials + describeDropped(record.Kind, group.settings, conv.Carried, group.droppedRuleKeys(remote)) + "." + suffix + remedy
 	}
 
 	return Advisory{
@@ -528,6 +579,59 @@ func retiredAgentAdvisory(group *retiredGroup, remote, wasDefault bool) Advisory
 			slog.String("agent_kind", record.Kind),
 			slog.String("replacement_kind", record.Replacement),
 		},
+	}
+}
+
+// describeSettings lists the settings the conversion set in the top-level
+// replacement block and, per converted rule, in the rule's block where they
+// differ from it, as a clause that opens with " with ". It is empty when the
+// conversion set none.
+func (g *retiredGroup) describeSettings() string {
+	replacement := g.decl.Replacement
+	leaves := settingLeaves(replacement, g.topBlock, g.added)
+	for _, converted := range g.ruleBlocks {
+		prefix := fmt.Sprintf("dispatch.rules[%d].%s", converted.index, replacement)
+		leaves = append(leaves, settingLeaves(prefix, converted.block, converted.overrides)...)
+	}
+	if len(leaves) == 0 {
+		return ""
+	}
+	return " with " + strings.Join(leaves, ", ")
+}
+
+// settingLeaves describes every non-mapping leaf of block under keys as
+// "<prefix>.<path> set to <value>", in ascending order of the dotted path.
+func settingLeaves(prefix string, block map[string]any, keys []string) []string {
+	leaves := make(map[string]any)
+	for _, key := range keys {
+		collectLeaves(key, block[key], leaves)
+	}
+	described := make([]string, 0, len(leaves))
+	for _, path := range maputil.SortedKeys(leaves) {
+		described = append(described, fmt.Sprintf("%s.%s set to %s", prefix, path, formatSettingValue(leaves[path])))
+	}
+	return described
+}
+
+func collectLeaves(path string, value any, leaves map[string]any) {
+	nested, isMapping := value.(map[string]any)
+	if !isMapping {
+		leaves[path] = value
+		return
+	}
+	for key, inner := range nested {
+		collectLeaves(path+"."+key, inner, leaves)
+	}
+}
+
+func formatSettingValue(value any) string {
+	switch v := value.(type) {
+	case nil:
+		return "null"
+	case string:
+		return strconv.Quote(v)
+	default:
+		return fmt.Sprintf("%v", v)
 	}
 }
 

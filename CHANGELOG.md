@@ -16,6 +16,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Every route of the JSON API and the health endpoints, with its parameters, status codes, and response bodies, is now described in `docs/openapi.json`, an OpenAPI 3.2 document that replaces the JSON Schema file of response bodies. ([#1493](https://github.com/sortie-ai/sortie/issues/1493))
 
+### Deprecated
+
+- When a later release removes the deprecated `copilot-cli` agent kind, a workflow still naming it keeps running for one more release on `agent-client-protocol` with `copilot --acp`, the same tool approval, and the options that route can carry, still passing `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, and `GITHUB_TOKEN` to SSH workers. `sortie validate` and each run warn once with the command and settings to write instead and the options left behind, such as `max_autopilot_continues`, `mcp_config`, and `no_custom_instructions`. ([#1598](https://github.com/sortie-ai/sortie/issues/1598))
+
 ### Fixed
 
 - The status instructions Sortie adds to the first prompt of a run now open with their own `## Report your status` heading, so they no longer read as part of the last Sortie tool listed or of the workflow template's last section. ([#1647](https://github.com/sortie-ai/sortie/issues/1647))
