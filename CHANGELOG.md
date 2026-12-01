@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Every GitHub release now carries the OpenAPI description of the JSON API as `openapi.json`, so a client can fetch the description of the newest release from `https://github.com/sortie-ai/sortie/releases/latest/download/openapi.json` and that of any release from `https://github.com/sortie-ai/sortie/releases/download/<tag>/openapi.json`. ([#1669](https://github.com/sortie-ai/sortie/issues/1669))
 - Dashboard: History run rows and the session view's Details now show the reasoning effort a run was configured with, and every History run with an agent names its model under the agent, `agent default` when the run has neither a configured nor a reported model. ([#1651](https://github.com/sortie-ai/sortie/issues/1651))
+- Dashboard: on a Pipeline with more than 24 issues, the issue keys listed on each collapsed group are links to the issue pages, so an issue opens with one click or in a new tab, and a click elsewhere on the group still opens or closes it. ([#1649](https://github.com/sortie-ai/sortie/issues/1649))
 
 ### Changed
 
