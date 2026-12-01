@@ -1,4 +1,5 @@
 import { Collapsible } from "@base-ui/react/collapsible";
+import { useId } from "react";
 
 import { ChevronDownIcon } from "@/components/icons";
 import { IssueTitleLink } from "@/components/IssueTitleLink";
@@ -117,34 +118,52 @@ export function StationGroup({
 }: StationGroupProps) {
   const needing = lanes.filter((lane) => lane.marker === "needs").length;
   const needsWord = pluralVerb(needing, ["issue", "issues"], ["needs", "need"]);
+  const id = useId();
+  const nameId = `${id}-name`;
+  const countId = `${id}-count`;
+  const wordId = `${id}-word`;
 
   return (
     <li>
       <Collapsible.Root open={isOpen} onOpenChange={onOpenChange}>
-        <Collapsible.Trigger
+        <div
           className={cn(
             laneGridStyles(),
-            "w-full cursor-pointer border-b border-line py-sm text-left transition-colors duration-(--duration-feedback) hover:bg-item-hover hover:[--ground:var(--color-item-hover)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring active:bg-item-selected active:[--ground:var(--color-item-selected)]",
+            "relative border-b border-line py-sm transition-colors duration-(--duration-feedback) hover:bg-item-hover hover:[--ground:var(--color-item-hover)] active:bg-item-selected active:[--ground:var(--color-item-selected)]",
             needing > 0 && ATTENTION_EDGE,
           )}
         >
-          <span className="flex min-w-0 flex-wrap items-baseline gap-x-sm [grid-area:ident]">
+          <Collapsible.Trigger
+            aria-labelledby={`${nameId} ${countId} ${wordId}`}
+            className="absolute inset-0 cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring"
+          />
+          <span
+            aria-hidden="true"
+            className="flex min-w-0 flex-wrap items-baseline gap-x-sm [grid-area:ident]"
+          >
             <ChevronDownIcon
               className={cn(
-                "self-center transition-transform duration-(--duration-feedback)",
+                "pointer-events-none self-center transition-transform duration-(--duration-feedback)",
                 !isOpen && "-rotate-90",
               )}
             />
-            <span className="font-medium text-ink">{station.label}</span>
-            <span className="text-body-sm text-ink-muted">
+            <span id={nameId} className="font-medium text-ink">
+              {station.label}
+            </span>
+            <span id={countId} className="text-body-sm text-ink-muted">
               {plural(lanes.length, "issue", "issues")}
               {needing > 0 ? `, ${needsWord.count} ${needsWord.verb} attention` : undefined}
             </span>
           </span>
           <Parts
-            className="py-xxs text-body-sm text-ink-body tabular-nums [grid-area:trk]"
+            // The 4px ring of a key stands outside its link, so the clip edge moves out as far; cn joins classes without merging, hence the !.
+            className="-mx-xxs max-w-none! px-xxs py-xxs text-body-sm text-ink-body tabular-nums [grid-area:trk]"
             parts={[
-              ...lanes.slice(0, GROUP_KEY_LIMIT).map((lane) => lane.displayKey),
+              ...lanes.slice(0, GROUP_KEY_LIMIT).map((lane) => (
+                <span key={lane.issueId} className="relative z-(--z-raised)">
+                  <IssueTitleLink identifier={lane.identifier}>{lane.displayKey}</IssueTitleLink>
+                </span>
+              )),
               ...(lanes.length > GROUP_KEY_LIMIT
                 ? [
                     <span
@@ -155,10 +174,14 @@ export function StationGroup({
                 : []),
             ]}
           />
-          <span className="text-right text-body-sm text-ink-muted [grid-area:snt] max-md:text-left">
+          <span
+            id={wordId}
+            aria-hidden="true"
+            className="text-right text-body-sm text-ink-muted [grid-area:snt] max-md:text-left"
+          >
             {isOpen ? "Hide lanes" : "Show lanes"}
           </span>
-        </Collapsible.Trigger>
+        </div>
         <Collapsible.Panel>
           <ul>
             {lanes.map((lane) => (
