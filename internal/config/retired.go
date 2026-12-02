@@ -578,6 +578,7 @@ func retiredAgentAdvisory(group *retiredGroup, remote, wasDefault bool) Advisory
 		Attrs: []slog.Attr{
 			slog.String("agent_kind", record.Kind),
 			slog.String("replacement_kind", record.Replacement),
+			slog.String("detail", text),
 		},
 	}
 }

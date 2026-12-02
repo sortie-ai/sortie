@@ -645,7 +645,7 @@ func TestRetiredConversion_Advisory(t *testing.T) {
 			if got.Text != tt.want {
 				t.Errorf("Advisory.Text = %q, want %q", got.Text, tt.want)
 			}
-			wantAttrs := []slog.Attr{slog.String("agent_kind", retiredKind), slog.String("replacement_kind", replacementKind)}
+			wantAttrs := []slog.Attr{slog.String("agent_kind", retiredKind), slog.String("replacement_kind", replacementKind), slog.String("detail", tt.want)}
 			if len(got.Attrs) != len(wantAttrs) {
 				t.Fatalf("Advisory.Attrs = %v, want %v", got.Attrs, wantAttrs)
 			}
@@ -905,8 +905,8 @@ func TestRetiredConversion_RuleBlockConvertsWithItsKind(t *testing.T) {
 				t.Errorf("Advisories() = %+v, want one whose text contains %q", advisories, tt.wantInAdvisory)
 			}
 			resolved := ResolveAgentSettings(cfg, SettingsSelection{Kind: replacementKind, RuleName: "r"}, "")
-			if got, _ := resolved.Passthrough["tier"].(string); got != tt.wantTier {
-				t.Errorf("ResolveAgentSettings(rule r).Passthrough[%q] = %q, want %q", "tier", got, tt.wantTier)
+			if got, present := resolved.Passthrough["tier"]; present != (tt.wantTier != "") || present && got != tt.wantTier {
+				t.Errorf("ResolveAgentSettings(rule r).Passthrough[%q] = %v (present %t), want %q and absent when empty", "tier", got, present, tt.wantTier)
 			}
 		})
 	}
