@@ -397,6 +397,11 @@ func (g *retiredGroup) droppedRuleKeys(remote bool) []string {
 	for _, block := range g.ruleBlocks {
 		carried := block.conversionFor(remote).Carried
 		for _, key := range maputil.SortedKeys(block.settings) {
+			// A null key removes the inherited value before the conversion runs,
+			// so the conversion has nothing of it left to carry.
+			if block.settings[key] == nil {
+				continue
+			}
 			if !slices.Contains(carried, key) {
 				dropped = append(dropped, fmt.Sprintf("dispatch.rules[%d].%s.%s", block.index, g.kind, key))
 			}

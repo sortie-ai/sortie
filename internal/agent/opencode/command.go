@@ -260,7 +260,6 @@ func buildPermissionPolicy(pt passthroughConfig) (permissionPolicy, bool) {
 	for _, key := range pt.AllowedTools {
 		allowed[key] = struct{}{}
 		policy[key] = permissionAllow
-		logUnknownPermissionKey(key)
 	}
 
 	if len(pt.AllowedTools) > 0 {
@@ -274,7 +273,6 @@ func buildPermissionPolicy(pt passthroughConfig) (permissionPolicy, bool) {
 
 	for _, key := range pt.DeniedTools {
 		policy[key] = permissionDeny
-		logUnknownPermissionKey(key)
 	}
 
 	return policy, true
@@ -343,16 +341,30 @@ type inlineCompaction struct {
 // the JSON encoder orders map keys bytewise, which puts "*" ahead of every
 // tool name, so each rule the lists produce still decides its own key.
 func buildInlineConfig(pt passthroughConfig, mcp []byte) (string, error) {
-	policy, _ := buildPermissionPolicy(pt)
-	if !pt.DangerousSkipPermissions {
-		if policy == nil {
-			policy = permissionPolicy{}
-		}
-		if _, decided := policy["*"]; !decided {
-			policy["*"] = permissionDeny
-		}
+	for _, key := range pt.AllowedTools {
+		logUnknownPermissionKey(key)
 	}
-	return marshalInlineConfig(pt, policy, mcp)
+	for _, key := range pt.DeniedTools {
+		logUnknownPermissionKey(key)
+	}
+	return marshalInlineConfig(pt, workingPermissionPolicy(pt), mcp)
+}
+
+// workingPermissionPolicy returns the policy a working turn's document
+// carries, and nil when neither the tool lists nor a false
+// dangerously_skip_permissions call for one. It logs nothing.
+func workingPermissionPolicy(pt passthroughConfig) permissionPolicy {
+	policy, _ := buildPermissionPolicy(pt)
+	if pt.DangerousSkipPermissions {
+		return policy
+	}
+	if policy == nil {
+		policy = permissionPolicy{}
+	}
+	if _, decided := policy["*"]; !decided {
+		policy["*"] = permissionDeny
+	}
+	return policy
 }
 
 // buildVerificationInlineConfig denies every tool because the runtime offers no

@@ -33,8 +33,6 @@ import (
 	"github.com/sortie-ai/sortie/internal/registry"
 )
 
-const defaultCommand = "opencode"
-
 // usageSources: each step_finish report carries one request's token counts,
 // and the session export holds the counts per model for every finished
 // message. Older releases usually drop the report of the turn's final text
@@ -55,7 +53,7 @@ func init() {
 		ValidateAgentConfig:   validateConfig,
 		MCPDialect:            registry.MCPDialectMCPMemberJSON,
 		UsageSources:          usageSources,
-		CredentialEnv:         registry.DeclareCredentialEnv(),
+		CredentialEnv:         credentialEnv,
 		Deprecation:           &registry.AgentDeprecation{Replacement: "agent-client-protocol"},
 		EffortForwarding:      registry.EffortForwarded,
 		UsageLimitRecognition: registry.UsageLimitRecognized,
