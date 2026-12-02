@@ -57,16 +57,19 @@ func TestCancelledTurnRecordsSpendOccurred(t *testing.T) {
 	tests := []struct {
 		name                 string
 		update               string
+		updateEvent          domain.AgentEventType
 		wantSpendUnaccounted bool
 	}{
 		{
 			name:                 "a cancelled turn that streamed assistant text is spend of an unknown amount",
 			update:               `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"partial"}}`,
+			updateEvent:          domain.EventNotification,
 			wantSpendUnaccounted: true,
 		},
 		{
 			name:                 "a cancelled turn that only saw a plan is not spend",
 			update:               `{"sessionUpdate":"plan","entries":[{"content":"Look","priority":"high","status":"pending"}]}`,
+			updateEvent:          domain.EventOtherMessage,
 			wantSpendUnaccounted: false,
 		},
 	}
@@ -81,12 +84,13 @@ func TestCancelledTurnRecordsSpendOccurred(t *testing.T) {
 
 			ctx, cancel := context.WithCancel(context.Background())
 			var events []domain.AgentEvent
-			outcomeCh := runTurnAsyncCtx(ctx, state, domain.RunTurnParams{Prompt: "go", OnEvent: collectEvents(&events)})
+			onEvent, observed := eventBarrier(&events, tt.updateEvent)
+			outcomeCh := runTurnAsyncCtx(ctx, state, domain.RunTurnParams{Prompt: "go", OnEvent: onEvent})
 
 			promptID := out.awaitMethod(t, methodSessionPrompt)
 			sendLine(t, inPw, `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-test","update":`+
 				tt.update+`}}`)
-			awaitPumpObserved(t, state)
+			waittest.Receive(t, observed, "the update to reach the pump")
 			cancel()
 			out.awaitMethod(t, methodSessionCancel)
 			respondLine(t, inPw, promptID, promptResponse{StopReason: stopReasonCancelled})
@@ -150,15 +154,23 @@ const modelReachedMarker = "model-reached"
 // chunkBarrier relies on the pump recording that the turn reached the model
 // before it emits a chunk's liveness notification.
 func chunkBarrier(events *[]domain.AgentEvent) (func(domain.AgentEvent), <-chan struct{}) {
-	reached := make(chan struct{})
+	return eventBarrier(events, domain.EventNotification)
+}
+
+// eventBarrier closes its channel on the first event of the given type that
+// carries no message, the form the pump emits for a streamed update. A control
+// message put on the inbox proves nothing here: it can overtake a wire line the
+// reader has not queued yet.
+func eventBarrier(events *[]domain.AgentEvent, eventType domain.AgentEventType) (func(domain.AgentEvent), <-chan struct{}) {
+	observed := make(chan struct{})
 	var once sync.Once
 	collect := collectEvents(events)
 	return func(ev domain.AgentEvent) {
 		collect(ev)
-		if ev.Type == domain.EventNotification && ev.Message == "" {
-			once.Do(func() { close(reached) })
+		if ev.Type == eventType && ev.Message == "" {
+			once.Do(func() { close(observed) })
 		}
-	}, reached
+	}, observed
 }
 
 func sendModelReachedChunk(t *testing.T, w io.Writer) {
@@ -176,16 +188,6 @@ func modelReachedTurn(t *testing.T, state *sessionState, inPw io.Writer, out *ou
 	sendModelReachedChunk(t, inPw)
 	waittest.Receive(t, reached, "the turn's assistant chunk to reach the pump")
 	return promptID, outcomeCh
-}
-
-// awaitPumpObserved relies on the inbox's single order: the pump answers this
-// control message only after every item queued before it.
-func awaitPumpObserved(t *testing.T, state *sessionState) {
-	t.Helper()
-
-	done := make(chan struct{})
-	state.inbox.Put(pumpItem{control: &pumpControl{answerOpen: done}})
-	waittest.Receive(t, done, "the pump to drain its inbox")
 }
 
 func countTokenUsageEvents(events []domain.AgentEvent) int {
