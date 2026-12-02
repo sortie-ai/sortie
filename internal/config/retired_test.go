@@ -614,6 +614,12 @@ func TestRetiredConversion_Advisory(t *testing.T) {
 				`agent kind "modern" launches this invocation only as the default agent kind, with it in agent.command` + remedySettings + ` and list LEGACY_KEY under worker.ssh_pass_env`,
 		},
 		{
+			name: "rule block key written as null is not listed as not carried",
+			raw:  retiredRuleRaw(plainKind, retiredRule(true, map[string]any{"tier": nil}), map[string]any{"model": "m1", "tier": "t1"}, nil),
+			want: `agent kind "legacy" was removed, so this configuration was converted to agent kind "modern" (dispatch.rules[0].agent); its sessions launch "legacy-cli serve --model m1"` + localSettings + `, modern.tier set to "t1", dispatch.rules[0].modern.tier set to null` + tail +
+				`agent kind "modern" launches this invocation only as the default agent kind, with it in agent.command` + remedySettings,
+		},
+		{
 			name: "replacement already the default kind",
 			raw: map[string]any{
 				"agent":     map[string]any{"kind": replacementKind, "command": "modern-cmd"},
