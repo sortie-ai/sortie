@@ -1,3 +1,7 @@
+// Package opencode declares the retirement of the agent kind "opencode".
+// A workflow naming that kind converts at load onto agent-client-protocol,
+// launching the acp entry point of the same executable, and the package
+// registers no adapter.
 package opencode
 
 import (
@@ -36,8 +40,9 @@ type convertedDocument struct {
 // convertRetired maps the opencode command and settings onto the protocol
 // entry point of the same executable. Every setting rides in the
 // replacement block, because that entry point takes none as a switch. The
-// block approves tool calls only where the kind did, and a setting the kind's
-// validator refused faults here too.
+// block approves tool calls unless dangerously_skip_permissions is false.
+// A wrong-typed setting, overlapping tool lists, and effort beside variant
+// each return a fault.
 func convertRetired(in registry.AgentConversionInput) (registry.AgentConversion, *registry.AgentConversionFault) {
 	settings := in.Settings
 	if settings == nil {
@@ -90,7 +95,7 @@ func convertRetired(in registry.AgentConversionInput) (registry.AgentConversion,
 	if pt.DangerousSkipPermissions {
 		block["permissions"] = "approve-all"
 	}
-	// A value that is not a string reads as no path, as it does at launch.
+	// A value that is not a string reads as no path.
 	if path, _ := typeutil.StringField(settings, "mcp_config"); path != "" {
 		block["mcp_config"] = path
 	}
