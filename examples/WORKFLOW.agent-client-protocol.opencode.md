@@ -49,34 +49,6 @@ server:
   port: 8642
 ---
 
-{{/* Sortie sample workflow, GitHub Issues + OpenCode (Agent Client Protocol).
-
-     Required env vars:
-       GITHUB_TOKEN          Fine-grained PAT with Issues read/write
-                             permission for the tracker adapter.
-       SORTIE_GITHUB_PROJECT Repository in owner/repo format.
-       SORTIE_REPO_URL       Git clone URL for the repository.
-
-     Optional:
-       SORTIE_WORKSPACE_ROOT Base directory for per-issue workspaces
-                             (defaults to system temp).
-
-     OpenCode-specific constraints on this route:
-       1. Install with: npm install -g @opencode/cli (measured on v2.1.4).
-       2. The acp subcommand is the only entry point used.
-       3. Authenticate first with: opencode auth login
-       4. acp has no posture switch; permissions: approve-all above grants
-          each tool call OpenCode asks about; without it the call is
-          refused and the turn fails. A tool OpenCode's own rules deny
-          stays denied.
-       5. opencode.json and .opencode/agents in the workspace apply to a run.
-       6. Run this agent inside a hardened sandbox.
-       7. max_turns: 15 above is a sample default, not a route property.
-
-     Full reference for the Agent Client Protocol agent kind, including
-     the launch switches and token accounting:
-     https://docs.sortie-ai.com/reference/adapter-agent-client-protocol/ */}}
-
 You are a senior engineer. Your work is tracked by an automated orchestrator (Sortie)
 that manages your session, retries failures, and monitors progress.
 

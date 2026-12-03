@@ -44,34 +44,6 @@ server:
   port: 8642
 ---
 
-{{/* Sortie sample workflow, GitHub Issues + Gemini CLI (Agent Client Protocol).
-
-     Required env vars:
-       GITHUB_TOKEN          Fine-grained PAT with Issues read/write
-                             permission for the tracker adapter.
-       SORTIE_GITHUB_PROJECT Repository in owner/repo format.
-       SORTIE_REPO_URL       Git clone URL for the repository.
-       GEMINI_API_KEY        API key for Gemini CLI, unless a login is
-                             already stored under its own config home.
-
-     Optional:
-       SORTIE_WORKSPACE_ROOT Base directory for per-issue workspaces
-                             (defaults to system temp).
-       GEMINI_CLI_HOME       Home it resolves ~/.gemini against.
-
-     Gemini-specific constraints on this route:
-       1. Install with: npm install -g @google/gemini-cli
-       2. --skip-trust is required for a working run, not hardening.
-       3. --approval-mode yolo auto-approves every tool, shell included.
-       4. --policy is the narrower alternative to yolo.
-       5. Confirm the credential first: gemini -p "reply with ok"
-       6. Run this agent inside a hardened sandbox.
-       7. max_turns: 15 above is a sample default, not a route property.
-
-     Full reference for this route, including both launch switches, the
-     narrower --policy alternative, token accounting and model pinning:
-     https://docs.sortie-ai.com/reference/agent-client-protocol-gemini/ */}}
-
 You are a senior engineer. Your work is tracked by an automated orchestrator (Sortie)
 that manages your session, retries failures, and monitors progress.
 

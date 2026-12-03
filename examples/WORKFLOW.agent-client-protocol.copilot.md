@@ -44,34 +44,6 @@ server:
   port: 8642
 ---
 
-{{/* Sortie sample workflow, GitHub Issues + Copilot CLI (Agent Client Protocol).
-
-     Required env vars:
-       GITHUB_TOKEN          Fine-grained PAT with Issues read/write
-                             permission for the tracker adapter.
-       SORTIE_GITHUB_PROJECT Repository in owner/repo format.
-       SORTIE_REPO_URL       Git clone URL for the repository.
-
-     Optional:
-       SORTIE_WORKSPACE_ROOT Base directory for per-issue workspaces
-                             (defaults to system temp).
-       COPILOT_HOME          Directory its configuration and state live in.
-
-     Copilot-specific constraints on this route:
-       1. Install with: npm install -g @github/copilot; confirm it is on PATH.
-       2. --acp puts the CLI on the protocol; it is the only entry point used.
-       3. A stored login authenticates a run; an invalid GITHUB_TOKEN beside
-          one did not stop it.
-       4. --allow-all-tools is required: without it every tool call asks for
-          permission, and an unattended run refuses it.
-       5. With it the agent runs shell commands and writes files unprompted,
-          so run this agent inside a hardened sandbox.
-       6. max_turns: 15 above is a sample default, not a route property.
-
-     Full reference for the Agent Client Protocol agent kind, including
-     the launch switches and token accounting:
-     https://docs.sortie-ai.com/reference/adapter-agent-client-protocol/ */}}
-
 You are a senior engineer. Your work is tracked by an automated orchestrator (Sortie)
 that manages your session, retries failures, and monitors progress.
 
