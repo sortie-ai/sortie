@@ -21,7 +21,6 @@ const (
 	// own literal, which the kind-completeness scan reads syntactically.
 	kindName     = "agent-client-protocol"
 	mcpConfigKey = "mcp_config"
-	variantKey   = "variant"
 )
 
 func init() {

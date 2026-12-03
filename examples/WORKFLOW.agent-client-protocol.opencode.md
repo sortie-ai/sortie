@@ -68,9 +68,9 @@ server:
           A model id OpenCode cannot resolve silently selects its default.
        4. Authenticate first with: opencode auth login
        5. acp has no posture switch; permissions: approve-all above grants
-          each tool call OpenCode asks about, as the "opencode" agent
-          kind does by default; without it the call is refused and the
-          turn fails. A tool OpenCode's own rules deny stays denied.
+          each tool call OpenCode asks about; without it the call is
+          refused and the turn fails. A tool OpenCode's own rules deny
+          stays denied.
        6. opencode.json and .opencode/agents in the workspace apply to a run.
        7. Run this agent inside a hardened sandbox.
        8. max_turns: 15 above is a sample default, not a route property.

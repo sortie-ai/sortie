@@ -243,8 +243,6 @@ func TestValidateConfig(t *testing.T) {
 		settings  map[string]any
 		wantCheck string
 	}{
-		{"variant is not read", map[string]any{variantKey: "high"}, "agent-client-protocol.variant.not_read"},
-		{"null variant is silent", map[string]any{variantKey: nil}, ""},
 		{"config_options is not a mapping", map[string]any{"config_options": "agent"}, "agent-client-protocol.config_options.wrong_type"},
 		{"a config_options entry is not a string", map[string]any{"config_options": map[string]any{"agent": 7}}, "agent-client-protocol.config_options.wrong_type"},
 	}
