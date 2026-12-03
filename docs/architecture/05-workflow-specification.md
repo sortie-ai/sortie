@@ -491,7 +491,7 @@ The block an attempt runs with is the top-level block of the rule's kind with th
 - A kind with no top-level block inherits nothing, and the rule's block is the whole block.
 - A block is laid only over the top-level block of its own kind.
 
-No key is defaulted or coerced before the overlay. `$VAR` references in a rule's block resolve as they do in a top-level block. A block for a removed agent kind converts together with the kind; a conversion that would change the command the replacement kind launches fails the load, because a rule cannot set a command.
+No key is defaulted or coerced before the overlay. `$VAR` references in a rule's block resolve as they do in a top-level block. A block for a removed agent kind converts together with the kind. A rule cannot set a command, so the settings of a rule's block that convert into switches become the rule's `model` and `args` on the replacement kind (§6.1).
 
 **Stage labels**
 
