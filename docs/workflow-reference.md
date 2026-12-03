@@ -1352,7 +1352,7 @@ A rule may carry one settings block, named for the agent kind the rule runs and 
 The block an attempt runs with is the top-level block of the rule's kind with the rule's block laid over it, one level deep:
 
 - A key the rule writes replaces the inherited value whole, whatever its type. A map or a list is replaced, never merged or appended: `codex.turn_sandbox_policy`, `agent-client-protocol.env`, and `agent-client-protocol.args` are such keys. An empty `args` list clears the inherited arguments, so a rule that changes one switch restates the whole list it keeps.
-- A key the rule writes as `null` removes the inherited key, so the adapter sees it as never written and applies its own default. For `model` and `effort` that is the runtime's own default, except that a continued session of a kind that sets the level through the runtime's session configuration runs at the level its runtime holds.
+- A key the rule writes as `null` removes the inherited key, so the adapter sees it as never written and applies its own default. For `model` and `effort` that is the runtime's own default, except that a continued session of a kind that sets the model or the level through the runtime's session configuration runs the model and the level its runtime holds.
 - Every key the rule does not write is inherited.
 - A kind with no top-level block inherits nothing; the rule's block is the whole block.
 - A rule's block is laid only over the top-level block of its own kind.
