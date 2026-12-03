@@ -64,17 +64,14 @@ server:
      OpenCode-specific constraints on this route:
        1. Install with: npm install -g @opencode/cli (measured on v2.1.4).
        2. The acp subcommand is the only entry point used.
-       3. acp takes no model switch; set the kind's model key, which sets
-          OpenCode's model option (provider/model ids). An id the option
-          does not offer fails the session start.
-       4. Authenticate first with: opencode auth login
-       5. acp has no posture switch; permissions: approve-all above grants
+       3. Authenticate first with: opencode auth login
+       4. acp has no posture switch; permissions: approve-all above grants
           each tool call OpenCode asks about; without it the call is
           refused and the turn fails. A tool OpenCode's own rules deny
           stays denied.
-       6. opencode.json and .opencode/agents in the workspace apply to a run.
-       7. Run this agent inside a hardened sandbox.
-       8. max_turns: 15 above is a sample default, not a route property.
+       5. opencode.json and .opencode/agents in the workspace apply to a run.
+       6. Run this agent inside a hardened sandbox.
+       7. max_turns: 15 above is a sample default, not a route property.
 
      Full reference for the Agent Client Protocol agent kind, including
      the launch switches and token accounting:
