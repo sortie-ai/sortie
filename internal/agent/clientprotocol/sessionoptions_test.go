@@ -226,6 +226,8 @@ func TestApplySessionOptions(t *testing.T) {
 		{name: "a model the runtime refuses fails the start with the runtime's text", options: modelOption("vendor/model-a"), model: chosen, setError: true, wantSet: "model=" + chosen, wantKind: domain.ErrResponseError, wantInMessage: []string{strconv.Quote(chosen), "-32602: bad value"}},
 		{name: "a model with no answer within the read bound fails the start", options: modelOption("vendor/model-a"), model: chosen, hold: true, wantSet: "model=" + chosen, wantKind: domain.ErrResponseTimeout, wantInMessage: []string{strconv.Quote(chosen), bound}},
 		{name: "a model the answer lists as another current value fails the start", options: modelOption("vendor/model-a"), model: chosen, setResult: modelSet("vendor/model-c"), wantSet: "model=" + chosen, wantKind: domain.ErrResponseError, wantInMessage: []string{strconv.Quote(chosen), `"vendor/model-c"`}},
+		{name: "a model answer with no option list fails the start", options: modelOption("vendor/model-a"), model: chosen, setResult: "{}", wantSet: "model=" + chosen, wantKind: domain.ErrResponseError, wantInMessage: []string{strconv.Quote(chosen), `"vendor/model-a"`}},
+		{name: "a model answer that omits the model option fails the start", options: modelOption("vendor/model-a"), model: chosen, setResult: configOptions(mode), wantSet: "model=" + chosen, wantKind: domain.ErrResponseError, wantInMessage: []string{strconv.Quote(chosen), "lists no current model"}},
 		{name: "a session listing no model option starts and warns once", options: mode, model: chosen, want: []agenttest.LogSpyEntry{noModelOption}},
 	}
 

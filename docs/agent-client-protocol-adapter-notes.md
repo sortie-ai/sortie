@@ -178,6 +178,7 @@ The model target is the first select option, in the order the runtime sent them,
 | `rejected` | `response_error` | `agent-client-protocol.model "<model>" was refused by the agent with error <code>: <runtime text>` |
 | `no_answer` | `response_timeout` | `agent-client-protocol.model "<model>" got no answer from the agent within <ms> ms` |
 | `other_value` | `response_error` | `agent-client-protocol.model "<model>" was not applied, because the agent reports "<current>" as its current model` |
+| `other_value`, the answer lists no model option | `response_error` | `agent-client-protocol.model "<model>" was not applied, because the agent's answer lists no current model` |
 
 The offered values are bounded by the adapter's message limit. A credential-verification session that fails this way draws the one full-context retry, which runs the step again and fails the same way. A session that lists no model option starts and writes one warning, `model not applied by the agent`, with `agent_kind`, `model`, and `reason` set to `no_option`, and runs the model its launch selects. A continued session with no `model` sends nothing, and when the result that opened it lists a model option with a current value, the kind writes one `Info` record, `continued session keeps the agent's model`, with `agent_kind`, `option`, and `current`.
 

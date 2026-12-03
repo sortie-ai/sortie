@@ -274,9 +274,16 @@ func modelFailure(model, optionID string, reason agentcore.NotAppliedReason, det
 			Message: subject + " got no answer from the agent within " + detailText("read_timeout_ms") + " ms",
 		}
 	default:
+		current := detailText("current")
+		if current == "" {
+			return &domain.AgentError{
+				Kind:    domain.ErrResponseError,
+				Message: subject + " was not applied, because the agent's answer lists no current model",
+			}
+		}
 		return &domain.AgentError{
 			Kind:    domain.ErrResponseError,
-			Message: subject + " was not applied, because the agent reports " + strconv.Quote(detailText("current")) + " as its current model",
+			Message: subject + " was not applied, because the agent reports " + strconv.Quote(current) + " as its current model",
 		}
 	}
 }
@@ -313,10 +320,28 @@ func applyModel(ctx context.Context, state *sessionState, logger *slog.Logger, s
 	if err != nil {
 		return current, err
 	}
+	if failure == nil {
+		failure = unconfirmedModel(model, target.ID, updated)
+	}
 	if failure != nil {
 		return current, failure
 	}
 	return updated, nil
+}
+
+// unconfirmedModel fails a set the answer does not confirm: an answer that
+// lists no model option under the target's id, or lists it at another value,
+// leaves the model that runs unknown.
+func unconfirmedModel(model string, optionID sessionConfigId, updated []sessionConfigOption) *domain.AgentError {
+	for _, listed := range selectOptions(updated) {
+		if listed.ID == optionID {
+			if string(listed.CurrentValue) == model {
+				return nil
+			}
+			return modelFailure(model, string(optionID), agentcore.NotAppliedOtherValue, []slog.Attr{slog.String("current", string(listed.CurrentValue))})
+		}
+	}
+	return modelFailure(model, string(optionID), agentcore.NotAppliedOtherValue, nil)
 }
 
 // applySessionOptions sets every config_options entry, then the model, then
