@@ -1401,8 +1401,7 @@ Do {{ .issue.title }}.
 `)
 }
 
-// Regression guard: opencode registration once omitted its ValidateAgentConfig hook, which a direct validateConfig call cannot reveal.
-func TestValidateAgentConfigOfflineVerdict_OpenCodeToolOverlap(t *testing.T) {
+func TestValidateAgentConfigOfflineVerdict_ConvertedOpenCodeToolOverlap(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
@@ -1424,15 +1423,8 @@ func TestValidateAgentConfigOfflineVerdict_OpenCodeToolOverlap(t *testing.T) {
 		t.Errorf("validateOutput.Valid = true, want false")
 	}
 
-	foundErr := false
-	for _, e := range out.Errors {
-		if e.Check == "opencode.allowed_tools.overlap" {
-			foundErr = true
-			break
-		}
-	}
-	if !foundErr {
-		t.Errorf("validateOutput.Errors = %v, want entry with check %q", out.Errors, "opencode.allowed_tools.overlap")
+	if !slices.ContainsFunc(out.Errors, func(d validateDiag) bool { return d.Check == "config.opencode.allowed_tools" }) {
+		t.Errorf("validateOutput.Errors = %v, want entry with check %q", out.Errors, "config.opencode.allowed_tools")
 	}
 }
 
@@ -4249,11 +4241,11 @@ tracker:
   kind: file
   active_states: [To Do]
   terminal_states: [Done]
-agent: {kind: opencode, command: /usr/bin/true}
-opencode: {model: provider/strong, effort: high}
+agent: {kind: agent-client-protocol, command: /usr/bin/true}
+agent-client-protocol: {model: provider/strong, effort: high}
 dispatch:
   rules:
-    - {name: low-cost, match: {labels: [cheap]}, opencode: {model: $SORTIE_TEST_1191_MODEL}}
+    - {name: low-cost, match: {labels: [cheap]}, agent-client-protocol: {model: $SORTIE_TEST_1191_MODEL}}
 %sfile: {path: issues.json}
 ---
 Do {{ .issue.title }}.
@@ -4263,7 +4255,7 @@ Do {{ .issue.title }}.
 func TestValidateRuleSettingsBlocks(t *testing.T) {
 	t.Setenv("SORTIE_TEST_1191_MODEL", "")
 
-	const wrongTypedRule = "    - {name: bad, match: {labels: [bad]}, opencode: {effort: 5}}\n"
+	const wrongTypedRule = "    - {name: bad, match: {labels: [bad]}, agent-client-protocol: {effort: 5}}\n"
 	tests := []struct {
 		name      string
 		extraRule string
@@ -4282,17 +4274,17 @@ func TestValidateRuleSettingsBlocks(t *testing.T) {
 				t.Errorf("validate exit code, valid = %d, %v, want %d, %v; errors: %+v", code, out.Valid, tt.wantCode, !tt.wantError, out.Errors)
 			}
 			wrongType := slices.ContainsFunc(out.Errors, func(d validateDiag) bool {
-				return d.Check == "opencode.effort.wrong_type" && strings.HasPrefix(d.Message, `dispatch rule "bad" (dispatch.rules[1].opencode): `)
+				return d.Check == "agent-client-protocol.effort.wrong_type" && strings.HasPrefix(d.Message, `dispatch rule "bad" (dispatch.rules[1].agent-client-protocol): `)
 			})
 			if wrongType != tt.wantError {
-				t.Errorf("errors = %+v, want opencode.effort.wrong_type prefixed with the second rule: %v", out.Errors, tt.wantError)
+				t.Errorf("errors = %+v, want agent-client-protocol.effort.wrong_type prefixed with the second rule: %v", out.Errors, tt.wantError)
 			}
 			unresolved := slices.ContainsFunc(out.Warnings, func(d validateDiag) bool {
-				return d.Check == "unresolved_extension_var" && strings.HasPrefix(d.Message, "dispatch.rules[0].opencode.model: ")
+				return d.Check == "unresolved_extension_var" && strings.HasPrefix(d.Message, "dispatch.rules[0].agent-client-protocol.model: ")
 			})
 			inherited := slices.ContainsFunc(out.Warnings, func(d validateDiag) bool { return d.Check == "agent.effort.inherited" })
 			if !unresolved || !inherited {
-				t.Errorf("warnings = %+v, want unresolved_extension_var on dispatch.rules[0].opencode.model and agent.effort.inherited", out.Warnings)
+				t.Errorf("warnings = %+v, want unresolved_extension_var on dispatch.rules[0].agent-client-protocol.model and agent.effort.inherited", out.Warnings)
 			}
 		})
 	}

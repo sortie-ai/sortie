@@ -1,7 +1,7 @@
 import { NotedFigure } from "@/components/NotedFigure";
 import { Pair, Pairs, Panel } from "@/components/Panel";
 import { StatusMark } from "@/components/StatusMark";
-import { NameText } from "@/components/NameText";
+import { NameStandIn, NameText } from "@/components/NameText";
 import { KIND_ORDER, KindLabel, cacheHitRate, freshInputOf } from "@/components/TokenKinds";
 import { MONO } from "@/components/ui/mono";
 import {
@@ -12,6 +12,7 @@ import {
   LABEL_MODEL,
   LABEL_PRICED_FROM,
   LABEL_TOKENS,
+  MODEL_AGENT_DEFAULT,
   MODEL_NOT_REPORTED,
   NOT_MEASURED,
   liveCostFigure,
@@ -235,7 +236,7 @@ export function ModelCostPanel({ parts }: ModelCostPanelProps) {
             <Pairs>
               <Pair label={LABEL_MODEL}>
                 {part.model === "" ? (
-                  MODEL_NOT_REPORTED
+                  <NameStandIn text={MODEL_NOT_REPORTED} />
                 ) : (
                   <span className={`${MONO} wrap-anywhere`}>{part.model}</span>
                 )}
@@ -309,11 +310,24 @@ export function SessionPanel({ session, config }: SessionPanelProps) {
     <Panel isRuled title="Details">
       <Pairs>
         <Pair label="Configured">
-          {source.configured_model ? <NameText name={source.configured_model} /> : "agent default"}
+          {source.configured_model ? (
+            <NameText name={source.configured_model} />
+          ) : (
+            <NameStandIn text={MODEL_AGENT_DEFAULT} />
+          )}
         </Pair>
         <Pair label="Reported model">
-          {source.model_name ? <NameText name={source.model_name} /> : MODEL_NOT_REPORTED}
+          {source.model_name ? (
+            <NameText name={source.model_name} />
+          ) : (
+            <NameStandIn text={MODEL_NOT_REPORTED} />
+          )}
         </Pair>
+        {source.configured_effort ? (
+          <Pair label="Effort">
+            <NameText name={source.configured_effort} />
+          </Pair>
+        ) : undefined}
         {source.ssh_host ? <Pair label="Host">{`${source.ssh_host} (SSH)`}</Pair> : undefined}
         {isLive ? (
           <Pair label="Workspace">

@@ -5,7 +5,7 @@ import { useHistoryRunsQuery } from "@/api/queries";
 import { Link, useNavigate } from "@/components/carried-links";
 import { IssueTitleLink } from "@/components/IssueTitleLink";
 import { NotedFigure } from "@/components/NotedFigure";
-import { NameText } from "@/components/NameText";
+import { NameStandIn, NameText } from "@/components/NameText";
 import { Parts } from "@/components/Parts";
 import { ServedText } from "@/components/ServedText";
 import { MarkSlot } from "@/components/Lane";
@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/table";
 import { cn } from "@/lib/cn";
 import {
+  MODEL_AGENT_DEFAULT,
   runCostFigure,
   runTokensFigure,
   tokensKindFigure,
@@ -176,12 +177,23 @@ function RunRow({ run, columns }: RunRowProps) {
   const status = runOutcome(run);
   const statement = agentStatement(run);
   const model = run.model_name || run.configured_model;
-  const agent = [run.agent_kind, model].filter((part) => part !== undefined && part !== "");
   const isModelDiverged =
     !!run.model_name && !!run.configured_model && run.model_name !== run.configured_model;
   const ruleName = run.rule_name;
   const rule = ruleLabel(ruleName);
   const hop = hopText(run);
+  const agentNote = run.agent_kind ? (
+    <Parts
+      parts={[
+        model ? (
+          <NameText key="model" name={model} />
+        ) : (
+          <NameStandIn key="model" text={MODEL_AGENT_DEFAULT} />
+        ),
+        ...(run.configured_effort ? [<NameText key="effort" name={run.configured_effort} />] : []),
+      ]}
+    />
+  ) : undefined;
 
   return (
     <TableRow look="link" onClick={() => void navigate(link.to, { state: link.state })}>
@@ -208,9 +220,9 @@ function RunRow({ run, columns }: RunRowProps) {
       ) : undefined}
       <TableCell
         title={isModelDiverged ? `Configured ${run.configured_model}` : undefined}
-        note={agent[1] === undefined ? undefined : <NameText name={agent[1]} />}
+        note={agentNote}
       >
-        {agent[0] === undefined ? undefined : <NameText name={agent[0]} />}
+        {run.agent_kind ? <NameText name={run.agent_kind} /> : undefined}
       </TableCell>
       <SkillsCell skills={run.skills} />
       <TableCell look="number">{fmtDuration(runSeconds(run))}</TableCell>

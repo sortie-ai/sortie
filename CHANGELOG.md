@@ -9,10 +9,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - Every GitHub release now carries the OpenAPI description of the JSON API as `openapi.json`, so a client can fetch the description of the newest release from `https://github.com/sortie-ai/sortie/releases/latest/download/openapi.json` and that of any release from `https://github.com/sortie-ai/sortie/releases/download/<tag>/openapi.json`. ([#1669](https://github.com/sortie-ai/sortie/issues/1669))
+- Dashboard: History run rows and the session view's Details now show the reasoning effort a run was configured with, and every History run with an agent names its model under the agent, `agent default` when the run has neither a configured nor a reported model. ([#1651](https://github.com/sortie-ai/sortie/issues/1651))
+- Dashboard: on a Pipeline with more than 24 issues, the issue keys listed on each collapsed group are links to the issue pages, so an issue opens with one click or in a new tab, and a click elsewhere on the group still opens or closes it. ([#1649](https://github.com/sortie-ai/sortie/issues/1649))
 
 ### Changed
 
 - Every route of the JSON API and the health endpoints, with its parameters, status codes, and response bodies, is now described in `docs/openapi.json`, an OpenAPI 3.2 document that replaces the JSON Schema file of response bodies. ([#1493](https://github.com/sortie-ai/sortie/issues/1493))
+
+### Removed
+
+- The `opencode` agent kind is removed, and OpenCode runs only as `opencode acp` through `agent-client-protocol`. A workflow naming `opencode` keeps running, converted, with one warning that names what to write instead, and the conversion is temporary. Converted runs are recorded under `agent-client-protocol` in run history and `sortie stats`, a reasoning level the model lacks runs at the model's own level with a warning instead of failing the turn, no OpenCode version is refused, the host's own `OPENCODE_AUTO_SHARE`, `OPENCODE_DISABLE_AUTOCOMPACT` and `OPENCODE_DISABLE_LSP_DOWNLOAD` reach OpenCode, and a `variant` key in an `agent-client-protocol` block draws no warning. ([#1601](https://github.com/sortie-ai/sortie/issues/1601))
 
 ### Fixed
 
@@ -24,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - When the tracker read that puts pull requests in the handoff state back under their watches fails at startup, Sortie now tries it again on later polls, waiting longer between tries up to five minutes, until it succeeds, instead of leaving those pull requests unwatched until the next restart. ([#1691](https://github.com/sortie-ai/sortie/issues/1691))
 - A Copilot turn cancelled over the Agent Client Protocol now takes its token count from Copilot's saved session files, waiting briefly for Copilot to write them, instead of sometimes settling on the figure Copilot sends with the cancellation. ([#1702](https://github.com/sortie-ai/sortie/pull/1702))
 - A retry that finds every agent slot or SSH host busy now checks again at the next poll at the same attempt, and starts as soon as a running session ends, instead of backing off toward `agent.max_retry_backoff_ms` with a higher attempt each time and leaving a freed slot idle for up to that long. ([#1690](https://github.com/sortie-ai/sortie/issues/1690))
+- Dashboard: while an issue runs, the model on the issue page and in the peek, and the reasoning effort on the issue page, are the running session's, never the previous run's. ([#1651](https://github.com/sortie-ai/sortie/issues/1651))
 
 ## [1.32.0] - 2026-11-09
 

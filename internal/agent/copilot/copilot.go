@@ -54,8 +54,6 @@ func placeMCPConfig(d mcpconfig.Delivery) sshutil.LatePreamble {
 // call and the session continues.
 const copilotToolDeniedCode = "denied"
 
-const defaultCommand = "copilot"
-
 // usageSources: the usage checkpoint on the event stream is the running total
 // per served model, the journal's per-request lines settle a turn the
 // checkpoints left unsettled. Premium requests and AI credits ride on both,
@@ -85,7 +83,7 @@ func init() {
 		ValidateAgentConfig:   validateConfig,
 		MCPDialect:            registry.MCPDialectMCPServersJSON,
 		UsageSources:          usageSources,
-		CredentialEnv:         registry.DeclareCredentialEnv("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"),
+		CredentialEnv:         credentialEnv,
 		Deprecation:           &registry.AgentDeprecation{Replacement: "agent-client-protocol"},
 		VerificationContext:   registry.DeclareVerificationContext(registry.VerificationKeepsSomeTools, registry.VerificationKeepsSystemPrompt),
 		EffortForwarding:      registry.EffortForwarded,

@@ -6,7 +6,7 @@ import { keyTip } from "@/app/key-tips";
 import { useNow } from "@/app/live";
 import { Link } from "@/components/carried-links";
 import { ExternalLinkIcon } from "@/components/icons";
-import { IssueMargin, NextOutcomes } from "@/components/IssueMargin";
+import { IssueMargin, NextOutcomes, agentRecordOf, modelNameOf } from "@/components/IssueMargin";
 import { IssueStory, storyRunsOf } from "@/components/IssueStory";
 import { Lane } from "@/components/Lane";
 import { Panel } from "@/components/Panel";
@@ -213,11 +213,8 @@ function Actions({ detail, attention = [] }: ActionsProps) {
 }
 
 function agentParts(detail: IssueDetailResponse): ReactNode[] {
-  const { running } = detail;
-  const last = detail.history?.runs?.[0];
-  const kind = running?.agent_kind ?? last?.agent_kind;
-  const model =
-    running?.model_name || running?.configured_model || last?.model_name || last?.configured_model;
+  const kind = agentRecordOf(detail)?.agent_kind;
+  const model = modelNameOf(detail);
   if (!kind) {
     return [];
   }
