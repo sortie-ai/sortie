@@ -42,7 +42,7 @@ Chosen option: **model through the protocol's session option, launch arguments a
 `agent-client-protocol.model` selects the model. Each time a session opens, created or continued, Sortie sets the first option the runtime lists under the protocol's `model` category to that exact value. It does so after `config_options`, because a named agent an entry selects can carry a model of its own, and the rule's model must be the one that runs. It does so before `effort`, because a model change can change the reasoning levels the session offers.
 
 - When the runtime lists a model option that offers the value, Sortie sets it.
-- When the runtime lists a model option that does not offer the value, refuses the request, leaves it unanswered or reports another value current, the session start fails with the runtime's reason. A hold and a cost that name a model must name the one that runs.
+- When the runtime lists a model option that does not offer the value, refuses the request, leaves it unanswered or reports another value current, the session start fails with an error that names which of these happened and carries the runtime's reason when it gives one. A hold and a cost that name a model must name the one that runs.
 - When the runtime lists no model option, Sortie logs one warning and the session runs the model its launch selects. The operator then writes the model in `args`, and `model` still scopes the hold.
 
 `config_options` keeps refusing the `model` category, so the model has one carrier (driver 5). An absent, null or empty `model` sets nothing.
@@ -107,7 +107,7 @@ The converted command is the runtime's protocol invocation alone, and the switch
 
 - A rule on `agent-client-protocol` sets the model and the tool rules its runtime runs with, as a rule on a hand-written kind does.
 - A continued session runs the rule's model on every runtime that lists a model option.
-- On a runtime that lists a model option, a model it does not offer fails the start with the runtime's reason instead of running the account default.
+- On a runtime that lists a model option, a model it does not offer fails the start with an error that says so instead of running the account default.
 - The usage-limit hold names the model that runs, on a runtime that lists a model option and, where none is listed, as long as `args` names the same model.
 - A hand-written kind whose rules change its model, reasoning level or tool keys can be retired without breaking a workflow file.
 
@@ -121,7 +121,7 @@ The converted command is the runtime's protocol invocation alone, and the switch
 ## Confirmation
 
 1. A rule's `model` reaches a created and a continued session through the runtime's model option, after `config_options` and before `effort`, and wins over a model that a named agent set through `config_options` carries.
-2. A `model` that a listed model option does not offer, or a model request the runtime refuses, leaves unanswered or answers with another current value, fails the session start with the runtime's reason. A runtime that lists no model option draws one warning and the session starts.
+2. A `model` that a listed model option does not offer, or a model request the runtime refuses, leaves unanswered or answers with another current value, fails the session start with an error that names which of these happened and carries the runtime's reason when it gives one. A runtime that lists no model option draws one warning and the session starts.
 3. `args` appears after the command in local, SSH and credential-verification launches, one argument per element locally and one quoted word per element over SSH, for both forms of `agent.command`, with no `$VAR` resolved.
 4. A rule's empty `args` clears the inherited arguments, and a rule's `args` replaces the inherited list whole.
 5. `sortie validate` reports an `args` that is not a list of strings or that holds an empty element.
