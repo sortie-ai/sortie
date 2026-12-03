@@ -32,11 +32,7 @@ func fixtureW() map[string]any {
 
 func loadRetired(t *testing.T, raw map[string]any) config.ServiceConfig {
 	t.Helper()
-	lookup := func(kind string) (registry.RetiredAgent, bool) {
-		decl, err := registry.RetiredAgents.Get(kind)
-		return decl, err == nil
-	}
-	cfg, err := config.NewServiceConfig(raw, config.WithRetiredAgents(lookup))
+	cfg, err := config.NewServiceConfig(raw, config.WithRetiredAgents(registry.RetiredAgentOf))
 	if err != nil {
 		t.Fatalf("NewServiceConfig() error = %v", err)
 	}
@@ -59,15 +55,6 @@ func assertTitleSwitchKept(t *testing.T, env any) {
 	if got, inEffect := declaration.LaunchAddition.Merge(content, true); got != content || !inEffect {
 		t.Errorf("LaunchAddition.Merge(%q) = %q, %v, want it unchanged and true", content, got, inEffect)
 	}
-}
-
-func firstValidatorError(settings map[string]any) (registry.ValidationDiag, bool) {
-	for _, diag := range validateConfig(registry.AgentConfigFields{Kind: retiredKind, Passthrough: settings}) {
-		if diag.Severity == "error" {
-			return diag, true
-		}
-	}
-	return registry.ValidationDiag{}, false
 }
 
 func TestRetiredOpenCodeLoadsOntoTheProtocolKind(t *testing.T) {
@@ -110,10 +97,10 @@ func TestRetiredOpenCodeConvert(t *testing.T) {
 
 	approveAll := map[string]any{"permissions": "approve-all"}
 	tests := []struct {
-		name, wantDefault, wantDocument, wantFaultKey string
-		command, wantCommand                          domain.AgentCommand
-		settings, wantExtra                           map[string]any
-		wantCarried                                   []string
+		name, wantDefault, wantDocument, wantFaultKey, wantFaultMessage string
+		command, wantCommand                                            domain.AgentCommand
+		settings, wantExtra                                             map[string]any
+		wantCarried                                                     []string
 	}{
 		{name: "empty input approves every tool", wantCommand: domain.AgentCommand{Line: "opencode acp"}, wantDefault: "opencode", wantDocument: skeletonDocument, wantExtra: approveAll},
 		{name: "dangerously_skip_permissions false denies by default", settings: map[string]any{"dangerously_skip_permissions": false}, wantCommand: domain.AgentCommand{Line: "opencode acp"}, wantDefault: "opencode", wantDocument: `{"permission":{"*":"deny"},"share":"disabled","compaction":{"auto":false},"agent":{"title":{"disable":true}}}`, wantExtra: map[string]any{}, wantCarried: []string{"dangerously_skip_permissions"}},
@@ -122,10 +109,11 @@ func TestRetiredOpenCodeConvert(t *testing.T) {
 		{name: "effort without a model converts", settings: map[string]any{"effort": "high"}, wantCommand: domain.AgentCommand{Line: "opencode acp"}, wantDefault: "opencode", wantDocument: skeletonDocument, wantExtra: map[string]any{"effort": "high", "permissions": "approve-all"}, wantCarried: []string{"effort"}},
 		{name: "list command stays a list", command: domain.AgentCommand{Argv: []string{"my opencode", "--x"}}, wantCommand: domain.AgentCommand{Argv: []string{"my opencode", "--x", "acp"}}, wantDocument: skeletonDocument, wantExtra: approveAll},
 		{name: "pure false and an empty mcp_config ask for nothing", settings: map[string]any{"pure": false, "mcp_config": ""}, wantCommand: domain.AgentCommand{Line: "opencode acp"}, wantDefault: "opencode", wantDocument: skeletonDocument, wantExtra: approveAll, wantCarried: []string{"mcp_config", "pure"}},
+		{name: "mcp_config of the wrong type is not carried", settings: map[string]any{"mcp_config": 123}, wantCommand: domain.AgentCommand{Line: "opencode acp"}, wantDefault: "opencode", wantDocument: skeletonDocument, wantExtra: approveAll},
 		{name: "pure true is not carried", settings: map[string]any{"pure": true}, wantCommand: domain.AgentCommand{Line: "opencode acp"}, wantDefault: "opencode", wantDocument: skeletonDocument, wantExtra: approveAll},
-		{name: "model of the wrong type faults", settings: map[string]any{"model": 5}, wantFaultKey: "model"},
-		{name: "overlapping tool lists fault", settings: map[string]any{"allowed_tools": []any{"read"}, "denied_tools": []any{"read"}}, wantFaultKey: "allowed_tools"},
-		{name: "effort beside variant faults", settings: map[string]any{"effort": "high", "variant": "low"}, wantFaultKey: "effort"},
+		{name: "model of the wrong type faults", settings: map[string]any{"model": 5}, wantFaultKey: "model", wantFaultMessage: "model: expected string, got integer"},
+		{name: "overlapping tool lists fault", settings: map[string]any{"allowed_tools": []any{"read"}, "denied_tools": []any{"read"}}, wantFaultKey: "allowed_tools", wantFaultMessage: "allowed_tools and denied_tools overlap: read"},
+		{name: "effort beside variant faults", settings: map[string]any{"effort": "high", "variant": "low"}, wantFaultKey: "effort", wantFaultMessage: "opencode.effort and opencode.variant both set the model variant; set one of them"},
 	}
 
 	for _, tt := range tests {
@@ -135,15 +123,14 @@ func TestRetiredOpenCodeConvert(t *testing.T) {
 			for _, remote := range []bool{false, true} {
 				got, fault := convertRetired(registry.AgentConversionInput{Command: tt.command, Settings: tt.settings, Remote: remote})
 
-				diag, refused := firstValidatorError(tt.settings)
 				if tt.wantFaultKey != "" {
-					if fault == nil || !refused || fault.Key != tt.wantFaultKey || fault.Message != diag.Message {
-						t.Errorf("convertRetired(%v, remote=%v) fault = %+v, want key %q with message %q", tt.settings, remote, fault, tt.wantFaultKey, diag.Message)
+					if fault == nil || fault.Key != tt.wantFaultKey || fault.Message != tt.wantFaultMessage {
+						t.Errorf("convertRetired(%v, remote=%v) fault = %+v, want key %q with message %q", tt.settings, remote, fault, tt.wantFaultKey, tt.wantFaultMessage)
 					}
 					continue
 				}
-				if fault != nil || refused {
-					t.Fatalf("convertRetired(%v, remote=%v) fault = %+v, validator refused = %v, want neither", tt.settings, remote, fault, refused)
+				if fault != nil {
+					t.Fatalf("convertRetired(%v, remote=%v) fault = %+v, want nil", tt.settings, remote, fault)
 				}
 				wantSettings := map[string]any{"env": map[string]any{"OPENCODE_CONFIG_CONTENT": tt.wantDocument, "OPENCODE_DISABLE_AUTOUPDATE": "true"}}
 				maps.Copy(wantSettings, tt.wantExtra)

@@ -434,10 +434,6 @@ const (
 	// argument pair per server.
 	MCPDialectMCPServersTOML MCPDialect = "mcp_servers_toml"
 
-	// MCPDialectMCPMemberJSON is the "mcp" member of the runtime's inline JSON
-	// configuration, with {env:VAR} header references.
-	MCPDialectMCPMemberJSON MCPDialect = "mcp_member_json"
-
 	// MCPDialectACPSession is one Agent Client Protocol McpServer object per
 	// server, sent in the session-creation request.
 	MCPDialectACPSession MCPDialect = "acp_session"

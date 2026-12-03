@@ -2,7 +2,7 @@
 
 This document explains the mental model behind Sortie's agent adapters: how a coding-agent runtime becomes a `kind` string the orchestrator can dispatch to, the boundaries an adapter package must respect, the test gate that keeps a runtime's integration suite honest, what the per-adapter notes file is for, how a runtime's support for the Agent Client Protocol is qualified rather than assumed, and how that qualification is kept current and used to decide where a runtime's support belongs over time. Read [Add or refresh an agent adapter](agent-adapter-howto.md) for the ordered procedure that applies these ideas.
 
-Six packages under `internal/agent` implement `domain.AgentAdapter` today: `claude`, `clientprotocol`, `codex`, `copilot`, `mock`, and `opencode`, registering the kinds `claude-code`, `agent-client-protocol`, `codex`, `copilot-cli`, `mock`, and `opencode` respectively. That count comes from the `var _ domain.AgentAdapter = (*X)(nil)` compile-time assertion each package carries; grep for it rather than trusting a number written down elsewhere, including this sentence once another adapter lands.
+The packages under `internal/agent` that implement `domain.AgentAdapter` are `claude`, `clientprotocol`, `codex`, `copilot`, and `mock`, registering the kinds `claude-code`, `agent-client-protocol`, `codex`, `copilot-cli`, and `mock` respectively. Each carries a `var _ domain.AgentAdapter = (*X)(nil)` compile-time assertion; grep for it rather than trusting a list written down elsewhere, including this sentence once another adapter lands. `internal/agent/opencode` holds only the conversion of the removed `opencode` kind onto `agent-client-protocol` and registers no adapter.
 
 ## The kind registry and the composition root
 

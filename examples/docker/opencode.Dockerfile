@@ -6,7 +6,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates git wget && \
     rm -rf /var/lib/apt/lists/*
 
-# Sortie refuses an OpenCode major after 2 at session start.
 RUN npm install -g @opencode/cli@2 && npm cache clean --force
 
 # node:24-slim ships a "node" user at UID 1000.

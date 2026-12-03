@@ -369,7 +369,6 @@ func TestConfig_Render_DialectForms(t *testing.T) {
 		jsonExt       = `"ext":{"type":"http","url":"https://x/mcp","headers":{"B":"${SORTIE_MCP_HEADER_1}"}}`
 		tomlTools     = `mcp_servers.sortie-tools={url="http://127.0.0.1:1/mcp", bearer_token_env_var="SORTIE_TOOL_SERVER_BEARER", default_tools_approval_mode="approve"}`
 		tomlExt       = `mcp_servers.ext={url="https://x/mcp", env_http_headers={"B"="SORTIE_MCP_HEADER_1"}, default_tools_approval_mode="approve"}`
-		memberExt     = `"ext":{"type":"remote","url":"https://x/mcp","headers":{"B":"{env:SORTIE_MCP_HEADER_1}"},"enabled":true}`
 	)
 
 	tests := []struct {
@@ -392,10 +391,6 @@ func TestConfig_Render_DialectForms(t *testing.T) {
 		{
 			name: "toml with tool server", dialect: registry.MCPDialectMCPServersTOML, config: extHTTPConfig, toolServer: toolEndpoint,
 			wantArgs: []string{"-c", tomlTools, "-c", tomlExt},
-		},
-		{
-			name: "member json with tool server", dialect: registry.MCPDialectMCPMemberJSON, config: extHTTPConfig, toolServer: toolEndpoint,
-			wantDoc: `{"sortie-tools":{"type":"remote","url":"http://127.0.0.1:1/mcp","headers":{"Authorization":"Bearer {env:SORTIE_TOOL_SERVER_BEARER}"},"enabled":true},` + memberExt + `}`,
 		},
 		{
 			name: "acp with tool server", dialect: registry.MCPDialectACPSession, config: extHTTPConfig, toolServer: toolEndpoint,
@@ -508,7 +503,6 @@ func TestConfig_Render_SecretsTakeOnlyTheirStatedRoutes(t *testing.T) {
 		{"json", registry.MCPDialectMCPServersJSON, false, false, false},
 		{"always-load json", registry.MCPDialectMCPServersJSONAlwaysLoad, false, false, false},
 		{"toml", registry.MCPDialectMCPServersTOML, false, false, false},
-		{"member json", registry.MCPDialectMCPMemberJSON, false, false, false},
 		{"acp", registry.MCPDialectACPSession, true, true, true},
 	}
 	for _, tt := range tests {
