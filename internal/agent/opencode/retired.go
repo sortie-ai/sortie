@@ -112,14 +112,18 @@ func convertRetired(in registry.AgentConversionInput) (registry.AgentConversion,
 
 // carriedKeys lists the settings keys the conversion consumed, which
 // includes a key whose value asks for nothing. pure counts as consumed only
-// when it reads false, because the runtime has no switch for true. A key
-// outside the list is never consumed.
+// when it reads false, because the runtime has no switch for true, and
+// mcp_config only when it is a string, because no other value names a
+// path. A key outside the list is never consumed.
 func carriedKeys(settings map[string]any) []string {
 	var carried []string
-	for _, key := range []string{"model", "effort", "variant", "agent", "thinking", "dangerously_skip_permissions", "disable_autocompact", "allowed_tools", "denied_tools", "mcp_config"} {
+	for _, key := range []string{"model", "effort", "variant", "agent", "thinking", "dangerously_skip_permissions", "disable_autocompact", "allowed_tools", "denied_tools"} {
 		if _, present := settings[key]; present {
 			carried = append(carried, key)
 		}
+	}
+	if _, isString := settings["mcp_config"].(string); isString {
+		carried = append(carried, "mcp_config")
 	}
 	if _, present := settings["pure"]; present && !typeutil.BoolFrom(settings, "pure", false) {
 		carried = append(carried, "pure")
