@@ -39,7 +39,8 @@ type LaunchTarget struct {
 	// holds more than its executable: the words after the first of a
 	// string command (e.g., "codex app-server" yields Args:
 	// ["app-server"]), or the elements after element zero of a list
-	// command. Empty in SSH mode.
+	// command. Elements [LaunchTarget.WithArgs] appended follow them.
+	// Empty in SSH mode.
 	Args []string
 
 	// WorkspacePath is the validated absolute path to the agent workspace
@@ -81,7 +82,8 @@ type LaunchTarget struct {
 	ConfiguredEnv []sshutil.EnvVar
 
 	// RemoteArgv holds a list-form command's elements, unquoted, when the
-	// command runs over SSH. Nil for a string command and for a local launch.
+	// command runs over SSH, with the elements [LaunchTarget.WithArgs]
+	// appended last. Nil for a string command and for a local launch.
 	RemoteArgv []string
 }
 
@@ -186,10 +188,35 @@ func resolveArgvLaunch(params domain.StartSessionParams, absPath, sshHost string
 	}, nil
 }
 
-// CommandWords returns the words of the configured agent command: Command
-// then Args for a local launch; for a remote one, RemoteArgv when the command
-// is a list, else the whitespace-separated words of RemoteCommand. The SSH
-// executable is never among them. The slice is the caller's to modify.
+// WithArgs returns t launching its configured command followed by args, one
+// argument per element. Locally the elements follow Args. Over SSH a list-form
+// command appends them to RemoteArgv and requotes RemoteCommand with
+// [sshutil.QuoteArgv], and a string-form command receives them through
+// [sshutil.AppendArgs]. Empty args returns t unchanged. The result never shares
+// a backing array with t.
+func (t LaunchTarget) WithArgs(args []string) LaunchTarget {
+	if len(args) == 0 {
+		return t
+	}
+	switch {
+	case t.RemoteCommand == "":
+		t.Args = slices.Concat(t.Args, args)
+	case t.RemoteArgv != nil:
+		t.RemoteArgv = slices.Concat(t.RemoteArgv, args)
+		t.RemoteCommand = sshutil.QuoteArgv(t.RemoteArgv)
+	default:
+		t.RemoteCommand = sshutil.AppendArgs(t.RemoteCommand, args...)
+	}
+	return t
+}
+
+// CommandWords returns the words of the launched agent command: Command then
+// Args for a local launch; for a remote one, RemoteArgv when the command is a
+// list, else the whitespace-separated words of RemoteCommand. Elements
+// [LaunchTarget.WithArgs] appended follow the configured command's own, and
+// for a string-form remote command appear as RemoteCommand holds them after
+// [sshutil.AppendArgs]. The SSH executable is never among them. The slice is
+// the caller's to modify.
 func (t LaunchTarget) CommandWords() []string {
 	if t.RemoteCommand != "" {
 		if t.RemoteArgv != nil {

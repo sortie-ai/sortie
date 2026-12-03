@@ -33,6 +33,10 @@ func validateConfig(fields registry.AgentConfigFields) []registry.ValidationDiag
 		diags = append(diags, faultDiag(fault))
 	}
 
+	if _, fault := argsSetting(fields.Passthrough); fault != nil {
+		diags = append(diags, faultDiag(fault))
+	}
+
 	if _, fault := permissionsSetting(fields.Passthrough); fault != nil {
 		diags = append(diags, faultDiag(fault))
 	}

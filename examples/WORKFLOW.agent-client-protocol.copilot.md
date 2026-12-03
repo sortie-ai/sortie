@@ -60,7 +60,9 @@ server:
      Copilot-specific constraints on this route:
        1. Install with: npm install -g @github/copilot; confirm it is on PATH.
        2. --acp puts the CLI on the protocol; it is the only entry point used.
-       3. --model <id> pins a model; without it the account default applies.
+       3. --model <id> in the kind's args list pins a model, beside the
+          kind's model key set to the same id; without it the account
+          default applies.
        4. A stored login authenticates a run; an invalid GITHUB_TOKEN beside
           one did not stop it.
        5. --allow-all-tools is required: without it every tool call asks for

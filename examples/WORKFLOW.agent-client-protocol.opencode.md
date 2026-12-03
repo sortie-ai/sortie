@@ -64,8 +64,9 @@ server:
      OpenCode-specific constraints on this route:
        1. Install with: npm install -g @opencode/cli (measured on v2.1.4).
        2. The acp subcommand is the only entry point used.
-       3. acp takes no model switch; set the model key in OpenCode's config.
-          A model id OpenCode cannot resolve silently selects its default.
+       3. acp takes no model switch; set the kind's model key, which sets
+          OpenCode's model option (provider/model ids). An id the option
+          does not offer fails the session start.
        4. Authenticate first with: opencode auth login
        5. acp has no posture switch; permissions: approve-all above grants
           each tool call OpenCode asks about; without it the call is

@@ -65,8 +65,10 @@ server:
        3. --approval-mode yolo auto-approves every tool, shell included.
        4. --policy is the narrower alternative to yolo.
        5. Confirm the credential first: gemini -p "reply with ok"
-       6. No --model is pinned above; the kind's model key only names
-          the model a usage-limit hold stops, never the one Gemini runs.
+       6. No --model is pinned above. Gemini lists its models where the
+          kind does not read them, so the kind's model key only names the
+          model a usage-limit hold stops; a --model switch in the kind's
+          args list selects the one Gemini runs.
        7. Run this agent inside a hardened sandbox.
        8. max_turns: 15 above is a sample default, not a route property.
 

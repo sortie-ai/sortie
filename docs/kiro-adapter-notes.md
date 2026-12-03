@@ -26,7 +26,9 @@ The `acp` subcommand is missing from `kiro-cli --help` and listed only under `--
 
 One switch, `-a` (`--trust-all-tools`), sets both trust and the asking posture. It approves every tool permission request, so removing it brings back asking for every tool, Sortie's and the runtime's own. `--trust-tools=<names>` narrows it to a list; a declared server's tool is named there as `@<server>/<tool>`, the same form the runtime prints in a tool-call title.
 
-`--model <id>` on `acp` takes effect: the session-creation response reports the requested model. The same flag on `chat` with JSON-Lines output can fail silently instead. It prints a prose warning on stderr, never in the JSON stream, and runs on the default model.
+`--model <id>` on `acp` takes effect: the session-creation response reports the requested model. The switch goes in `agent-client-protocol.args` or `agent.command`. The same flag on `chat` with JSON-Lines output can fail silently instead. It prints a prose warning on stderr, never in the JSON stream, and runs on the default model.
+
+The default engine's session lists its models only in the unstable `models` member (`testdata/usage_limit/kiro_v2_monthly.jsonl`), so `agent-client-protocol.model` there draws the no-option warning, scopes the usage-limit hold, and selects nothing; only the switch selects the model. The `--agent-engine v3` capture lists a `model` option (`testdata/credits/kiro_v3_session_load.jsonl`), which `agent-client-protocol.model` sets. The reduced credential check still needs `--model` in the launch, in `agent-client-protocol.args` or `agent.command`.
 
 With no stored login and no API key, `acp` exits before the handshake completes and prints a message on stderr naming the login command. No nightly case covers this; a regression still ends at the adapter's bounded handshake wait.
 
