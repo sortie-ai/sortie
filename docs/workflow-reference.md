@@ -1369,6 +1369,8 @@ agent:
 agent-client-protocol:
   model: provider/strong-model
   effort: high
+  env:
+    OPENCODE_CONFIG_CONTENT: '{"model":"provider/strong-model"}'
 
 dispatch:
   rules:
@@ -1378,6 +1380,8 @@ dispatch:
       agent-client-protocol:
         model: provider/cheap-model
         effort: null          # send no inherited level; the cheap model may not offer it
+        env:
+          OPENCODE_CONFIG_CONTENT: '{"model":"provider/cheap-model"}'
     - name: hard
       match:
         labels: ["model:strong"]
