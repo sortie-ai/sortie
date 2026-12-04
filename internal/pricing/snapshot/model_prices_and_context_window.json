@@ -11185,6 +11185,13 @@
         "cache_read_input_token_cost": 1.2502e-7,
         "cache_creation_input_token_cost": 0.00000249998
     },
+    "databricks/databricks-gemini-nano-banana-2-1": {
+        "litellm_provider": "databricks",
+        "input_cost_per_token": 0.00000187502,
+        "output_cost_per_token": 0.00000937503,
+        "cache_read_input_token_cost": 1.8753e-7,
+        "cache_creation_input_token_cost": 0.00000187502
+    },
     "databricks/databricks-gemma-3-12b": {
         "litellm_provider": "databricks",
         "input_cost_per_token": 1.5001e-7,
@@ -11441,6 +11448,13 @@
         "cache_read_input_token_cost": 1.9999e-7,
         "cache_creation_input_token_cost": 0.00000199997
     },
+    "databricks/databricks-kimi-k3-1-pro-fast": {
+        "litellm_provider": "databricks",
+        "input_cost_per_token": 0.00000199997,
+        "output_cost_per_token": 0.00000999999,
+        "cache_read_input_token_cost": 1.9999e-7,
+        "cache_creation_input_token_cost": 0.00000199997
+    },
     "databricks/databricks-llama-4-maverick": {
         "litellm_provider": "databricks",
         "input_cost_per_token": 5.0001e-7,
@@ -11529,6 +11543,13 @@
         "output_cost_per_token": 0.00000937503,
         "cache_read_input_token_cost": 9.373e-8,
         "cache_creation_input_token_cost": 0.00000234374
+    },
+    "databricks/system.ai.gemini-4-neon": {
+        "litellm_provider": "databricks",
+        "input_cost_per_token": 0.000003,
+        "output_cost_per_token": 0.000015,
+        "cache_read_input_token_cost": 1.5e-7,
+        "cache_creation_input_token_cost": 0.000003
     },
     "databricks/system.ai.gpt-6-2-astra": {
         "litellm_provider": "databricks",
@@ -12664,6 +12685,12 @@
         "litellm_provider": "elevenlabs"
     },
     "elevenlabs/scribe_v2": {
+        "litellm_provider": "elevenlabs"
+    },
+    "elevenlabs/scribe_v2_realtime": {
+        "litellm_provider": "elevenlabs"
+    },
+    "elevenlabs/scribe_v2_realtime/keyterms": {
         "litellm_provider": "elevenlabs"
     },
     "embed-english-light-v3.0": {
@@ -15775,7 +15802,13 @@
     "fal_ai/krea/v3/edit": {
         "litellm_provider": "fal_ai"
     },
+    "fal_ai/krea/v3/edit/lora": {
+        "litellm_provider": "fal_ai"
+    },
     "fal_ai/krea/v3/text-to-image": {
+        "litellm_provider": "fal_ai"
+    },
+    "fal_ai/krea/v3/text-to-image/lora": {
         "litellm_provider": "fal_ai"
     },
     "fal_ai/lightricks/ltx-2.5/image-to-video/fast": {
@@ -16298,6 +16331,9 @@
         "litellm_provider": "fal_ai"
     },
     "fal_ai/recraft/v4/style/text-to-vector": {
+        "litellm_provider": "fal_ai"
+    },
+    "fal_ai/recraft/vectorize/pro": {
         "litellm_provider": "fal_ai"
     },
     "fal_ai/rundiffusion-fal/juggernaut-flux/base": {
@@ -17036,6 +17072,12 @@
         "output_cost_per_token": 5e-7,
         "cache_read_input_token_cost": 3e-8
     },
+    "fireworks_ai/accounts/fireworks/models/glm-5p3-spot": {
+        "litellm_provider": "fireworks_ai",
+        "input_cost_per_token": 7e-7,
+        "output_cost_per_token": 0.0000022,
+        "cache_read_input_token_cost": 1.3e-7
+    },
     "fireworks_ai/accounts/fireworks/models/gpt-oss-120b": {
         "litellm_provider": "fireworks_ai",
         "input_cost_per_token": 1.5e-7,
@@ -17063,11 +17105,29 @@
         "input_cost_per_token": 2e-7,
         "output_cost_per_token": 2e-7
     },
+    "fireworks_ai/accounts/fireworks/models/hy4-flash": {
+        "litellm_provider": "fireworks_ai",
+        "input_cost_per_token": 7e-8,
+        "output_cost_per_token": 2.81e-7,
+        "cache_read_input_token_cost": 3e-9
+    },
     "fireworks_ai/accounts/fireworks/models/inkling": {
         "litellm_provider": "fireworks_ai",
         "input_cost_per_token": 0.000001,
         "output_cost_per_token": 0.00000405,
         "cache_read_input_token_cost": 1.7e-7
+    },
+    "fireworks_ai/accounts/fireworks/models/inkling-2-mini": {
+        "litellm_provider": "fireworks_ai",
+        "input_cost_per_token": 1.5e-7,
+        "output_cost_per_token": 5e-7,
+        "cache_read_input_token_cost": 1.5e-8
+    },
+    "fireworks_ai/accounts/fireworks/models/inkling-2-small": {
+        "litellm_provider": "fireworks_ai",
+        "input_cost_per_token": 3e-7,
+        "output_cost_per_token": 0.000001,
+        "cache_read_input_token_cost": 3e-8
     },
     "fireworks_ai/accounts/fireworks/models/internvl3-38b": {
         "litellm_provider": "fireworks_ai",
@@ -17921,6 +17981,12 @@
         "output_cost_per_token": 0.000006,
         "cache_read_input_token_cost": 2.5e-7
     },
+    "fireworks_ai/accounts/fireworks/models/qwen4-max": {
+        "litellm_provider": "fireworks_ai",
+        "input_cost_per_token": 0.0000015,
+        "output_cost_per_token": 0.0000045,
+        "cache_read_input_token_cost": 7.5e-8
+    },
     "fireworks_ai/accounts/fireworks/models/qwq-32b": {
         "litellm_provider": "fireworks_ai",
         "input_cost_per_token": 9e-7,
@@ -18093,11 +18159,23 @@
         "output_cost_per_token": 0.0000066,
         "cache_read_input_token_cost": 3.9e-7
     },
+    "fireworks_ai/accounts/fireworks/routers/glm-5p3-flash-flex": {
+        "litellm_provider": "fireworks_ai",
+        "input_cost_per_token": 7.5e-8,
+        "output_cost_per_token": 2.5e-7,
+        "cache_read_input_token_cost": 1.5e-8
+    },
     "fireworks_ai/accounts/fireworks/routers/glm-5p3-flash-us": {
         "litellm_provider": "fireworks_ai",
         "input_cost_per_token": 2.25e-7,
         "output_cost_per_token": 7.5e-7,
         "cache_read_input_token_cost": 4.5e-8
+    },
+    "fireworks_ai/accounts/fireworks/routers/glm-5p3-flex": {
+        "litellm_provider": "fireworks_ai",
+        "input_cost_per_token": 7e-7,
+        "output_cost_per_token": 0.0000022,
+        "cache_read_input_token_cost": 1.3e-7
     },
     "fireworks_ai/accounts/fireworks/routers/glm-5p3-spot": {
         "litellm_provider": "fireworks_ai",
@@ -18164,6 +18242,12 @@
         "input_cost_per_token": 0.0000045,
         "output_cost_per_token": 0.0000225,
         "cache_read_input_token_cost": 4.5e-7
+    },
+    "fireworks_ai/accounts/fireworks/routers/kimi-k3p1-pro-ultrafast": {
+        "litellm_provider": "fireworks_ai",
+        "input_cost_per_token": 0.000005,
+        "output_cost_per_token": 0.000025,
+        "cache_read_input_token_cost": 5e-7
     },
     "fireworks_ai/accounts/fireworks/routers/kimi-k3p1-pro-us": {
         "litellm_provider": "fireworks_ai",
@@ -21023,6 +21107,12 @@
         "cache_read_input_token_cost": 0.000001,
         "cache_creation_input_token_cost": 0.0000125
     },
+    "gpt-6-astra-healthcare": {
+        "litellm_provider": "openai",
+        "input_cost_per_token": 0.00001,
+        "output_cost_per_token": 0.00005,
+        "cache_read_input_token_cost": 0.000001
+    },
     "gpt-6-astra-law": {
         "litellm_provider": "openai",
         "input_cost_per_token": 0.00001,
@@ -21064,6 +21154,12 @@
         "cache_read_input_token_cost": 1e-7,
         "cache_creation_input_token_cost": 0.0000025
     },
+    "gpt-6.1-sol-healthcare": {
+        "litellm_provider": "openai",
+        "input_cost_per_token": 0.000002,
+        "output_cost_per_token": 0.00001,
+        "cache_read_input_token_cost": 1e-7
+    },
     "gpt-6.1-terra": {
         "litellm_provider": "openai",
         "input_cost_per_token": 0.000001,
@@ -21078,6 +21174,13 @@
         "cache_read_input_token_cost": 4e-7,
         "cache_creation_input_token_cost": 0.00001
     },
+    "gpt-6.2-astra-healthcare": {
+        "litellm_provider": "openai",
+        "input_cost_per_token": 0.000008,
+        "output_cost_per_token": 0.00004,
+        "cache_read_input_token_cost": 4e-7,
+        "cache_creation_input_token_cost": 0.00001
+    },
     "gpt-6.2-astra-law": {
         "litellm_provider": "openai",
         "input_cost_per_token": 0.000008,
@@ -21086,6 +21189,13 @@
         "cache_creation_input_token_cost": 0.00001
     },
     "gpt-6.2-sol": {
+        "litellm_provider": "openai",
+        "input_cost_per_token": 0.000002,
+        "output_cost_per_token": 0.00001,
+        "cache_read_input_token_cost": 1e-7,
+        "cache_creation_input_token_cost": 0.0000025
+    },
+    "gpt-6.2-sol-healthcare": {
         "litellm_provider": "openai",
         "input_cost_per_token": 0.000002,
         "output_cost_per_token": 0.00001,
@@ -21455,6 +21565,30 @@
         "litellm_provider": "hostinger_router",
         "input_cost_per_token": 3e-8,
         "output_cost_per_token": 0
+    },
+    "huawei_maas/deepseek-v4.1-flash": {
+        "litellm_provider": "huawei_maas",
+        "input_cost_per_token": 3e-7,
+        "output_cost_per_token": 0.0000012,
+        "cache_read_input_token_cost": 3e-8
+    },
+    "huawei_maas/deepseek-v4.1-flash-1017": {
+        "litellm_provider": "huawei_maas",
+        "input_cost_per_token": 3e-7,
+        "output_cost_per_token": 0.0000012,
+        "cache_read_input_token_cost": 6e-9
+    },
+    "huawei_maas/glm-5.2": {
+        "litellm_provider": "huawei_maas",
+        "input_cost_per_token": 0.0000014,
+        "output_cost_per_token": 0.0000044,
+        "cache_read_input_token_cost": 2.6e-7
+    },
+    "huawei_maas/glm-5.3": {
+        "litellm_provider": "huawei_maas",
+        "input_cost_per_token": 0.0000014,
+        "output_cost_per_token": 0.0000044,
+        "cache_read_input_token_cost": 2.6e-7
     },
     "hyperbolic/NousResearch/Hermes-3-Llama-3.1-70B": {
         "litellm_provider": "hyperbolic",
@@ -22982,6 +23116,14 @@
     "minimax/MiniMax-H3": {
         "litellm_provider": "minimax"
     },
+    "minimax/MiniMax-H3-Image": {
+        "litellm_provider": "minimax",
+        "input_cost_per_token": 0.0000023
+    },
+    "minimax/MiniMax-H3-Image-Highspeed": {
+        "litellm_provider": "minimax",
+        "input_cost_per_token": 0.0000023
+    },
     "minimax/MiniMax-H3-Max": {
         "litellm_provider": "minimax"
     },
@@ -23715,6 +23857,15 @@
         "litellm_provider": "nace",
         "input_cost_per_token": 3e-8,
         "output_cost_per_token": 0
+    },
+    "nace/parse-high": {
+        "litellm_provider": "nace"
+    },
+    "nace/parse-low": {
+        "litellm_provider": "nace"
+    },
+    "nace/parse-medium": {
+        "litellm_provider": "nace"
     },
     "nebius/BAAI/bge-en-icl": {
         "litellm_provider": "nebius",
@@ -25029,6 +25180,9 @@
         "litellm_provider": "nvidia_nim"
     },
     "nvidia_nim/moonshotai/kimi-k2.6": {
+        "litellm_provider": "nvidia_nim"
+    },
+    "nvidia_nim/moonshotai/kimi-k3.1-pro": {
         "litellm_provider": "nvidia_nim"
     },
     "nvidia_nim/nv-mistralai/mistral-nemo-12b-instruct": {
@@ -30386,9 +30540,9 @@
     },
     "together_ai/Qwen/Qwen4-Max": {
         "litellm_provider": "together_ai",
-        "input_cost_per_token": 0.00000105,
-        "output_cost_per_token": 0.00000315,
-        "cache_read_input_token_cost": 5.25e-8
+        "input_cost_per_token": 0.0000015,
+        "output_cost_per_token": 0.0000045,
+        "cache_read_input_token_cost": 7.5e-8
     },
     "together_ai/RunDiffusion/Juggernaut-pro-flux": {
         "litellm_provider": "together_ai"
@@ -30482,6 +30636,12 @@
         "input_cost_per_token": 3e-7,
         "output_cost_per_token": 0.0000012,
         "cache_read_input_token_cost": 6e-9
+    },
+    "together_ai/deepseek-ai/DeepSeek-V4.1-Flash-1017-fast": {
+        "litellm_provider": "together_ai",
+        "input_cost_per_token": 6e-7,
+        "output_cost_per_token": 0.0000024,
+        "cache_read_input_token_cost": 1.2e-8
     },
     "together_ai/deepseek-pro-latest": {},
     "together_ai/elorian-labs/glimpse-1.0": {
@@ -30916,6 +31076,13 @@
         "input_cost_per_token": 0.0000033,
         "output_cost_per_token": 0.0000198,
         "cache_read_input_token_cost": 3.3e-7
+    },
+    "us-gov.openai.gpt-5.6-cyber": {
+        "litellm_provider": "bedrock_converse",
+        "input_cost_per_token": 0.000016875,
+        "output_cost_per_token": 0.00010125,
+        "cache_read_input_token_cost": 0.0000016875,
+        "cache_creation_input_token_cost": 0.00002109375
     },
     "us-gov.openai.gpt-5.6-luna": {
         "litellm_provider": "bedrock_converse",
@@ -32584,6 +32751,12 @@
         "output_cost_per_token": 0.000015,
         "cache_read_input_token_cost": 1.5e-7
     },
+    "vertex_ai/gemini-4-neon-cyber-permissive": {
+        "litellm_provider": "vertex_ai",
+        "input_cost_per_token": 0.000003,
+        "output_cost_per_token": 0.000015,
+        "cache_read_input_token_cost": 1.5e-7
+    },
     "vertex_ai/gemini-embedding-2": {
         "litellm_provider": "vertex_ai",
         "input_cost_per_token": 2e-7,
@@ -33016,6 +33189,15 @@
         "output_cost_per_token": 0.00000316,
         "cache_read_input_token_cost": 0
     },
+    "volcengine/dola-seedream-5-0-flash-260915": {
+        "litellm_provider": "volcengine"
+    },
+    "volcengine/dola-seedream-5-0-pro-260628": {
+        "litellm_provider": "volcengine"
+    },
+    "volcengine/dola-seedream-5-5-261028": {
+        "litellm_provider": "volcengine"
+    },
     "volcengine/doubao-seed-2-0-code-preview-260215": {
         "litellm_provider": "volcengine"
     },
@@ -33062,6 +33244,30 @@
         "litellm_provider": "volcengine"
     },
     "volcengine/doubao-seedance-2-5-260628": {
+        "litellm_provider": "volcengine"
+    },
+    "volcengine/doubao-seedream-4-0-20260415": {
+        "litellm_provider": "volcengine"
+    },
+    "volcengine/doubao-seedream-4-0-260415": {
+        "litellm_provider": "volcengine"
+    },
+    "volcengine/doubao-seedream-5-0-flash-260915": {
+        "litellm_provider": "volcengine"
+    },
+    "volcengine/doubao-seedream-5-0-pro-260628": {
+        "litellm_provider": "volcengine"
+    },
+    "volcengine/doubao-seedream-5-5-261028": {
+        "litellm_provider": "volcengine"
+    },
+    "volcengine/seedream-4-0-250828": {
+        "litellm_provider": "volcengine"
+    },
+    "volcengine/seedream-4-5-251128": {
+        "litellm_provider": "volcengine"
+    },
+    "volcengine/seedream-5-0-lite-260128": {
         "litellm_provider": "volcengine"
     },
     "voyage/rerank-1": {
@@ -33868,7 +34074,19 @@
         "output_cost_per_token": 0.000006,
         "cache_read_input_token_cost": 5e-7
     },
+    "xai/grok-4.6-latest": {
+        "litellm_provider": "xai",
+        "input_cost_per_token": 0.000002,
+        "output_cost_per_token": 0.000006,
+        "cache_read_input_token_cost": 5e-7
+    },
     "xai/grok-4.7": {
+        "litellm_provider": "xai",
+        "input_cost_per_token": 0.000002,
+        "output_cost_per_token": 0.000006,
+        "cache_read_input_token_cost": 5e-7
+    },
+    "xai/grok-4.7-latest": {
         "litellm_provider": "xai",
         "input_cost_per_token": 0.000002,
         "output_cost_per_token": 0.000006,
