@@ -8,11 +8,14 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sortie-ai/sortie/internal/agent/agentcore"
 	"github.com/sortie-ai/sortie/internal/domain"
 	"github.com/sortie-ai/sortie/internal/logging"
+	"github.com/sortie-ai/sortie/internal/redact"
+	"github.com/sortie-ai/sortie/internal/registry"
 )
 
 // selectOption decodes any select option from the raw payload the generated
@@ -74,6 +77,18 @@ type setConfigOptionRequest struct {
 func selectReasoningOption(options []sessionConfigOption) (selectOption, bool) {
 	for _, option := range selectOptions(options) {
 		if option.Category != nil && *option.Category == sessionConfigOptionCategoryThoughtLevel {
+			return option, true
+		}
+	}
+	return selectOption{}, false
+}
+
+// selectModelOption returns the first select option, in sent order, whose
+// category is model. It never looks at the option id, as selectReasoningOption
+// does not.
+func selectModelOption(options []sessionConfigOption) (selectOption, bool) {
+	for _, option := range selectOptions(options) {
+		if option.Category != nil && *option.Category == sessionConfigOptionCategoryModel {
 			return option, true
 		}
 	}
@@ -226,11 +241,117 @@ func logHeldOptions(logger *slog.Logger, current []sessionConfigOption, entries 
 	}
 }
 
-// applySessionOptions sets every config_options entry and then effort, before
-// the session's first prompt. Each answer's option list replaces the one
-// before it for every later check, because setting one option can change what
-// another lists. Every outcome that leaves a value unapplied is a warning;
-// only a lost connection or the end of the start's own context returns an
+// modelFailure builds the start failure for a configured model the session did
+// not confirm. It reads the outcome from the reason and the detail attributes
+// setSessionOption reports, so the message and the warning records of the other
+// options carry the same facts.
+func modelFailure(model, optionID string, reason agentcore.NotAppliedReason, detail []slog.Attr) *domain.AgentError {
+	subject := kindName + "." + registry.ModelKey + " " + strconv.Quote(model)
+	detailText := func(key string) string {
+		for _, attr := range detail {
+			if attr.Key == key {
+				return attr.Value.String()
+			}
+		}
+		return ""
+	}
+
+	switch reason {
+	case agentcore.NotAppliedNotOffered:
+		offered := redact.Truncate(detailText("offered"), messageTruncateLimit)
+		return &domain.AgentError{
+			Kind:    domain.ErrResponseError,
+			Message: subject + " is not offered by the agent's model option " + strconv.Quote(optionID) + ", which offers " + offered,
+		}
+	case agentcore.NotAppliedRejected:
+		return &domain.AgentError{
+			Kind:    domain.ErrResponseError,
+			Message: subject + " was refused by the agent with error " + detailText("agent_error"),
+		}
+	case agentcore.NotAppliedNoAnswer:
+		return &domain.AgentError{
+			Kind:    domain.ErrResponseTimeout,
+			Message: subject + " got no answer from the agent within " + detailText("read_timeout_ms") + " ms",
+		}
+	default:
+		current := detailText("current")
+		if current == "" {
+			return &domain.AgentError{
+				Kind:    domain.ErrResponseError,
+				Message: subject + " was not applied, because the agent's answer lists no current model",
+			}
+		}
+		return &domain.AgentError{
+			Kind:    domain.ErrResponseError,
+			Message: subject + " was not applied, because the agent reports " + strconv.Quote(current) + " as its current model",
+		}
+	}
+}
+
+// applyModel sets the configured model on the session's model option and
+// returns the option list in force afterwards. A model the session does not
+// confirm fails the start, because a run that silently uses another model
+// misstates its cost and the usage-limit hold that follow the model. A session
+// that lists no model option starts with a warning and runs the model its
+// launch selects.
+func applyModel(ctx context.Context, state *sessionState, logger *slog.Logger, sessionID sessionId, current []sessionConfigOption, continued bool) ([]sessionConfigOption, *domain.AgentError) {
+	model := state.configuredModel
+	target, found := selectModelOption(current)
+
+	if model == "" {
+		if continued && found && target.CurrentValue != "" {
+			logger.Info("continued session keeps the agent's model",
+				slog.String("agent_kind", kindName),
+				slog.String("option", string(target.ID)),
+				slog.String("current", string(target.CurrentValue)),
+			)
+		}
+		return current, nil
+	}
+	if !found {
+		agentcore.WarnModelNotApplied(logger, kindName, model, agentcore.NotAppliedNoOption)
+		return current, nil
+	}
+
+	var failure *domain.AgentError
+	updated, err := setSessionOption(ctx, state, sessionID, target, model, current, func(reason agentcore.NotAppliedReason, detail ...slog.Attr) {
+		failure = modelFailure(model, string(target.ID), reason, detail)
+	})
+	if err != nil {
+		return current, err
+	}
+	if failure == nil {
+		failure = unconfirmedModel(model, target.ID, updated)
+	}
+	if failure != nil {
+		return current, failure
+	}
+	return updated, nil
+}
+
+// unconfirmedModel fails a set the answer does not confirm: an answer that
+// lists no model option under the target's id, or lists it at another value,
+// leaves the model that runs unknown.
+func unconfirmedModel(model string, optionID sessionConfigId, updated []sessionConfigOption) *domain.AgentError {
+	for _, listed := range selectOptions(updated) {
+		if listed.ID == optionID {
+			if string(listed.CurrentValue) == model {
+				return nil
+			}
+			return modelFailure(model, string(optionID), agentcore.NotAppliedOtherValue, []slog.Attr{slog.String("current", string(listed.CurrentValue))})
+		}
+	}
+	return modelFailure(model, string(optionID), agentcore.NotAppliedOtherValue, nil)
+}
+
+// applySessionOptions sets every config_options entry, then the model, then
+// effort, before the session's first prompt. The model follows the entries
+// because a named agent an entry selects can carry a model of its own, and it
+// precedes effort because a model change can change the levels the session
+// offers. Each answer's option list replaces the one before it for every later
+// check, because setting one option can change what another lists. An entry or
+// a level that stays unapplied is a warning. A model the session does not
+// confirm, a lost connection and the end of the start's own context return an
 // error.
 func applySessionOptions(ctx context.Context, state *sessionState, effort string, sessionID sessionId, opened json.RawMessage, continued bool) *domain.AgentError {
 	logger := logging.WithSession(state.logger, string(sessionID))
@@ -260,6 +381,11 @@ func applySessionOptions(ctx context.Context, state *sessionState, effort string
 
 	if continued {
 		logHeldOptions(logger, current, state.configOptions)
+	}
+
+	current, modelErr := applyModel(ctx, state, logger, sessionID, current, continued)
+	if modelErr != nil {
+		return modelErr
 	}
 
 	target, found := selectReasoningOption(current)

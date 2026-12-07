@@ -4242,7 +4242,7 @@ tracker:
   active_states: [To Do]
   terminal_states: [Done]
 agent: {kind: agent-client-protocol, command: /usr/bin/true}
-agent-client-protocol: {model: provider/strong, effort: high}
+agent-client-protocol: {model: provider/strong, effort: high, args: [--top, $SORTIE_TEST_1711_UNSET]}
 dispatch:
   rules:
     - {name: low-cost, match: {labels: [cheap]}, agent-client-protocol: {model: $SORTIE_TEST_1191_MODEL}}
@@ -4255,29 +4255,32 @@ Do {{ .issue.title }}.
 func TestValidateRuleSettingsBlocks(t *testing.T) {
 	t.Setenv("SORTIE_TEST_1191_MODEL", "")
 
-	const wrongTypedRule = "    - {name: bad, match: {labels: [bad]}, agent-client-protocol: {effort: 5}}\n"
+	const badRulePrefix = `dispatch rule "bad" (dispatch.rules[1].agent-client-protocol): `
 	tests := []struct {
-		name      string
-		extraRule string
-		wantCode  int
-		wantError bool
+		name       string
+		extraRule  string
+		wantCode   int
+		wantCheck  string
+		wantPrefix string
 	}{
-		{name: "a rule's wrong-typed key draws its diagnostic and exits 1", extraRule: wrongTypedRule, wantCode: 1, wantError: true},
-		{name: "a clean rule block exits 0"},
+		{name: "a rule's wrong-typed key draws its diagnostic and exits 1", extraRule: "    - {name: bad, match: {labels: [bad]}, agent-client-protocol: {effort: 5}}\n", wantCode: 1, wantCheck: "agent-client-protocol.effort.wrong_type", wantPrefix: badRulePrefix},
+		{name: "a rule's empty args element draws its diagnostic and exits 1", extraRule: "    - {name: bad, match: {labels: [bad]}, agent-client-protocol: {args: [--x, \"\"]}}\n", wantCode: 1, wantCheck: "agent-client-protocol.args.empty_element", wantPrefix: badRulePrefix},
+		{name: "a clean rule block with an unset variable in args exits 0", extraRule: "    - {name: scoped, match: {labels: [scoped]}, agent-client-protocol: {args: [--deny-tool, $SORTIE_TEST_1711_UNSET]}}\n"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			code, out := validateEffortJSON(t, ruleBlockValidateWorkflow(tt.extraRule))
 
-			if code != tt.wantCode || out.Valid == tt.wantError {
-				t.Errorf("validate exit code, valid = %d, %v, want %d, %v; errors: %+v", code, out.Valid, tt.wantCode, !tt.wantError, out.Errors)
+			wantError := tt.wantCheck != ""
+			if code != tt.wantCode || out.Valid == wantError {
+				t.Errorf("validate exit code, valid = %d, %v, want %d, %v; errors: %+v", code, out.Valid, tt.wantCode, !wantError, out.Errors)
 			}
-			wrongType := slices.ContainsFunc(out.Errors, func(d validateDiag) bool {
-				return d.Check == "agent-client-protocol.effort.wrong_type" && strings.HasPrefix(d.Message, `dispatch rule "bad" (dispatch.rules[1].agent-client-protocol): `)
+			reported := slices.ContainsFunc(out.Errors, func(d validateDiag) bool {
+				return d.Check == tt.wantCheck && strings.HasPrefix(d.Message, tt.wantPrefix)
 			})
-			if wrongType != tt.wantError {
-				t.Errorf("errors = %+v, want agent-client-protocol.effort.wrong_type prefixed with the second rule: %v", out.Errors, tt.wantError)
+			if reported != wantError {
+				t.Errorf("errors = %+v, want %s prefixed %q: %v", out.Errors, tt.wantCheck, tt.wantPrefix, wantError)
 			}
 			unresolved := slices.ContainsFunc(out.Warnings, func(d validateDiag) bool {
 				return d.Check == "unresolved_extension_var" && strings.HasPrefix(d.Message, "dispatch.rules[0].agent-client-protocol.model: ")
@@ -4285,6 +4288,11 @@ func TestValidateRuleSettingsBlocks(t *testing.T) {
 			inherited := slices.ContainsFunc(out.Warnings, func(d validateDiag) bool { return d.Check == "agent.effort.inherited" })
 			if !unresolved || !inherited {
 				t.Errorf("warnings = %+v, want unresolved_extension_var on dispatch.rules[0].agent-client-protocol.model and agent.effort.inherited", out.Warnings)
+			}
+			if slices.ContainsFunc(out.Warnings, func(d validateDiag) bool {
+				return d.Check == "unresolved_extension_var" && strings.Contains(d.Message, "agent-client-protocol.args")
+			}) {
+				t.Errorf("warnings = %+v, want none naming agent-client-protocol.args, which loads its elements as written", out.Warnings)
 			}
 		})
 	}

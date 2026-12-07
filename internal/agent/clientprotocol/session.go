@@ -253,6 +253,10 @@ func startSession(ctx context.Context, a *ClientProtocolAdapter, params domain.S
 	if settingErr != nil {
 		return domain.Session{}, agentcore.SettingsError(settingErr.Error(), settingErr)
 	}
+	args, argsFault := argsSetting(params.Settings)
+	if argsFault != nil {
+		return domain.Session{}, agentcore.SettingsError(argsFault.Error(), argsFault)
+	}
 	permissions, permissionsFault := permissionsSetting(params.Settings)
 	if permissionsFault != nil {
 		return domain.Session{}, agentcore.SettingsError(permissionsFault.Error(), permissionsFault)
@@ -271,6 +275,7 @@ func startSession(ctx context.Context, a *ClientProtocolAdapter, params domain.S
 	if agentErr != nil {
 		return domain.Session{}, agentErr
 	}
+	target = target.WithArgs(args)
 	target.ConfiguredEnv = configuredEnv
 	launchBase := target.Environ()
 

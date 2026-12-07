@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -14,6 +15,7 @@ import (
 	"github.com/sortie-ai/sortie/internal/agent/agentcore"
 	"github.com/sortie-ai/sortie/internal/agent/agenttest"
 	"github.com/sortie-ai/sortie/internal/agent/clientprotocol/usagesource"
+	"github.com/sortie-ai/sortie/internal/agent/procutil"
 	"github.com/sortie-ai/sortie/internal/domain"
 	"github.com/sortie-ai/sortie/internal/registry"
 	"github.com/sortie-ai/sortie/internal/waittest"
@@ -31,10 +33,10 @@ func selectOptionJSON(id, category, current string, values ...string) string {
 func configOptions(options string) string { return `{"configOptions":[` + options + `]}` }
 
 type effortRuntime struct {
-	options, setResult string
-	entries, results   map[string]string
-	setError, hold     bool
-	sets, carried      []string
+	options, setResult, model string
+	entries, results          map[string]string
+	setError, hold            bool
+	sets, carried             []string
 }
 
 func (r *effortRuntime) run(t *testing.T, logger *slog.Logger, effort string, verification, continued bool, turns int) error {
@@ -42,6 +44,9 @@ func (r *effortRuntime) run(t *testing.T, logger *slog.Logger, effort string, ve
 
 	state, outPr, inPw := newTestSessionWithLogger(t, domain.AgentConfig{}, clientProtocolMaxLineBytes, logger)
 	state.configOptions = r.entries
+	state.configuredModel = r.model
+	state.stderrCollector = procutil.NewStderrCollector(strings.NewReader(""), logger)
+	state.stdinCloser = inPw
 	out := newOutboundReader(outPr)
 	params := domain.StartSessionParams{CredentialVerification: verification, Settings: map[string]any{registry.EffortKey: effort}}
 	if continued {
@@ -62,12 +67,25 @@ func (r *effortRuntime) run(t *testing.T, logger *slog.Logger, effort string, ve
 	reply := func(id json.RawMessage, result string) { respondLine(t, inPw, id, json.RawMessage(result)) }
 	var held json.RawMessage
 	last := ""
-	for len(r.carried) < turns {
+	for {
+		var line []byte
+		var open bool
+		select {
+		case err := <-done:
+			return err
+		case line, open = <-out.ch:
+			if !open {
+				out.ch = nil
+				continue
+			}
+		case <-waittest.Context(t).Done():
+			t.Fatalf("the session neither ended nor wrote a line within %v", waittest.HangGuard)
+		}
 		var msg struct {
 			wireHeader
 			Params setConfigOptionRequest `json:"params"`
 		}
-		_ = json.Unmarshal(out.next(t), &msg)
+		_ = json.Unmarshal(line, &msg)
 		switch msg.Method {
 		case negativeControlMethod:
 			respondErrorLine(t, inPw, msg.ID, -32601, "method not found")
@@ -96,7 +114,6 @@ func (r *effortRuntime) run(t *testing.T, logger *slog.Logger, effort string, ve
 			respondLine(t, inPw, msg.ID, promptResponse{StopReason: stopReasonEndTurn})
 		}
 	}
-	return waittest.Receive(t, done, "session")
 }
 
 func protocolEffortProbe(t *testing.T, settings map[string]any, verification, resumed bool, turns int) ([]string, error) {
@@ -159,12 +176,25 @@ func TestApplySessionOptions(t *testing.T) {
 	namedSet := configOptions(strings.Replace(held, `"currentValue":"b"`, `"currentValue":"a"`, 1))
 	heldRecord := []agenttest.LogSpyEntry{logRecord(slog.LevelInfo, "continued session keeps the agent's session option", "option", "agent", "current", "sortie-probe")}
 	bound := fmt.Sprint(agentcore.ReadTimeout(domain.AgentConfig{}).Milliseconds())
+	const chosen = "vendor/model-b"
+	modelValues := []string{"vendor/model-a", chosen, "vendor/model-c"}
+	modelOption := func(current string) string { return selectOptionJSON("model", "model", current, modelValues...) }
+	modelSet := func(current string) string { return configOptions(modelOption(current)) }
+	orderedList := func(modelCurrent string) string {
+		return selectOptionJSON("mode", "mode", "plan", "default", "plan") + "," + modelOption(modelCurrent) + "," + offers
+	}
+	ordered := mode + "," + modelOption("vendor/model-a") + "," + offers
+	orderedResults := map[string]string{"mode": configOptions(orderedList("vendor/model-a")), "model": configOptions(orderedList(chosen))}
+	reviewer := selectOptionJSON("agent", "_runtime", "reviewer", "default", "reviewer")
+	noModelOption := logRecord(slog.LevelWarn, "model not applied by the agent", "model", chosen, "reason", "no_option")
 	tests := []struct {
-		name, options, effort, setResult string
-		entries, results                 map[string]string
-		continued, setError, hold        bool
-		wantSet                          string
-		want                             []agenttest.LogSpyEntry
+		name, options, effort, setResult, model string
+		entries, results                        map[string]string
+		continued, verification, setError, hold bool
+		wantSet                                 string
+		want                                    []agenttest.LogSpyEntry
+		wantKind                                domain.AgentErrorKind
+		wantInMessage                           []string
 	}{
 		{name: "no options", effort: "high", want: warn("high", "no_option", "advertised", "")},
 		{name: "neither a boolean option nor a select of another category", options: `{"id":"effort","name":"Effort","category":"thought_level","type":"boolean","currentValue":true},` + selectOptionJSON("model", "model", "a", "high") + "," + mode, effort: "high", want: warn("high", "no_option", "advertised", "mode")},
@@ -187,6 +217,18 @@ func TestApplySessionOptions(t *testing.T) {
 		{name: "a continued session without a level keeps the held one", options: offers, continued: true, want: []agenttest.LogSpyEntry{logRecord(slog.LevelInfo, "continued session keeps the agent's reasoning level", "option", "effort", "current", "default")}},
 		{name: "a continued session whose option holds no value", options: selectOptionJSON("effort", "thought_level", "", "low"), continued: true},
 		{name: "a created session without a level", options: offers},
+		{name: "a created session sends the entry, then the model, then the level", options: ordered, entries: map[string]string{"mode": "plan"}, results: orderedResults, model: chosen, effort: "high", wantSet: "mode=plan,model=" + chosen + ",effort=high"},
+		{name: "a continued session sends the entry, then the model, then the level", options: ordered, entries: map[string]string{"mode": "plan"}, results: orderedResults, model: chosen, effort: "high", continued: true, wantSet: "mode=plan,model=" + chosen + ",effort=high"},
+		{name: "a credential-verification session sends the entry, then the model, then the level", options: ordered, entries: map[string]string{"mode": "plan"}, results: orderedResults, model: chosen, effort: "high", verification: true, wantSet: "mode=plan,model=" + chosen + ",effort=high"},
+		{name: "the configured model is sent after an entry's answer lists another model", options: reviewer + "," + modelOption("vendor/model-a"), entries: map[string]string{"agent": "reviewer"}, results: map[string]string{"agent": configOptions(reviewer + "," + selectOptionJSON("model", "model", "vendor/model-c", modelValues...)), "model": modelSet(chosen)}, model: chosen, wantSet: "agent=reviewer,model=" + chosen},
+		{name: "the level is checked against the list the model's answer returned", options: modelOption("vendor/model-a") + "," + selectOptionJSON("effort", "thought_level", "low", "low"), results: map[string]string{"model": configOptions(modelOption(chosen) + "," + selectOptionJSON("effort", "thought_level", "low", "low", "high"))}, model: chosen, effort: "high", wantSet: "model=" + chosen + ",effort=high"},
+		{name: "a model the option does not offer fails the start and sends nothing", options: modelOption("vendor/model-a"), model: "nope/x", wantKind: domain.ErrResponseError, wantInMessage: []string{`"nope/x"`, chosen}},
+		{name: "a model the runtime refuses fails the start with the runtime's text", options: modelOption("vendor/model-a"), model: chosen, setError: true, wantSet: "model=" + chosen, wantKind: domain.ErrResponseError, wantInMessage: []string{strconv.Quote(chosen), "-32602: bad value"}},
+		{name: "a model with no answer within the read bound fails the start", options: modelOption("vendor/model-a"), model: chosen, hold: true, wantSet: "model=" + chosen, wantKind: domain.ErrResponseTimeout, wantInMessage: []string{strconv.Quote(chosen), bound}},
+		{name: "a model the answer lists as another current value fails the start", options: modelOption("vendor/model-a"), model: chosen, setResult: modelSet("vendor/model-c"), wantSet: "model=" + chosen, wantKind: domain.ErrResponseError, wantInMessage: []string{strconv.Quote(chosen), `"vendor/model-c"`}},
+		{name: "a model answer with no option list fails the start", options: modelOption("vendor/model-a"), model: chosen, setResult: "{}", wantSet: "model=" + chosen, wantKind: domain.ErrResponseError, wantInMessage: []string{strconv.Quote(chosen), `"vendor/model-a"`}},
+		{name: "a model answer that omits the model option fails the start", options: modelOption("vendor/model-a"), model: chosen, setResult: configOptions(mode), wantSet: "model=" + chosen, wantKind: domain.ErrResponseError, wantInMessage: []string{strconv.Quote(chosen), "lists no current model"}},
+		{name: "a session listing no model option starts and warns once", options: mode, model: chosen, want: []agenttest.LogSpyEntry{noModelOption}},
 	}
 
 	for _, tt := range tests {
@@ -195,18 +237,28 @@ func TestApplySessionOptions(t *testing.T) {
 
 			synctest.Test(t, func(t *testing.T) {
 				spy := &agenttest.LogSpy{}
-				runtime := &effortRuntime{options: tt.options, setResult: tt.setResult, entries: tt.entries, results: tt.results, setError: tt.setError, hold: tt.hold}
+				runtime := &effortRuntime{options: tt.options, setResult: tt.setResult, model: tt.model, entries: tt.entries, results: tt.results, setError: tt.setError, hold: tt.hold}
 
-				err := runtime.run(t, slog.New(spy), tt.effort, false, tt.continued, 1)
+				err := runtime.run(t, slog.New(spy), tt.effort, tt.verification, tt.continued, 1)
 
-				if err != nil {
-					t.Fatalf("session with effort %q error = %v, want the first turn to run", tt.effort, err)
+				var agentErr *domain.AgentError
+				switch {
+				case tt.wantKind == "" && err != nil:
+					t.Fatalf("session with effort %q, model %q error = %v, want the first turn to run", tt.effort, tt.model, err)
+				case tt.wantKind != "" && (!errors.As(err, &agentErr) || agentErr.Kind != tt.wantKind):
+					t.Fatalf("session with model %q error = %v, want an AgentError of kind %q", tt.model, err, tt.wantKind)
+				case tt.wantKind != "":
+					for _, want := range tt.wantInMessage {
+						if !strings.Contains(agentErr.Message, want) {
+							t.Errorf("session with model %q error message = %q, want it to contain %s", tt.model, agentErr.Message, want)
+						}
+					}
 				}
 				if got := strings.Join(runtime.sets, ","); got != tt.wantSet {
 					t.Errorf("set_config_option requests for effort %q = %q, want %q", tt.effort, got, tt.wantSet)
 				}
 				got := slices.DeleteFunc(spy.Entries(), func(e agenttest.LogSpyEntry) bool {
-					return !strings.HasPrefix(e.Msg, "reasoning level not applied") && !strings.HasPrefix(e.Msg, "session option not applied") && !strings.HasPrefix(e.Msg, "continued session keeps")
+					return !strings.HasPrefix(e.Msg, "reasoning level not applied") && !strings.HasPrefix(e.Msg, "model not applied") && !strings.HasPrefix(e.Msg, "session option not applied") && !strings.HasPrefix(e.Msg, "continued session keeps")
 				})
 				if fmt.Sprint(got) != fmt.Sprint(tt.want) {
 					t.Errorf("log records for effort %q = %v, want %v", tt.effort, got, tt.want)
@@ -242,9 +294,15 @@ func TestValidateConfig(t *testing.T) {
 		name      string
 		settings  map[string]any
 		wantCheck string
+		wantText  string
 	}{
-		{"config_options is not a mapping", map[string]any{"config_options": "agent"}, "agent-client-protocol.config_options.wrong_type"},
-		{"a config_options entry is not a string", map[string]any{"config_options": map[string]any{"agent": 7}}, "agent-client-protocol.config_options.wrong_type"},
+		{"config_options is not a mapping", map[string]any{"config_options": "agent"}, "agent-client-protocol.config_options.wrong_type", ""},
+		{"a config_options entry is not a string", map[string]any{"config_options": map[string]any{"agent": 7}}, "agent-client-protocol.config_options.wrong_type", ""},
+		{"args is a scalar", map[string]any{"args": "--deny-tool"}, "agent-client-protocol.args.wrong_type", "args: expected list, got string"},
+		{"an args element is not a string", map[string]any{"args": []any{"--x", 7}}, "agent-client-protocol.args.wrong_type", "args[1]: expected string, got integer"},
+		{"an args element is empty", map[string]any{"args": []any{"--x", ""}}, "agent-client-protocol.args.empty_element", "args[1]: must not be empty"},
+		{"an empty args list passes", map[string]any{"args": []any{}}, "", ""},
+		{"args strings pass as written, a blank one included", map[string]any{"args": []any{"--deny-tool", "shell(git push)", " ", "$UNSET"}}, "", ""},
 	}
 
 	for _, tt := range tests {
