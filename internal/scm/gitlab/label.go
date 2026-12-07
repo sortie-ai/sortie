@@ -114,13 +114,14 @@ func catalogCasing(ctx context.Context, client *httpkit.Client, projectPath stri
 // gitlabLabelOps returns the label calls for the issue or merge request
 // served at resourcePath. The tracker adapter and the source-control adapter
 // both drive the shared label writers with it, so one request path serves
-// every label operation. issueRoute marks the issue route, where an entity
-// whose issue_type is set and is not "issue" does not exist for the caller.
+// every label operation. types is non-nil on the issue route only, where an
+// entity whose issue_type is set and not in types does not exist for the
+// caller.
 //
 // Both writes are one delta PUT (add_labels or remove_labels) and report the
 // labels of the response. The replace-style labels parameter is never sent,
 // because it drops a label a person adds between the read and the write.
-func gitlabLabelOps(client *httpkit.Client, log *slog.Logger, projectPath, resourcePath string, issueRoute bool) issuekit.IssueLabelOps {
+func gitlabLabelOps(client *httpkit.Client, log *slog.Logger, projectPath, resourcePath string, types issueTypes) issuekit.IssueLabelOps {
 	return issuekit.IssueLabelOps{
 		Read: func(ctx context.Context) ([]issuekit.IssueLabel, error) {
 			body, _, err := client.Get(ctx, resourcePath, nil)
@@ -135,7 +136,7 @@ func gitlabLabelOps(client *httpkit.Client, log *slog.Logger, projectPath, resou
 					Err:     err,
 				}
 			}
-			if issueRoute && resource.IssueType != "" && resource.IssueType != "issue" {
+			if types != nil && !types.serves(resource.IssueType) {
 				return nil, &domain.TrackerError{
 					Kind:    domain.ErrTrackerNotFound,
 					Message: "not an issue: " + resourcePath,

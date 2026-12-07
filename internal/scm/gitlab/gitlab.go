@@ -114,11 +114,68 @@ type GitLabAdapter struct {
 	// nil when the key is unset. Never mutated after construction.
 	queryFilter url.Values
 
+	// issueTypes holds the validated tracker.issue_types, only "issue" when
+	// the key is unset. Never mutated after construction.
+	issueTypes issueTypes
+
 	// stateLabelCasing maps the lowercased form of each configured state
 	// label to the casing stored in the project, so a write never attaches a
 	// case variant of an existing label. A configured name absent from the
 	// project has no entry and is sent as configured, which creates it.
 	stateLabelCasing map[string]string
+}
+
+// knownIssueTypes are the values GitLab's issue_type field takes, in the
+// order an error message lists them.
+var knownIssueTypes = []string{"issue", "incident", "test_case", "task"}
+
+// issueTypes is the set of GitLab issue types the adapter serves. Every
+// other type does not exist for the caller: it is never a candidate and a
+// read by iid returns [domain.ErrTrackerNotFound]. An entity whose
+// issue_type is empty is served, as before the field existed.
+type issueTypes map[string]struct{}
+
+func (t issueTypes) serves(issueType string) bool {
+	if issueType == "" {
+		return true
+	}
+	_, ok := t[issueType]
+	return ok
+}
+
+// single returns the one served type, or "" when there are several. The
+// issue-list route filters by one issue_type value only, so several types
+// are filtered client-side.
+func (t issueTypes) single() string {
+	if len(t) != 1 {
+		return ""
+	}
+	for issueType := range t {
+		return issueType
+	}
+	return ""
+}
+
+// parseIssueTypes validates tracker.issue_types. An unset or empty list
+// serves "issue" only: the issue-list route also returns tasks, incidents
+// and test cases, and an operator opts into each of them by name.
+func parseIssueTypes(raw []string) (issueTypes, error) {
+	types := issueTypes{}
+	for _, value := range raw {
+		name := strings.ToLower(strings.TrimSpace(value))
+		if !slices.Contains(knownIssueTypes, name) {
+			return nil, &domain.TrackerError{
+				Kind: domain.ErrTrackerPayload,
+				Message: fmt.Sprintf("gitlab: tracker.issue_types value %q is not one of %s",
+					value, strings.Join(knownIssueTypes, ", ")),
+			}
+		}
+		types[name] = struct{}{}
+	}
+	if len(types) == 0 {
+		types["issue"] = struct{}{}
+	}
+	return types, nil
 }
 
 // reservedFilterKeys are the issue-list parameters this adapter owns. An
@@ -314,11 +371,13 @@ func parseQueryFilter(raw string) (url.Values, error) {
 // numeric project ID or a namespace path such as "group/project").
 // Optional: "endpoint" (instance base URL, defaulting to
 // "https://gitlab.com"), "active_states", "terminal_states",
-// "handoff_state" (label names, lowercased), "user_agent", and
+// "handoff_state" (label names, lowercased), "user_agent",
 // "query_filter" (a URL query fragment merged into opened-issue
-// listings). A non-empty "query_filter" is parsed and validated against
+// listings), and "issue_types" (the GitLab issue types served, "issue"
+// when unset). A non-empty "query_filter" is parsed and validated against
 // the adapter's reserved and allowed key sets before any network call; a
-// value that fails validation blocks construction. A missing or malformed
+// value that fails validation blocks construction, as does an
+// "issue_types" value GitLab does not define. A missing or malformed
 // key, or a preflight failure (invalid token or an unreachable project),
 // returns a [*domain.TrackerError] and blocks construction.
 func NewGitLabAdapter(config map[string]any) (domain.TrackerAdapter, error) {
@@ -350,6 +409,11 @@ func NewGitLabAdapter(config map[string]any) (domain.TrackerAdapter, error) {
 		return nil, &domain.TrackerError{Kind: domain.ErrTrackerPayload, Message: fault.Error()}
 	}
 	queryFilter, err := parseQueryFilter(queryFilterRaw)
+	if err != nil {
+		return nil, err
+	}
+
+	types, err := parseIssueTypes(typeutil.ExtractStringSlice(config["issue_types"]))
 	if err != nil {
 		return nil, err
 	}
@@ -407,6 +471,7 @@ func NewGitLabAdapter(config map[string]any) (domain.TrackerAdapter, error) {
 		bots:             newBotFlags(client),
 		kinds:            newAuthorKinds(),
 		queryFilter:      queryFilter,
+		issueTypes:       types,
 		stateLabelCasing: stateLabelCasing,
 	}
 	adapter.access = scmcore.NewWriteAccessCache(adapter.lookupWriteAccess)
@@ -645,12 +710,14 @@ func parseIID(raw string) (int, bool) {
 func (a *GitLabAdapter) listIssues(ctx context.Context, s issuekit.LabelStates, nativeState string, applyFilter bool) ([]domain.Issue, error) {
 	path := "/projects/" + a.projectPath + "/issues"
 	params := url.Values{
-		"state":      {nativeState},
-		"issue_type": {"issue"},
-		"scope":      {"all"},
-		"per_page":   {"100"},
-		"order_by":   {"created_at"},
-		"sort":       {"asc"},
+		"state":    {nativeState},
+		"scope":    {"all"},
+		"per_page": {"100"},
+		"order_by": {"created_at"},
+		"sort":     {"asc"},
+	}
+	if issueType := a.issueTypes.single(); issueType != "" {
+		params.Set("issue_type", issueType)
 	}
 	if applyFilter && len(a.queryFilter) > 0 {
 		for key, vals := range a.queryFilter {
@@ -665,7 +732,7 @@ func (a *GitLabAdapter) listIssues(ctx context.Context, s issuekit.LabelStates, 
 
 	out := make([]domain.Issue, 0, len(raw))
 	for _, gi := range raw {
-		if gi.IssueType != "" && gi.IssueType != "issue" {
+		if !a.issueTypes.serves(gi.IssueType) {
 			continue
 		}
 		out = append(out, normalizeIssue(gi, a.project, a.model, s))
@@ -982,7 +1049,7 @@ func (a *GitLabAdapter) noteAuthorKinds(ctx context.Context, notes []gitlabNote)
 // FetchIssueByID returns a fully populated issue including comments.
 // issueID is the issue iid as a decimal string, guarded through
 // [parseIID] before any request is issued. A rejected issueID, a missing
-// iid, or an entity whose issue_type is set and is not "issue" returns
+// iid, or an entity whose issue_type is set and not served (tracker.issue_types) returns
 // [domain.ErrTrackerNotFound].
 //
 // Parent is always nil and BlockedBy a non-nil empty slice; no parent or
@@ -1019,7 +1086,7 @@ func (a *GitLabAdapter) FetchIssueByID(ctx context.Context, issueID string) (dom
 				Err:     err,
 			}
 		}
-		if gi.IssueType != "" && gi.IssueType != "issue" {
+		if !a.issueTypes.serves(gi.IssueType) {
 			return &domain.TrackerError{
 				Kind:    domain.ErrTrackerNotFound,
 				Message: fmt.Sprintf("not an issue: %s", issueID),
@@ -1111,7 +1178,7 @@ func (a *GitLabAdapter) fetchStatesByIIDs(ctx context.Context, requested []strin
 		}
 
 		for _, gi := range raw {
-			if gi.IssueType != "" && gi.IssueType != "issue" {
+			if !a.issueTypes.serves(gi.IssueType) {
 				continue
 			}
 			keys, ok := wanted[gi.IID]
@@ -1197,7 +1264,7 @@ type gitlabIssueUpdate struct {
 // them, an empty string, or a handoff target on a closed issue returns
 // [domain.ErrTrackerPayload]. issueID is guarded through [parseIID] before
 // the GET; a rejected value, a missing iid, or an entity whose issue_type is
-// set and is not "issue" returns [domain.ErrTrackerNotFound].
+// set and not served (tracker.issue_types) returns [domain.ErrTrackerNotFound].
 //
 // The state labels change in one update request that adds the target and
 // removes every case variant of each label being replaced, so a project
@@ -1236,7 +1303,7 @@ func (a *GitLabAdapter) TransitionIssue(ctx context.Context, issueID, targetStat
 				Err:     err,
 			}
 		}
-		if gi.IssueType != "" && gi.IssueType != "issue" {
+		if !a.issueTypes.serves(gi.IssueType) {
 			return &domain.TrackerError{
 				Kind:    domain.ErrTrackerNotFound,
 				Message: fmt.Sprintf("not an issue: %s", issueID),
@@ -1291,7 +1358,7 @@ func (a *GitLabAdapter) swapStateLabels(path string, stored []string, target str
 }
 
 func (a *GitLabAdapter) readIssueLabels(ctx context.Context, path string) ([]string, error) {
-	read, err := gitlabLabelOps(a.client, a.log, a.projectPath, path, true).Read(ctx)
+	read, err := gitlabLabelOps(a.client, a.log, a.projectPath, path, a.issueTypes).Read(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1453,8 +1520,8 @@ func (a *GitLabAdapter) AddLabel(ctx context.Context, issueID, label string) err
 // RemoveLabel removes every label of the issue that names label, ignoring
 // letter case, in one request, and confirms the removal against the issue's
 // labels. issueID is guarded through [parseIID] before any request; a
-// rejected value, a missing iid, or an entity whose issue_type is set and is
-// not "issue" returns [domain.ErrTrackerNotFound]. An issue that carries no
+// rejected value, a missing iid, or an entity whose issue_type is set and not
+// served (tracker.issue_types) returns [domain.ErrTrackerNotFound]. An issue that carries no
 // such label receives no write. A label with no character other than white
 // space returns [domain.ErrTrackerPayload] without a request, as does a label
 // the issue still carries after the write.
@@ -1475,5 +1542,5 @@ func (a *GitLabAdapter) withLabelOps(issueID string, run func(issuekit.IssueLabe
 		}
 	}
 	path := "/projects/" + a.projectPath + "/issues/" + strconv.Itoa(n)
-	return run(gitlabLabelOps(a.client, a.log, a.projectPath, path, true))
+	return run(gitlabLabelOps(a.client, a.log, a.projectPath, path, a.issueTypes))
 }
