@@ -376,8 +376,8 @@ GitLab label names are case-sensitive, and attaching a name no label matches cre
 
 - Values are GitLab's own types: `issue`, `incident`, `test_case`, and `task`, trimmed and case-insensitive. Any other value fails construction with a configuration error.
 - An unset or empty list serves `issue` only, so existing workflows are unchanged.
-- One served type is sent as the `issue_type` parameter. The route takes a single value, so with several served types the adapter omits the parameter and filters the listing client-side.
-- The same set applies to every read by `iid` (issue fetch, batched state lookups, transitions, and label writes): an unserved type is not found there, as before.
+- The route takes a single `issue_type` value, so each served type is listed with its own filter, one listing per type, and the listings are merged oldest-first by `created_at`. Every type keeps the server-side filter, so unserved items never count against the page cap.
+- The same set applies to every read by `iid` (issue fetch, batched state lookups, transitions, and label writes): an unserved type is not found there, as before. A label add reads the issue first, so it never attaches a label to an unserved type.
 - `issue_type` stays a reserved `query_filter` key; `issue_types` is the only way to change it.
 
 ```yaml

@@ -80,9 +80,9 @@ Fields:
   - Adapter-defined query fragment that narrows the base candidate and terminal-state queries.
   - The orchestrator passes this value to the tracker adapter without interpretation.
   - The adapter is responsible for safe integration into its native query language. The Jira adapter appends the fragment to its JQL string; the Linear adapter parses it as an `IssueFilter` JSON object and merges it into the GraphQL filter (Section 11.6.1).
+  - Default: empty string (no additional filtering).
 - `issue_types` (list of strings, optional)
   - GitLab only: the work item types the adapter serves, from `issue`, `incident`, `test_case`, and `task`. Unset or empty serves `issue` only. An unknown value is a configuration error. Other tracker kinds ignore it.
-  - Default: empty string (no additional filtering).
 - `handoff_state` (string, optional)
   - Target tracker state for orchestrator-initiated handoff transitions after a successful worker run (see ADR-0007).
   - Supports `$VAR` environment indirection.

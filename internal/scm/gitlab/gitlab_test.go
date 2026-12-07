@@ -2222,7 +2222,12 @@ func TestAddLabel(t *testing.T) {
 	t.Run("additive attach preserving existing labels sends only add_labels", func(t *testing.T) {
 		t.Parallel()
 
-		s := newPreflightServer(t) // labels catalog route returns an empty array; no issue-read route registered
+		s := newPreflightServer(t) // labels catalog route returns an empty array
+		// The type check before the attach reads the issue once.
+		s.handle("/api/v4/projects/"+testEscapedProject+"/issues/4", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(`{"iid":4,"state":"opened","issue_type":"issue","labels":[]}`)) //nolint:errcheck // test helper
+		})
 		var putBody []byte
 		var putCalls atomic.Int32
 		s.handleMethod(http.MethodPut, "/api/v4/projects/"+testEscapedProject+"/issues/4", func(w http.ResponseWriter, r *http.Request) {
@@ -2449,6 +2454,10 @@ func TestLabelCatalogPagination(t *testing.T) {
 		s := newFakeServer(t)
 		withPreflight(t, s, testProject) // construction consumes the default empty-array catalog once
 
+		s.handle("/api/v4/projects/"+testEscapedProject+"/issues/6", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(`{"iid":6,"state":"opened","issue_type":"issue","labels":[]}`)) //nolint:errcheck // test helper
+		})
 		var putBody []byte
 		s.handleMethod(http.MethodPut, "/api/v4/projects/"+testEscapedProject+"/issues/6", func(w http.ResponseWriter, r *http.Request) {
 			putBody = readRequestBody(t, r)
@@ -2728,6 +2737,10 @@ func TestWriteErrorMapping(t *testing.T) {
 			t.Parallel()
 
 			s := newPreflightServer(t)
+			s.handle("/api/v4/projects/"+testEscapedProject+"/issues/1", func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+				w.Write([]byte(`{"iid":1,"state":"opened","issue_type":"issue","labels":[]}`)) //nolint:errcheck // test helper
+			})
 			s.handleMethod(http.MethodPut, "/api/v4/projects/"+testEscapedProject+"/issues/1", func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(tt.status)
 				if tt.fixture != "" {

@@ -122,33 +122,42 @@ func catalogCasing(ctx context.Context, client *httpkit.Client, projectPath stri
 // labels of the response. The replace-style labels parameter is never sent,
 // because it drops a label a person adds between the read and the write.
 func gitlabLabelOps(client *httpkit.Client, log *slog.Logger, projectPath, resourcePath string, types issueTypes) issuekit.IssueLabelOps {
+	read := func(ctx context.Context) ([]issuekit.IssueLabel, error) {
+		body, _, err := client.Get(ctx, resourcePath, nil)
+		if err != nil {
+			return nil, err
+		}
+		var resource gitlabIssue
+		if err := json.Unmarshal(body, &resource); err != nil {
+			return nil, &domain.TrackerError{
+				Kind:    domain.ErrTrackerPayload,
+				Message: "failed to parse labels response",
+				Err:     err,
+			}
+		}
+		if types != nil && !types.serves(resource.IssueType) {
+			return nil, &domain.TrackerError{
+				Kind:    domain.ErrTrackerNotFound,
+				Message: "not an issue: " + resourcePath,
+			}
+		}
+		stored := make([]issuekit.IssueLabel, len(resource.Labels))
+		for i, name := range resource.Labels {
+			stored[i] = issuekit.IssueLabel{Name: name}
+		}
+		return stored, nil
+	}
 	return issuekit.IssueLabelOps{
-		Read: func(ctx context.Context) ([]issuekit.IssueLabel, error) {
-			body, _, err := client.Get(ctx, resourcePath, nil)
-			if err != nil {
-				return nil, err
-			}
-			var resource gitlabIssue
-			if err := json.Unmarshal(body, &resource); err != nil {
-				return nil, &domain.TrackerError{
-					Kind:    domain.ErrTrackerPayload,
-					Message: "failed to parse labels response",
-					Err:     err,
-				}
-			}
-			if types != nil && !types.serves(resource.IssueType) {
-				return nil, &domain.TrackerError{
-					Kind:    domain.ErrTrackerNotFound,
-					Message: "not an issue: " + resourcePath,
-				}
-			}
-			stored := make([]issuekit.IssueLabel, len(resource.Labels))
-			for i, name := range resource.Labels {
-				stored[i] = issuekit.IssueLabel{Name: name}
-			}
-			return stored, nil
-		},
+		Read: read,
+		// On the issue route the add reads first: the add-then-confirm flow
+		// trusts a response that carries the label, so without this read an
+		// unserved type would take the label before any type check.
 		Add: func(ctx context.Context, label string) (issuekit.LabelWrite, error) {
+			if types != nil {
+				if _, err := read(ctx); err != nil {
+					return issuekit.LabelWrite{}, err
+				}
+			}
 			name := catalogCasing(ctx, client, projectPath, log, strings.TrimSpace(label))
 			return putLabels(ctx, client, resourcePath, gitlabIssueUpdate{AddLabels: []string{name}})
 		},

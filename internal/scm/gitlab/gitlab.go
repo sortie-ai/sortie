@@ -143,17 +143,16 @@ func (t issueTypes) serves(issueType string) bool {
 	return ok
 }
 
-// single returns the one served type, or "" when there are several. The
-// issue-list route filters by one issue_type value only, so several types
-// are filtered client-side.
-func (t issueTypes) single() string {
-	if len(t) != 1 {
-		return ""
+// ordered returns the served types in [knownIssueTypes] order, so the
+// listings for several types are always requested in the same order.
+func (t issueTypes) ordered() []string {
+	out := make([]string, 0, len(t))
+	for _, issueType := range knownIssueTypes {
+		if _, ok := t[issueType]; ok {
+			out = append(out, issueType)
+		}
 	}
-	for issueType := range t {
-		return issueType
-	}
-	return ""
+	return out
 }
 
 // parseIssueTypes validates tracker.issue_types. An unset or empty list
@@ -700,6 +699,12 @@ func parseIID(raw string) (int, bool) {
 // returns every issue with its state derived under s, the states that read
 // no state included. Comments is nil on every returned issue.
 //
+// The route filters by one issue_type value only, so each served type is
+// listed on its own, filtered server-side, and several listings are merged
+// oldest-first. Filtering several types client-side out of one unfiltered
+// listing would let unserved items fill the page cap and hide newer served
+// ones behind it.
+//
 // State filtering stays client-side: the configured state labels are
 // never pushed into the labels query parameter, whose AND semantics and
 // lack of an OR filter make it unusable for correctness-critical
@@ -709,35 +714,52 @@ func parseIID(raw string) (int, bool) {
 // the request carries only the adapter-owned parameters.
 func (a *GitLabAdapter) listIssues(ctx context.Context, s issuekit.LabelStates, nativeState string, applyFilter bool) ([]domain.Issue, error) {
 	path := "/projects/" + a.projectPath + "/issues"
-	params := url.Values{
-		"state":    {nativeState},
-		"scope":    {"all"},
-		"per_page": {"100"},
-		"order_by": {"created_at"},
-		"sort":     {"asc"},
-	}
-	if issueType := a.issueTypes.single(); issueType != "" {
-		params.Set("issue_type", issueType)
-	}
-	if applyFilter && len(a.queryFilter) > 0 {
-		for key, vals := range a.queryFilter {
-			params[key] = slices.Clone(vals)
+	types := a.issueTypes.ordered()
+	var out []domain.Issue
+	for _, issueType := range types {
+		params := url.Values{
+			"state":      {nativeState},
+			"issue_type": {issueType},
+			"scope":      {"all"},
+			"per_page":   {"100"},
+			"order_by":   {"created_at"},
+			"sort":       {"asc"},
+		}
+		if applyFilter && len(a.queryFilter) > 0 {
+			for key, vals := range a.queryFilter {
+				params[key] = slices.Clone(vals)
+			}
+		}
+
+		raw, err := a.paginateIssues(ctx, path, params)
+		if err != nil {
+			return nil, err
+		}
+		for _, gi := range raw {
+			if !a.issueTypes.serves(gi.IssueType) {
+				continue
+			}
+			out = append(out, normalizeIssue(gi, a.project, a.model, s))
 		}
 	}
-
-	raw, err := a.paginateIssues(ctx, path, params)
-	if err != nil {
-		return nil, err
+	if out == nil {
+		out = []domain.Issue{}
 	}
-
-	out := make([]domain.Issue, 0, len(raw))
-	for _, gi := range raw {
-		if !a.issueTypes.serves(gi.IssueType) {
-			continue
-		}
-		out = append(out, normalizeIssue(gi, a.project, a.model, s))
+	if len(types) > 1 {
+		slices.SortStableFunc(out, compareCreated)
 	}
 	return out, nil
+}
+
+// compareCreated orders two issues oldest-first by their created_at
+// timestamps, falling back to the text when either fails to parse.
+func compareCreated(x, y domain.Issue) int {
+	tx, errX := time.Parse(time.RFC3339Nano, x.CreatedAt)
+	ty, errY := time.Parse(time.RFC3339Nano, y.CreatedAt)
+	if errX != nil || errY != nil {
+		return cmp.Compare(x.CreatedAt, y.CreatedAt)
+	}
+	return tx.Compare(ty)
 }
 
 func keepStates(issues []domain.Issue, states map[string]bool) []domain.Issue {

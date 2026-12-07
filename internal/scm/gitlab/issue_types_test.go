@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/sortie-ai/sortie/internal/domain"
@@ -21,8 +22,8 @@ func TestParseIssueTypes(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parseIssueTypes(%v): %v", raw, err)
 			}
-			if got := types.single(); got != "issue" {
-				t.Errorf("parseIssueTypes(%v).single() = %q, want %q", raw, got, "issue")
+			if got := types.ordered(); !slices.Equal(got, []string{"issue"}) {
+				t.Errorf("parseIssueTypes(%v).ordered() = %v, want [issue]", raw, got)
 			}
 		}
 	})
@@ -40,8 +41,8 @@ func TestParseIssueTypes(t *testing.T) {
 		if types.serves("incident") {
 			t.Error(`serves("incident") = true, want false`)
 		}
-		if got := types.single(); got != "" {
-			t.Errorf("single() = %q, want empty for two types", got)
+		if got := types.ordered(); !slices.Equal(got, []string{"issue", "task"}) {
+			t.Errorf("ordered() = %v, want [issue task]", got)
 		}
 	})
 
@@ -69,29 +70,47 @@ func TestIssueTypesConfig(t *testing.T) {
 		`{"iid": 2, "state": "opened", "issue_type": "task", "labels": ["backlog"]},` +
 		`{"iid": 3, "state": "opened", "issue_type": "incident", "labels": ["backlog"]}]`
 
-	t.Run("several types drop the issue_type parameter and filter client-side", func(t *testing.T) {
+	t.Run("each served type is polled with its own issue_type and merged oldest-first", func(t *testing.T) {
 		t.Parallel()
 
+		byType := map[string]string{
+			"issue": `[{"iid": 1, "state": "opened", "issue_type": "issue", "labels": ["backlog"], "created_at": "2026-01-01T00:00:00.000Z"},` +
+				`{"iid": 3, "state": "opened", "issue_type": "issue", "labels": ["backlog"], "created_at": "2026-01-03T00:00:00.000Z"}]`,
+			"task": `[{"iid": 2, "state": "opened", "issue_type": "task", "labels": ["backlog"], "created_at": "2026-01-02T00:00:00.000Z"}]`,
+		}
 		s := newPreflightServer(t)
-		var gotQuery url.Values
+		var mu sync.Mutex
+		var queries []url.Values
 		s.handle("/api/v4/projects/"+testEscapedProject+"/issues", func(w http.ResponseWriter, r *http.Request) {
-			gotQuery = r.URL.Query()
+			mu.Lock()
+			queries = append(queries, r.URL.Query())
+			mu.Unlock()
+			body, ok := byType[r.URL.Query().Get("issue_type")]
+			if !ok {
+				t.Errorf("unexpected issue_type %q", r.URL.Query().Get("issue_type"))
+				body = "[]"
+			}
 			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(candidates)) //nolint:errcheck // test helper
+			w.Write([]byte(body)) //nolint:errcheck // test helper
 		})
-		a := mustAdapterWithConfig(t, s, map[string]any{"issue_types": []string{"issue", "task"}})
+		a := mustAdapterWithConfig(t, s, map[string]any{"issue_types": []string{"task", "issue"}})
 
 		issues, err := a.FetchCandidateIssues(context.Background())
 		if err != nil {
 			t.Fatalf("FetchCandidateIssues: %v", err)
 		}
 
-		assertQueryParams(t, "candidate", gotQuery, map[string]string{
-			"state": "opened", "scope": "all", "per_page": "100",
-			"order_by": "created_at", "sort": "asc",
-		})
-		if got := identifiersOf(issues); !slices.Equal(got, []string{"1", "2"}) {
-			t.Errorf("identifiers = %v, want [1 2]", got)
+		if len(queries) != 2 {
+			t.Fatalf("requests = %d, want one per served type", len(queries))
+		}
+		for i, want := range []string{"issue", "task"} {
+			assertQueryParams(t, "candidate "+want, queries[i], map[string]string{
+				"state": "opened", "issue_type": want, "scope": "all", "per_page": "100",
+				"order_by": "created_at", "sort": "asc",
+			})
+		}
+		if got := identifiersOf(issues); !slices.Equal(got, []string{"1", "2", "3"}) {
+			t.Errorf("identifiers = %v, want [1 2 3]", got)
 		}
 	})
 
@@ -176,6 +195,20 @@ func TestIssueTypesConfig(t *testing.T) {
 		a := mustAdapterWithConfig(t, s, map[string]any{"issue_types": []string{"issue", "task"}}) // no PUT route registered
 
 		err := a.TransitionIssue(context.Background(), "100", "done")
+		assertTrackerErrorKind(t, err, domain.ErrTrackerNotFound)
+	})
+
+	t.Run("a label is never added to an unserved type", func(t *testing.T) {
+		t.Parallel()
+
+		s := newPreflightServer(t)
+		s.handle("/api/v4/projects/"+testEscapedProject+"/issues/100", func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(`{"iid":100,"state":"opened","issue_type":"issue","labels":[]}`)) //nolint:errcheck // test helper
+		})
+		a := mustAdapterWithConfig(t, s, map[string]any{"issue_types": []string{"task"}}) // no PUT route registered
+
+		err := a.AddLabel(context.Background(), "100", "needs-human")
 		assertTrackerErrorKind(t, err, domain.ErrTrackerNotFound)
 	})
 }
