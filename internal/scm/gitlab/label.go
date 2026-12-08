@@ -114,40 +114,50 @@ func catalogCasing(ctx context.Context, client *httpkit.Client, projectPath stri
 // gitlabLabelOps returns the label calls for the issue or merge request
 // served at resourcePath. The tracker adapter and the source-control adapter
 // both drive the shared label writers with it, so one request path serves
-// every label operation. issueRoute marks the issue route, where an entity
-// whose issue_type is set and is not "issue" does not exist for the caller.
+// every label operation. types is non-nil on the issue route only, where an
+// entity whose issue_type is set and not in types does not exist for the
+// caller.
 //
 // Both writes are one delta PUT (add_labels or remove_labels) and report the
 // labels of the response. The replace-style labels parameter is never sent,
 // because it drops a label a person adds between the read and the write.
-func gitlabLabelOps(client *httpkit.Client, log *slog.Logger, projectPath, resourcePath string, issueRoute bool) issuekit.IssueLabelOps {
+func gitlabLabelOps(client *httpkit.Client, log *slog.Logger, projectPath, resourcePath string, types issueTypes) issuekit.IssueLabelOps {
+	read := func(ctx context.Context) ([]issuekit.IssueLabel, error) {
+		body, _, err := client.Get(ctx, resourcePath, nil)
+		if err != nil {
+			return nil, err
+		}
+		var resource gitlabIssue
+		if err := json.Unmarshal(body, &resource); err != nil {
+			return nil, &domain.TrackerError{
+				Kind:    domain.ErrTrackerPayload,
+				Message: "failed to parse labels response",
+				Err:     err,
+			}
+		}
+		if types != nil && !types.serves(resource.IssueType) {
+			return nil, &domain.TrackerError{
+				Kind:    domain.ErrTrackerNotFound,
+				Message: "not an issue: " + resourcePath,
+			}
+		}
+		stored := make([]issuekit.IssueLabel, len(resource.Labels))
+		for i, name := range resource.Labels {
+			stored[i] = issuekit.IssueLabel{Name: name}
+		}
+		return stored, nil
+	}
 	return issuekit.IssueLabelOps{
-		Read: func(ctx context.Context) ([]issuekit.IssueLabel, error) {
-			body, _, err := client.Get(ctx, resourcePath, nil)
-			if err != nil {
-				return nil, err
-			}
-			var resource gitlabIssue
-			if err := json.Unmarshal(body, &resource); err != nil {
-				return nil, &domain.TrackerError{
-					Kind:    domain.ErrTrackerPayload,
-					Message: "failed to parse labels response",
-					Err:     err,
-				}
-			}
-			if issueRoute && resource.IssueType != "" && resource.IssueType != "issue" {
-				return nil, &domain.TrackerError{
-					Kind:    domain.ErrTrackerNotFound,
-					Message: "not an issue: " + resourcePath,
-				}
-			}
-			stored := make([]issuekit.IssueLabel, len(resource.Labels))
-			for i, name := range resource.Labels {
-				stored[i] = issuekit.IssueLabel{Name: name}
-			}
-			return stored, nil
-		},
+		Read: read,
+		// On the issue route the add reads first: the add-then-confirm flow
+		// trusts a response that carries the label, so without this read an
+		// unserved type would take the label before any type check.
 		Add: func(ctx context.Context, label string) (issuekit.LabelWrite, error) {
+			if types != nil {
+				if _, err := read(ctx); err != nil {
+					return issuekit.LabelWrite{}, err
+				}
+			}
 			name := catalogCasing(ctx, client, projectPath, log, strings.TrimSpace(label))
 			return putLabels(ctx, client, resourcePath, gitlabIssueUpdate{AddLabels: []string{name}})
 		},

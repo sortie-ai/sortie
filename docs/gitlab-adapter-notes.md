@@ -115,8 +115,8 @@ The adapter also rejects the keys it owns outright, since an override of those c
 Three parameters on the issue list route are load-bearing rather than decorative, and omitting any of them is a correctness bug rather than a performance one:
 
 - **The list route's default state is "all", not open.** Omitting the state parameter puts terminal issues in the candidate set. And the value is GitLab's own spelling, not GitHub's.
-- **The issue type filter excludes non-issue work items server-side.** GitLab's issue list returns tasks, incidents, and test cases alongside issues. Without it the orchestrator dispatches agents against checklist items. This is the direct analogue of Gitea's pull-request exclusion.
-- **Ordering is requested server-side** so the orchestrator gets oldest-first candidates with no client-side re-sort, matching the GitHub adapter.
+- **The issue type filter excludes unserved work items server-side.** GitLab's issue list returns tasks, incidents, and test cases alongside issues. Without it the orchestrator dispatches agents against checklist items. This is the direct analogue of Gitea's pull-request exclusion. `tracker.issue_types` widens the served set by name (for example `[issue, task]`, for teams that plan their dispatchable work as tasks under a story); unset, it is `issue` only. The route takes one `issue_type` value, so each served type is listed on its own with that filter and the listings are merged oldest-first. Dropping the filter and sorting types out client-side would let unserved items fill the page cap and hide newer served ones behind it. Every read by iid applies the same set, so an unserved type is still not found, and a label add reads the issue first so it never reaches an unserved type.
+- **Ordering is requested server-side** so the orchestrator gets oldest-first candidates, matching the GitHub adapter. Only the merge of several served types' listings sorts client-side, by `created_at`.
 
 State filtering stays client-side. The server-side label filter is AND across names, and Sortie needs OR across several active states; GitLab offers no OR label filter on this route.
 
