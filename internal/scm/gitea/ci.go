@@ -135,8 +135,13 @@ func NewGiteaCIProvider(maxLogLines int, adapterConfig map[string]any) (domain.C
 // context cancellation or deadline error is returned without conversion to one,
 // so a caller can still match it with [errors.Is].
 func (p *GiteaCIProvider) FetchCIStatus(ctx context.Context, ref string) (domain.CIResult, error) {
+	return p.FetchCIStatusForRepo(ctx, p.owner, p.repo, ref)
+}
+
+// FetchCIStatusForRepo reads the combined status of ref in the given repository.
+func (p *GiteaCIProvider) FetchCIStatusForRepo(ctx context.Context, owner, repo, ref string) (domain.CIResult, error) {
 	path := fmt.Sprintf("/repos/%s/%s/commits/%s/status",
-		url.PathEscape(p.owner), url.PathEscape(p.repo), url.PathEscape(ref))
+		url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(ref))
 
 	paginator := httpkit.NewPagePaginator(p.client, path, nil, decodeGiteaCombinedStatusForCI, httpkit.PageOptions{
 		PageParam: "page",
