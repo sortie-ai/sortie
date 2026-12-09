@@ -176,6 +176,19 @@ type CIStatusProvider interface {
 	FetchCIStatus(ctx context.Context, ref string) (CIResult, error)
 }
 
+// RepoCIStatusProvider is a [CIStatusProvider] that can also read the status
+// of a ref in a repository named at the call. The CI reaction uses it to read
+// the pull request's own repository, which [SCMMetadata] names and which can
+// differ from the tracker project: issues may be tracked in one repository
+// while the agent opens its pull requests in another.
+type RepoCIStatusProvider interface {
+	CIStatusProvider
+
+	// FetchCIStatusForRepo is [CIStatusProvider.FetchCIStatus] for the ref of
+	// the repository with the given owner and name.
+	FetchCIStatusForRepo(ctx context.Context, owner, repo, ref string) (CIResult, error)
+}
+
 // CIErrorKind enumerates the normalized error categories that CI
 // status provider adapters map their native errors to. The
 // orchestrator uses these categories for logging and observability;

@@ -235,7 +235,7 @@ func reconcileCIStatus(state *State, params ReconcileParams, log *slog.Logger, c
 			continue
 		}
 
-		result, err := params.CIProvider.FetchCIStatus(ctx, status.HeadSHA)
+		result, err := fetchCIStatusForReaction(ctx, params.CIProvider, ciData, status.HeadSHA)
 		if err != nil {
 			pending.PendingAttempts++
 			delay := computeCIPendingDelay(base, pending.PendingAttempts)
@@ -684,4 +684,19 @@ func ciFailureFacts(result domain.CIResult, ref string, attempts int) domain.CIF
 		FailingCount: result.FailingCount,
 		Checks:       checks,
 	}
+}
+
+// fetchCIStatusForReaction reads the CI status of ref in the pull request's
+// own repository, which ciData names from the workspace's scm metadata. The
+// adapter falls back to the tracker project for a provider that cannot read
+// another repository, or for a pending entry without an owner and a repository.
+func fetchCIStatusForReaction(ctx context.Context, provider domain.CIStatusProvider, ciData *CIReactionData, ref string) (domain.CIResult, error) {
+	if ciData.Owner == "" || ciData.Repo == "" {
+		return provider.FetchCIStatus(ctx, ref)
+	}
+	repoProvider, ok := provider.(domain.RepoCIStatusProvider)
+	if !ok {
+		return provider.FetchCIStatus(ctx, ref)
+	}
+	return repoProvider.FetchCIStatusForRepo(ctx, ciData.Owner, ciData.Repo, ref)
 }
