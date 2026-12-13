@@ -254,8 +254,15 @@ func (a *GiteaAdapter) fetchLabelNames(ctx context.Context) (map[string]struct{}
 
 // readCatalogLabelNames returns the names of the labels an issue of this
 // repository can carry: the repository's own and its owner's organization
-// labels. The organization read is a 404 when the owner is a user, which reads
-// as no organization labels.
+// labels. The organization read is a 404 when the owner is a user, and a 403
+// on Forgejo when the token lacks the organization scope, because the scope is
+// checked before the owner resolves. Both read as no organization labels. A 401
+// and every other failure still return, so a rejected token is not hidden.
+//
+// A 403 is also what a real organization answers a token without that scope, so
+// its labels can be missing from the catalog; the read is a diagnostic only, so
+// the cost is a possible extra "missing label" warning, and the 403 is logged
+// at debug level.
 func (a *GiteaAdapter) readCatalogLabelNames(ctx context.Context) ([]string, error) {
 	repoLabels, err := a.paginateLabels(ctx, "/repos/"+a.owner+"/"+a.repo+"/labels")
 	if err != nil {
@@ -263,7 +270,12 @@ func (a *GiteaAdapter) readCatalogLabelNames(ctx context.Context) ([]string, err
 	}
 
 	orgLabels, err := a.paginateLabels(ctx, "/orgs/"+url.PathEscape(a.owner)+"/labels")
-	if err != nil && !domain.IsNotFound(err) {
+	switch {
+	case err == nil, domain.IsNotFound(err):
+	case domain.IsForbidden(err):
+		a.log.Debug("organization labels not readable, using repository labels only",
+			slog.String("owner", a.owner), slog.Any("error", err))
+	default:
 		return nil, err
 	}
 
