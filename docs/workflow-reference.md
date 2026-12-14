@@ -374,10 +374,10 @@ GitLab label names are case-sensitive, and attaching a name no label matches cre
 
 **GitLab `issue_types`:** GitLab's issue-list route returns tasks, incidents, and test cases alongside issues, so the adapter serves only `issue` by default and never dispatches a checklist item by accident. A team that plans its dispatchable work as tasks, for example tasks under a story issue, opts in by name. Rules:
 
-- Values are GitLab's own types: `issue`, `incident`, `test_case`, and `task`, trimmed and case-insensitive. Any other value fails construction with a configuration error.
+- Values are GitLab's own types: `issue`, `incident`, `test_case`, and `task`, trimmed and case-insensitive. Any other value fails construction with a configuration error, and `sortie validate` reports it.
 - An unset or empty list serves `issue` only, so existing workflows are unchanged.
-- The route takes a single `issue_type` value, so each served type is listed with its own filter, one listing per type, and the listings are merged oldest-first by `created_at`. Every type keeps the server-side filter, so unserved items never count against the page cap.
-- The same set applies to every read by `iid` (issue fetch, batched state lookups, transitions, and label writes): an unserved type is not found there, as before. A label add reads the issue first, so it never attaches a label to an unserved type.
+- The route takes a single `issue_type` value, so each served type is listed with its own filter, one listing per type. Every type keeps the server-side filter, so unserved items never count against the page cap.
+- The same set applies to every read by `iid` (issue fetch, batched state lookups, transitions, and label removal): an unserved type is not found there, as before.
 - `issue_type` stays a reserved `query_filter` key; `issue_types` is the only way to change it.
 
 ```yaml

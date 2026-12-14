@@ -149,15 +149,7 @@ func gitlabLabelOps(client *httpkit.Client, log *slog.Logger, projectPath, resou
 	}
 	return issuekit.IssueLabelOps{
 		Read: read,
-		// On the issue route the add reads first: the add-then-confirm flow
-		// trusts a response that carries the label, so without this read an
-		// unserved type would take the label before any type check.
 		Add: func(ctx context.Context, label string) (issuekit.LabelWrite, error) {
-			if types != nil {
-				if _, err := read(ctx); err != nil {
-					return issuekit.LabelWrite{}, err
-				}
-			}
 			name := catalogCasing(ctx, client, projectPath, log, strings.TrimSpace(label))
 			return putLabels(ctx, client, resourcePath, gitlabIssueUpdate{AddLabels: []string{name}})
 		},

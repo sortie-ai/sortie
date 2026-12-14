@@ -700,8 +700,8 @@ func parseIID(raw string) (int, bool) {
 // no state included. Comments is nil on every returned issue.
 //
 // The route filters by one issue_type value only, so each served type is
-// listed on its own, filtered server-side, and several listings are merged
-// oldest-first. Filtering several types client-side out of one unfiltered
+// listed on its own, filtered server-side, and the listings are
+// concatenated in [knownIssueTypes] order. Filtering several types client-side out of one unfiltered
 // listing would let unserved items fill the page cap and hide newer served
 // ones behind it.
 //
@@ -745,21 +745,7 @@ func (a *GitLabAdapter) listIssues(ctx context.Context, s issuekit.LabelStates, 
 	if out == nil {
 		out = []domain.Issue{}
 	}
-	if len(types) > 1 {
-		slices.SortStableFunc(out, compareCreated)
-	}
 	return out, nil
-}
-
-// compareCreated orders two issues oldest-first by their created_at
-// timestamps, falling back to the text when either fails to parse.
-func compareCreated(x, y domain.Issue) int {
-	tx, errX := time.Parse(time.RFC3339Nano, x.CreatedAt)
-	ty, errY := time.Parse(time.RFC3339Nano, y.CreatedAt)
-	if errX != nil || errY != nil {
-		return cmp.Compare(x.CreatedAt, y.CreatedAt)
-	}
-	return tx.Compare(ty)
 }
 
 func keepStates(issues []domain.Issue, states map[string]bool) []domain.Issue {

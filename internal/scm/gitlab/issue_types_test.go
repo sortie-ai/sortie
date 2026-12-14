@@ -70,7 +70,7 @@ func TestIssueTypesConfig(t *testing.T) {
 		`{"iid": 2, "state": "opened", "issue_type": "task", "labels": ["backlog"]},` +
 		`{"iid": 3, "state": "opened", "issue_type": "incident", "labels": ["backlog"]}]`
 
-	t.Run("each served type is polled with its own issue_type and merged oldest-first", func(t *testing.T) {
+	t.Run("each served type is polled with its own issue_type", func(t *testing.T) {
 		t.Parallel()
 
 		byType := map[string]string{
@@ -109,8 +109,8 @@ func TestIssueTypesConfig(t *testing.T) {
 				"order_by": "created_at", "sort": "asc",
 			})
 		}
-		if got := identifiersOf(issues); !slices.Equal(got, []string{"1", "2", "3"}) {
-			t.Errorf("identifiers = %v, want [1 2 3]", got)
+		if got := identifiersOf(issues); !slices.Equal(got, []string{"1", "3", "2"}) {
+			t.Errorf("identifiers = %v, want [1 3 2]", got)
 		}
 	})
 
@@ -195,20 +195,6 @@ func TestIssueTypesConfig(t *testing.T) {
 		a := mustAdapterWithConfig(t, s, map[string]any{"issue_types": []string{"issue", "task"}}) // no PUT route registered
 
 		err := a.TransitionIssue(context.Background(), "100", "done")
-		assertTrackerErrorKind(t, err, domain.ErrTrackerNotFound)
-	})
-
-	t.Run("a label is never added to an unserved type", func(t *testing.T) {
-		t.Parallel()
-
-		s := newPreflightServer(t)
-		s.handle("/api/v4/projects/"+testEscapedProject+"/issues/100", func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(http.StatusOK)
-			w.Write([]byte(`{"iid":100,"state":"opened","issue_type":"issue","labels":[]}`)) //nolint:errcheck // test helper
-		})
-		a := mustAdapterWithConfig(t, s, map[string]any{"issue_types": []string{"task"}}) // no PUT route registered
-
-		err := a.AddLabel(context.Background(), "100", "needs-human")
 		assertTrackerErrorKind(t, err, domain.ErrTrackerNotFound)
 	})
 }
