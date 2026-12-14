@@ -29,6 +29,7 @@ func validateConfig(fields registry.TrackerConfigFields) []registry.ValidationDi
 	diags = append(diags, registry.DiagStateLabelElements("tracker.terminal_states", fields.TerminalStates, registry.SeverityWarning)...)
 	diags = append(diags, registry.DiagStateOverlap(fields)...)
 	diags = append(diags, validateQueryFilter(fields.QueryFilter)...)
+	diags = append(diags, validateIssueTypes(fields.IssueTypes)...)
 
 	return diags
 }
@@ -213,6 +214,27 @@ func validateQueryFilter(raw string) []registry.ValidationDiag {
 	return []registry.ValidationDiag{{
 		Severity: "error",
 		Check:    "tracker.query_filter.invalid",
+		Message:  message,
+	}}
+}
+
+// validateIssueTypes checks tracker.issue_types by reusing
+// [parseIssueTypes], the same check [NewGitLabAdapter] enforces at
+// construction, so the offline verdict cannot drift from it.
+func validateIssueTypes(raw []string) []registry.ValidationDiag {
+	_, err := parseIssueTypes(raw)
+	if err == nil {
+		return nil
+	}
+
+	message := err.Error()
+	if trackerErr, ok := errors.AsType[*domain.TrackerError](err); ok {
+		message = trackerErr.Message
+	}
+
+	return []registry.ValidationDiag{{
+		Severity: "error",
+		Check:    "tracker.issue_types.invalid",
 		Message:  message,
 	}}
 }
