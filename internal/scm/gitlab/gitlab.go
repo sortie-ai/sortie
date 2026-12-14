@@ -701,9 +701,9 @@ func parseIID(raw string) (int, bool) {
 //
 // The route filters by one issue_type value only, so each served type is
 // listed on its own, filtered server-side, and the listings are
-// concatenated in [knownIssueTypes] order. Filtering several types client-side out of one unfiltered
-// listing would let unserved items fill the page cap and hide newer served
-// ones behind it.
+// concatenated in [knownIssueTypes] order. Filtering several types
+// client-side out of one unfiltered listing would let unserved items fill
+// the page cap and hide newer served ones behind it.
 //
 // State filtering stays client-side: the configured state labels are
 // never pushed into the labels query parameter, whose AND semantics and
@@ -759,10 +759,10 @@ func keepStates(issues []domain.Issue, states map[string]bool) []domain.Issue {
 }
 
 // FetchCandidateIssues returns opened issues whose derived state is in the
-// configured active states, oldest-first as ordered by the server, with
-// Comments nil on every returned issue. An opened issue carrying no state
-// label is not a candidate. It returns an empty slice with no request when
-// the active states are empty.
+// configured active states, oldest-first within each served type as ordered
+// by the server, with Comments nil on every returned issue. An opened issue
+// carrying no state label is not a candidate. It returns an empty slice with
+// no request when the active states are empty.
 func (a *GitLabAdapter) FetchCandidateIssues(ctx context.Context) ([]domain.Issue, error) {
 	issues := make([]domain.Issue, 0)
 	err := trackermetrics.Track(a.metrics, "fetch_candidates", func() error {
