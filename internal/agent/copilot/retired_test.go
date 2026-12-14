@@ -1,6 +1,8 @@
 package copilot
 
 import (
+	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -12,16 +14,27 @@ import (
 )
 
 const (
+	topSwitchesText   = `["--model", "claude-haiku-4.5", "--reasoning-effort", "high", "--allow-all", "--deny-tool", "write", "--available-tools", "view", "--excluded-tools", "shell", "--disable-builtin-mcps", "--experimental"]`
+	ruleSwitchesText  = `["--model", "gpt-5", "--reasoning-effort", "high", "--allow-all", "--deny-tool", "shell(git push)", "--available-tools", "view", "--excluded-tools", "shell", "--disable-builtin-mcps", "--experimental"]`
 	retiredKind       = "copilot-cli"
 	protocolKind      = "agent-client-protocol"
-	convertedLaunch   = "copilot --acp --model claude-haiku-4.5 --reasoning-effort high --allow-all --deny-tool write --available-tools view --excluded-tools shell --disable-builtin-mcps --experimental"
-	convertedAdvisory = `agent kind "copilot-cli" was removed, so this configuration was converted to agent kind "agent-client-protocol" (agent.kind, dispatch.rules[0].agent); its sessions launch "` + convertedLaunch + `" with agent-client-protocol.config_options.agent set to "coding-agent", agent-client-protocol.effort set to "high", agent-client-protocol.model set to "claude-haiku-4.5", dispatch.rules[0].agent-client-protocol.config_options.agent set to "reviewer"; not carried: copilot-cli.max_autopilot_continues, copilot-cli.mcp_config, copilot-cli.no_custom_instructions. This conversion is temporary and will be removed in a later release: name agent kind "agent-client-protocol" where the workflow names "copilot-cli" and give it this invocation in agent.command and the settings above`
+	convertedLaunch   = "copilot --acp"
+	convertedAdvisory = `agent kind "copilot-cli" was removed, so this configuration was converted to agent kind "agent-client-protocol" (agent.kind, dispatch.rules[0].agent); its sessions launch "` + convertedLaunch + `" with agent-client-protocol.args set to ` + topSwitchesText + `, agent-client-protocol.config_options.agent set to "coding-agent", agent-client-protocol.effort set to "high", agent-client-protocol.model set to "claude-haiku-4.5", dispatch.rules[0].agent-client-protocol.args set to ` + ruleSwitchesText + `, dispatch.rules[0].agent-client-protocol.config_options.agent set to "reviewer", dispatch.rules[0].agent-client-protocol.model set to "gpt-5"; not carried: copilot-cli.max_autopilot_continues, copilot-cli.mcp_config, copilot-cli.no_custom_instructions. This conversion is temporary and will be removed in a later release: name agent kind "agent-client-protocol" where the workflow names "copilot-cli" and give it this invocation in agent.command and the settings above`
 )
 
 func fixtureW() map[string]any {
 	block := map[string]any{"model": "claude-haiku-4.5", "effort": "high", "max_autopilot_continues": 100, "agent": "coding-agent", "denied_tools": "write", "available_tools": "view", "excluded_tools": "shell", "mcp_config": "mcp.json", "disable_builtin_mcps": true, "no_custom_instructions": true, "experimental": true}
-	rule := map[string]any{"name": "review", "match": map[string]any{"labels": []any{"review"}}, "agent": retiredKind, retiredKind: map[string]any{"agent": "reviewer"}}
+	rule := map[string]any{"name": "review", "match": map[string]any{"labels": []any{"review"}}, "agent": retiredKind, retiredKind: map[string]any{"agent": "reviewer", "model": "gpt-5", "denied_tools": "shell(git push)"}}
 	return map[string]any{"agent": map[string]any{"kind": retiredKind}, retiredKind: block, "dispatch": map[string]any{"rules": []any{rule}}}
+}
+
+func switchesOf(t *testing.T, text string) []any {
+	t.Helper()
+	var switches []any
+	if err := json.Unmarshal([]byte(text), &switches); err != nil {
+		t.Fatalf("json.Unmarshal(%q) error = %v", text, err)
+	}
+	return switches
 }
 
 func loadRetired(t *testing.T, raw map[string]any) config.ServiceConfig {
@@ -63,9 +76,25 @@ func TestRetiredCopilotLoadsOntoTheProtocolKind(t *testing.T) {
 	if byDefault.Model != "claude-haiku-4.5" || byDefault.Effort != "high" || !reflect.DeepEqual(byDefault.Passthrough["config_options"], map[string]any{"agent": "coding-agent"}) {
 		t.Errorf("ResolveAgentSettings(default) = %q, %q, %v, want claude-haiku-4.5, high, agent coding-agent", byDefault.Model, byDefault.Effort, byDefault.Passthrough["config_options"])
 	}
+	if want := switchesOf(t, topSwitchesText); !reflect.DeepEqual(byDefault.Passthrough["args"], want) {
+		t.Errorf("ResolveAgentSettings(default) args = %v, want %v", byDefault.Passthrough["args"], want)
+	}
 	byRule := config.ResolveAgentSettings(cfg, config.SettingsSelection{Kind: protocolKind, RuleName: "review"}, "")
-	if !reflect.DeepEqual(byRule.Passthrough["config_options"], map[string]any{"agent": "reviewer"}) {
-		t.Errorf("ResolveAgentSettings(rule review) config_options = %v, want agent reviewer", byRule.Passthrough["config_options"])
+	if !reflect.DeepEqual(byRule.Passthrough["config_options"], map[string]any{"agent": "reviewer"}) || byRule.Model != "gpt-5" {
+		t.Errorf("ResolveAgentSettings(rule review) = %q, %v, want gpt-5 and agent reviewer", byRule.Model, byRule.Passthrough["config_options"])
+	}
+	ruleSwitches := switchesOf(t, ruleSwitchesText)
+	if !reflect.DeepEqual(byRule.Passthrough["args"], ruleSwitches) {
+		t.Errorf("ResolveAgentSettings(rule review) args = %v, want %v", byRule.Passthrough["args"], ruleSwitches)
+	}
+	launch := strings.Fields(convertedLaunch)
+	for _, word := range ruleSwitches {
+		launch = append(launch, fmt.Sprint(word))
+	}
+	for i, word := range launch {
+		if strings.HasPrefix(word, "--") && slices.Contains(launch[i+1:], word) {
+			t.Errorf("rule launch %q holds %q twice, want every switch once", launch, word)
+		}
 	}
 	if advisories := cfg.Advisories(); len(advisories) != 1 || advisories[0].Text != convertedAdvisory {
 		t.Errorf("Advisories() = %+v, want one with text %q", advisories, convertedAdvisory)
@@ -95,23 +124,23 @@ func TestRetiredCopilotRemoteLaunchCarriesTheCredentialNames(t *testing.T) {
 func TestRetiredCopilotConvert(t *testing.T) {
 	t.Parallel()
 
-	const allowAll = "copilot --acp --allow-all"
+	const acp = "copilot --acp"
 	tests := []struct {
 		name         string
 		command      domain.AgentCommand
 		settings     map[string]any
-		wantLocal    domain.AgentCommand
-		wantRemote   domain.AgentCommand
+		wantCommand  domain.AgentCommand
+		wantArgs     []any
 		wantDefault  string
 		wantCarried  []string
 		wantFaultKey string
 	}{
-		{name: "empty input approves every tool", wantLocal: domain.AgentCommand{Line: allowAll}, wantDefault: "copilot"},
-		{name: "allowed tools replace the blanket approval", settings: map[string]any{"allowed_tools": "shell(git:*)"}, wantLocal: domain.AgentCommand{Line: "copilot --acp --allow-tool shell(git:*)"}, wantRemote: domain.AgentCommand{Line: "copilot --acp --allow-tool 'shell(git:*)'"}, wantDefault: "copilot", wantCarried: []string{"allowed_tools"}},
-		{name: "list command stays a list", command: domain.AgentCommand{Argv: []string{"my copilot", "--x"}}, wantLocal: domain.AgentCommand{Argv: []string{"my copilot", "--x", "--acp", "--allow-all"}}},
-		{name: "string command with a spaced value keeps the value whole", command: domain.AgentCommand{Line: "copilot-wrapper --x"}, settings: map[string]any{"denied_tools": "shell(git push)"}, wantLocal: domain.AgentCommand{Argv: []string{"copilot-wrapper", "--x", "--acp", "--allow-all", "--deny-tool", "shell(git push)"}}, wantRemote: domain.AgentCommand{Line: "copilot-wrapper --x --acp --allow-all --deny-tool 'shell(git push)'"}, wantCarried: []string{"denied_tools"}},
-		{name: "no_custom_instructions false asks for nothing", settings: map[string]any{"no_custom_instructions": false}, wantLocal: domain.AgentCommand{Line: allowAll}, wantDefault: "copilot", wantCarried: []string{"no_custom_instructions"}},
-		{name: "no_custom_instructions true is not carried", settings: map[string]any{"no_custom_instructions": true}, wantLocal: domain.AgentCommand{Line: allowAll}, wantDefault: "copilot"},
+		{name: "empty input approves every tool", wantCommand: domain.AgentCommand{Line: acp}, wantArgs: []any{"--allow-all"}, wantDefault: "copilot"},
+		{name: "allowed tools replace the blanket approval", settings: map[string]any{"allowed_tools": "shell(git:*)"}, wantCommand: domain.AgentCommand{Line: acp}, wantArgs: []any{"--allow-tool", "shell(git:*)"}, wantDefault: "copilot", wantCarried: []string{"allowed_tools"}},
+		{name: "list command stays a list", command: domain.AgentCommand{Argv: []string{"my copilot", "--x"}}, wantCommand: domain.AgentCommand{Argv: []string{"my copilot", "--x", "--acp"}}, wantArgs: []any{"--allow-all"}},
+		{name: "a spaced value stays one args element and out of the command", command: domain.AgentCommand{Line: "copilot-wrapper --x"}, settings: map[string]any{"denied_tools": "shell(git push)"}, wantCommand: domain.AgentCommand{Line: "copilot-wrapper --x --acp"}, wantArgs: []any{"--allow-all", "--deny-tool", "shell(git push)"}, wantCarried: []string{"denied_tools"}},
+		{name: "no_custom_instructions false asks for nothing", settings: map[string]any{"no_custom_instructions": false}, wantCommand: domain.AgentCommand{Line: acp}, wantArgs: []any{"--allow-all"}, wantDefault: "copilot", wantCarried: []string{"no_custom_instructions"}},
+		{name: "no_custom_instructions true is not carried", settings: map[string]any{"no_custom_instructions": true}, wantCommand: domain.AgentCommand{Line: acp}, wantArgs: []any{"--allow-all"}, wantDefault: "copilot"},
 		{name: "model of the wrong type faults", settings: map[string]any{"model": 5}, wantFaultKey: "model"},
 	}
 
@@ -129,15 +158,12 @@ func TestRetiredCopilotConvert(t *testing.T) {
 					}
 					continue
 				}
-				want := tt.wantLocal
-				if remote && !tt.wantRemote.IsZero() {
-					want = tt.wantRemote
+				gotArgs, _ := got.Settings["args"].([]any)
+				if fault != nil || got.Command.Line != tt.wantCommand.Line || !slices.Equal(got.Command.Argv, tt.wantCommand.Argv) {
+					t.Errorf("convertRetired(%v, remote=%v) = %+v, fault %+v, want %+v", tt.settings, remote, got.Command, fault, tt.wantCommand)
 				}
-				if fault != nil || got.Command.Line != want.Line || !slices.Equal(got.Command.Argv, want.Argv) {
-					t.Errorf("convertRetired(%v, remote=%v) = %+v, fault %+v, want %+v", tt.settings, remote, got.Command, fault, want)
-				}
-				if got.DefaultCommand != tt.wantDefault || got.Settings != nil || !slices.Equal(got.Carried, tt.wantCarried) {
-					t.Errorf("convertRetired(%v, remote=%v) default, settings, carried = %q, %v, %v, want %q, nil, %v", tt.settings, remote, got.DefaultCommand, got.Settings, got.Carried, tt.wantDefault, tt.wantCarried)
+				if !slices.Equal(gotArgs, tt.wantArgs) || got.DefaultCommand != tt.wantDefault || !slices.Equal(got.Carried, tt.wantCarried) {
+					t.Errorf("convertRetired(%v, remote=%v) args, default, carried = %v, %q, %v, want %v, %q, %v", tt.settings, remote, gotArgs, got.DefaultCommand, got.Carried, tt.wantArgs, tt.wantDefault, tt.wantCarried)
 				}
 			}
 		})

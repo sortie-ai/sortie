@@ -7,7 +7,10 @@ import (
 	"github.com/sortie-ai/sortie/internal/typeutil"
 )
 
-const defaultCommand = "copilot"
+const (
+	defaultCommand = "copilot"
+	acpSwitch      = "--acp"
+)
 
 var credentialEnv = registry.DeclareCredentialEnv("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
 
@@ -20,7 +23,9 @@ func init() {
 }
 
 // convertRetired maps the copilot-cli command and settings onto the
-// protocol entry point of the same executable. It keeps the blanket tool
+// protocol entry point of the same executable. The command is that entry
+// point alone, because a dispatch rule holds no command; every switch the
+// settings convert into rides in the args setting. It keeps the blanket tool
 // approval the kind gave by default, withholds it exactly where the kind
 // did, and refuses a setting whose type the kind refused.
 func convertRetired(in registry.AgentConversionInput) (registry.AgentConversion, *registry.AgentConversionFault) {
@@ -34,15 +39,15 @@ func convertRetired(in registry.AgentConversionInput) (registry.AgentConversion,
 		return registry.AgentConversion{}, &registry.AgentConversionFault{Key: typeFault.Key, Message: typeFault.Error()}
 	}
 
-	args := []string{"--acp"}
+	var switches []string
 	if pt.Model != "" {
-		args = append(args, "--model", pt.Model)
+		switches = append(switches, "--model", pt.Model)
 	}
 	if pt.Effort != "" {
-		args = append(args, "--reasoning-effort", pt.Effort)
+		switches = append(switches, "--reasoning-effort", pt.Effort)
 	}
 	if blanketGrantApplies(pt.AllowedTools) {
-		args = append(args, "--allow-all")
+		switches = append(switches, "--allow-all")
 	}
 	for _, switchValue := range []struct{ name, value string }{
 		{"--allow-tool", pt.AllowedTools},
@@ -51,14 +56,14 @@ func convertRetired(in registry.AgentConversionInput) (registry.AgentConversion,
 		{"--excluded-tools", pt.ExcludedTools},
 	} {
 		if switchValue.value != "" {
-			args = append(args, switchValue.name, switchValue.value)
+			switches = append(switches, switchValue.name, switchValue.value)
 		}
 	}
 	if pt.DisableBuiltinMCPs {
-		args = append(args, "--disable-builtin-mcps")
+		switches = append(switches, "--disable-builtin-mcps")
 	}
 	if pt.Experimental {
-		args = append(args, "--experimental")
+		switches = append(switches, "--experimental")
 	}
 
 	block := map[string]any{}
@@ -71,9 +76,16 @@ func convertRetired(in registry.AgentConversionInput) (registry.AgentConversion,
 	if pt.Agent != "" {
 		block["config_options"] = map[string]any{"agent": pt.Agent}
 	}
+	if len(switches) > 0 {
+		elements := make([]any, len(switches))
+		for i, word := range switches {
+			elements[i] = word
+		}
+		block["args"] = elements
+	}
 
 	base := in.Command
-	conversion := registry.AgentConversion{Args: args, Carried: carriedKeys(settings)}
+	conversion := registry.AgentConversion{Args: []string{acpSwitch}, Carried: carriedKeys(settings)}
 	if len(block) > 0 {
 		conversion.Settings = block
 	}
@@ -81,7 +93,7 @@ func convertRetired(in registry.AgentConversionInput) (registry.AgentConversion,
 		base = domain.AgentCommand{Line: defaultCommand}
 		conversion.DefaultCommand = defaultCommand
 	}
-	conversion.Command = agentcore.AppendCommandArgs(base, in.Remote, args...)
+	conversion.Command = agentcore.AppendCommandArgs(base, in.Remote, acpSwitch)
 	return conversion, nil
 }
 
