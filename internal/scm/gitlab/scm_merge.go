@@ -26,7 +26,8 @@ type gitlabMergeRequest struct {
 	TargetBranch        string          `json:"target_branch"`
 	MergeCommitSHA      string          `json:"merge_commit_sha"`
 	DetailedMergeStatus string          `json:"detailed_merge_status"`
-	WebURL              string          `json:"web_url"`
+	HasConflicts        bool            `json:"has_conflicts"`
+	WebURL             string          `json:"web_url"`
 	HeadPipeline        *gitlabPipeline `json:"head_pipeline"`
 
 	// Labels carries the merge request's label names in their stored
@@ -144,6 +145,10 @@ func mapMergeability(status string) (state domain.MergeabilityState, expected bo
 // observed value and the merge request; the record reports what GitLab
 // returned, not that a block exists, since the same value can be the one
 // a later read observes on a merge request that has since merged.
+//
+// A blocking value with has_conflicts set maps to
+// [domain.MergeabilityDirty]: GitLab reports only the first failing check,
+// and on a rebase_merge or ff project need_rebase comes before conflict.
 func (a *GitLabSCMAdapter) GetMergeability(ctx context.Context, prNumber int, owner, repo string) (domain.PRMergeStatus, error) {
 	mr, err := a.fetchMergeRequest(ctx, prNumber, owner, repo)
 	if err != nil {
@@ -157,6 +162,9 @@ func (a *GitLabSCMAdapter) GetMergeability(ctx context.Context, prNumber int, ow
 	}
 
 	state, expected := mapMergeability(mr.DetailedMergeStatus)
+	if state == domain.MergeabilityBlocked && mr.HasConflicts {
+		state = domain.MergeabilityDirty
+	}
 	if !expected {
 		a.log.Warn("unrecognized gitlab detailed_merge_status value",
 			slog.String("detailed_merge_status", mr.DetailedMergeStatus))
