@@ -313,8 +313,10 @@ func applyModel(ctx context.Context, state *sessionState, logger *slog.Logger, s
 		return current, nil
 	}
 
+	// No fallback list: an answer without its own list must not pass on the
+	// opening list, which may already show the configured model as current.
 	var failure *domain.AgentError
-	updated, err := setSessionOption(ctx, state, sessionID, target, model, current, func(reason agentcore.NotAppliedReason, detail ...slog.Attr) {
+	updated, err := setSessionOption(ctx, state, sessionID, target, model, nil, func(reason agentcore.NotAppliedReason, detail ...slog.Attr) {
 		failure = modelFailure(model, string(target.ID), reason, detail)
 	})
 	if err != nil {
