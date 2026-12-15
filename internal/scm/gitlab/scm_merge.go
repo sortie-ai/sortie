@@ -127,7 +127,15 @@ var gitlabStatusesAfterCommitsCheck = map[string]struct{}{
 // [domain.MergeabilityBlocked], because every documented value other
 // than the affirmative and computing ones is a blocking reason.
 // [domain.MergeabilityUnstable] is never returned.
-func mapMergeability(status string) (state domain.MergeabilityState, expected bool) {
+//
+// A value from [gitlabStatusesAfterCommitsCheck] with hasConflicts set
+// maps to [domain.MergeabilityDirty]. GitLab reports only the first
+// failing check, and on a rebase_merge or ff project need_rebase comes
+// before conflict.
+func mapMergeability(status string, hasConflicts bool) (state domain.MergeabilityState, expected bool) {
+	if _, afterCommits := gitlabStatusesAfterCommitsCheck[status]; afterCommits && hasConflicts {
+		return domain.MergeabilityDirty, true
+	}
 	switch status {
 	case "mergeable":
 		return domain.MergeabilityClean, true
@@ -158,13 +166,6 @@ func mapMergeability(status string) (state domain.MergeabilityState, expected bo
 // observed value and the merge request; the record reports what GitLab
 // returned, not that a block exists, since the same value can be the one
 // a later read observes on a merge request that has since merged.
-//
-// A blocking value from [gitlabStatusesAfterCommitsCheck] with
-// has_conflicts set maps to [domain.MergeabilityDirty]: GitLab reports
-// only the first failing check, and on a rebase_merge or ff project
-// need_rebase comes before conflict. Any other blocking value stays
-// [domain.MergeabilityBlocked], since has_conflicts is also set for a
-// missing branch or a merge request without commits.
 func (a *GitLabSCMAdapter) GetMergeability(ctx context.Context, prNumber int, owner, repo string) (domain.PRMergeStatus, error) {
 	mr, err := a.fetchMergeRequest(ctx, prNumber, owner, repo)
 	if err != nil {
@@ -177,10 +178,7 @@ func (a *GitLabSCMAdapter) GetMergeability(ctx context.Context, prNumber int, ow
 		mergeCommitSHA = mr.MergeCommitSHA
 	}
 
-	state, expected := mapMergeability(mr.DetailedMergeStatus)
-	if _, afterCommits := gitlabStatusesAfterCommitsCheck[mr.DetailedMergeStatus]; afterCommits && mr.HasConflicts {
-		state = domain.MergeabilityDirty
-	}
+	state, expected := mapMergeability(mr.DetailedMergeStatus, mr.HasConflicts)
 	if !expected {
 		a.log.Warn("unrecognized gitlab detailed_merge_status value",
 			slog.String("detailed_merge_status", mr.DetailedMergeStatus))
