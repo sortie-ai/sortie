@@ -794,7 +794,7 @@ type panicCIProvider struct{}
 
 var _ domain.CIStatusProvider = (*panicCIProvider)(nil)
 
-func (p *panicCIProvider) FetchCIStatus(_ context.Context, _ string) (domain.CIResult, error) {
+func (p *panicCIProvider) FetchCIStatus(_ context.Context, _, _, _ string) (domain.CIResult, error) {
 	panic("FetchCIStatus must not be called during RecoverPendingReactions")
 }
 
@@ -845,7 +845,7 @@ type stubCIForRecovery struct{}
 
 var _ domain.CIStatusProvider = (*stubCIForRecovery)(nil)
 
-func (s *stubCIForRecovery) FetchCIStatus(_ context.Context, _ string) (domain.CIResult, error) {
+func (s *stubCIForRecovery) FetchCIStatus(_ context.Context, _, _, _ string) (domain.CIResult, error) {
 	return domain.CIResult{}, nil
 }
 

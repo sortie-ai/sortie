@@ -378,7 +378,7 @@ func TestIntegration_FetchCIStatus(t *testing.T) {
 		t.Fatalf("GetMergeability(!%d).HeadSHA is empty; cannot resolve commit A", forgeIID)
 	}
 
-	result, err := provider.FetchCIStatus(ctx, merge.HeadSHA)
+	result, err := provider.FetchCIStatus(ctx, owner, repo, merge.HeadSHA)
 	if err != nil {
 		t.Fatalf("FetchCIStatus(%q): %v", merge.HeadSHA, err)
 	}
@@ -415,12 +415,13 @@ func TestIntegration_FetchCIStatus_ManyStatuses(t *testing.T) {
 	skipUnlessIntegration(t)
 
 	sha := optionalEnv(t, "SORTIE_GITLAB_MANY_STATUS_SHA")
+	owner, repo := integrationOwnerRepo(t)
 	provider := newIntegrationCIProvider(t, 50)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	result, err := provider.FetchCIStatus(ctx, sha)
+	result, err := provider.FetchCIStatus(ctx, owner, repo, sha)
 	if err != nil {
 		t.Fatalf("FetchCIStatus(%q): %v", sha, err)
 	}

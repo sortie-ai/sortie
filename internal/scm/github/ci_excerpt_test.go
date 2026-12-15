@@ -878,7 +878,7 @@ func fetchFromFake(ctx context.Context, t *testing.T, f *actionsFake, maxLogLine
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
 
-	result, err := newTestCIProvider(t, srv.URL, maxLogLines).FetchCIStatus(ctx, "main")
+	result, err := newTestCIProvider(t, srv.URL, maxLogLines).FetchCIStatus(ctx, "owner", "repo", "main")
 	if err != nil {
 		t.Fatalf("FetchCIStatus: unexpected error: %v", err)
 	}
