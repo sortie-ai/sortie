@@ -2278,26 +2278,36 @@ func TestNewGiteaAdapter_ProjectURL(t *testing.T) {
 }
 
 // A scoped token without read:organization gets a 403 on the organization
-// labels for a user-owned repository too, and the active label check must still
-// run against the repository labels, while a 401 still fails the read.
+// labels for a user-owned repository too. The active label check must still run
+// against the repository labels, warning about the unread organization labels
+// only when an active label is missing, while a 401 still fails the read.
 func TestFetchCandidateIssues_ActiveLabelCheckOrganizationLabelsDenied(t *testing.T) {
 	tests := []struct {
-		name     string
-		status   int
-		wantLogs []string
-		denyLogs []string
+		name       string
+		status     int
+		repoLabels string
+		wantLogs   []string
+		denyLogs   []string
 	}{
 		{
-			name:     "403 checks repository labels",
-			status:   http.StatusForbidden,
-			wantLogs: []string{"organization labels not readable", "read:organization", `missing from tracker labels" label=in-progress`},
-			denyLogs: []string{"failed to read tracker labels"},
+			name:       "403 with an active label missing warns with the cause",
+			status:     http.StatusForbidden,
+			repoLabels: `[{"id":1,"name":"backlog"},{"id":3,"name":"review"}]`,
+			wantLogs:   []string{"level=WARN msg=\"organization labels not readable", "read:organization", `missing from tracker labels" label=in-progress`},
+			denyLogs:   []string{"failed to read tracker labels"},
 		},
 		{
-			name:     "401 fails the read",
-			status:   http.StatusUnauthorized,
-			wantLogs: []string{"failed to read tracker labels"},
-			denyLogs: []string{"configured active label missing"},
+			name:       "403 with every active label present stays below WARN",
+			status:     http.StatusForbidden,
+			repoLabels: `[{"id":1,"name":"backlog"},{"id":2,"name":"in-progress"},{"id":3,"name":"review"}]`,
+			denyLogs:   []string{"level=WARN"},
+		},
+		{
+			name:       "401 fails the read",
+			status:     http.StatusUnauthorized,
+			repoLabels: `[{"id":1,"name":"backlog"},{"id":3,"name":"review"}]`,
+			wantLogs:   []string{"failed to read tracker labels"},
+			denyLogs:   []string{"configured active label missing"},
 		},
 	}
 
@@ -2310,7 +2320,7 @@ func TestFetchCandidateIssues_ActiveLabelCheckOrganizationLabelsDenied(t *testin
 
 			mux := newPreflightMux(t)
 			mux.HandleFunc("GET /api/v1/repos/"+testOwner+"/"+testRepo+"/labels", func(w http.ResponseWriter, r *http.Request) {
-				w.Write([]byte(`[{"id":1,"name":"backlog"},{"id":3,"name":"review"}]`)) //nolint:errcheck // test helper
+				w.Write([]byte(tt.repoLabels)) //nolint:errcheck // test helper
 			})
 			mux.HandleFunc("GET /api/v1/orgs/"+testOwner+"/labels", func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(tt.status)
