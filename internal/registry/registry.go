@@ -104,6 +104,11 @@ type TrackerConfigFields struct {
 	// default from this value; an adapter without a version selector
 	// leaves the field unread.
 	APIVersion string
+
+	// IssueTypes is the resolved tracker.issue_types value. An adapter
+	// that serves configurable issue types checks it here; any other
+	// adapter leaves the field unread.
+	IssueTypes []string
 }
 
 // ValidationDiag is a single diagnostic produced by adapter config

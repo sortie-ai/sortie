@@ -44,31 +44,6 @@ server:
   port: 8642
 ---
 
-{{/* Sortie sample workflow, GitHub Issues + Kiro CLI (Agent Client Protocol).
-
-     Required env vars:
-       GITHUB_TOKEN          Fine-grained PAT with Issues read/write
-                             permission for the tracker adapter.
-       SORTIE_GITHUB_PROJECT Repository in owner/repo format.
-       SORTIE_REPO_URL       Git clone URL for the repository.
-
-     Optional:
-       SORTIE_WORKSPACE_ROOT Base directory for per-issue workspaces
-                             (defaults to system temp).
-
-     Kiro-specific constraints on this route:
-       1. Install kiro-cli and confirm it resolves on PATH.
-       2. acp is listed under kiro-cli --help-all, not --help.
-       3. Use a stored device login; KIRO_API_KEY delivers no Sortie tools.
-       4. Confirm which credential a run uses: kiro-cli whoami.
-       5. -a is required for a working unattended run, not optional hardening.
-       6. Run this agent inside a hardened sandbox.
-       7. max_turns: 15 above is a sample default, not a route property.
-
-     Full reference for this route, including the credential constraint,
-     the narrower --trust-tools alternative, and model pinning:
-     https://docs.sortie-ai.com/reference/agent-client-protocol-kiro/ */}}
-
 You are a senior engineer. Your work is tracked by an automated orchestrator (Sortie)
 that manages your session, retries failures, and monitors progress.
 

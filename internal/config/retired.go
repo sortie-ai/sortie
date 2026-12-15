@@ -349,9 +349,9 @@ func (g *retiredGroup) convertSettings(settings map[string]any, field string) (l
 }
 
 // convertRuleBlocks converts every rule block of the retired kind as it
-// applies, laid over the kind's top-level block. A rule cannot set a
-// command, so a conversion that changes the replacement's command fails
-// the load. It leaves raw untouched.
+// applies, laid over the kind's top-level block. A conversion never reads a
+// setting to build the command, so a rule's own switches convert into the
+// rule's block. It leaves raw untouched.
 func (g *retiredGroup) convertRuleBlocks(raw map[string]any, defaultKind string) error {
 	for i, rule := range dispatchRuleMaps(raw) {
 		kind := defaultKind
@@ -377,13 +377,6 @@ func (g *retiredGroup) convertRuleBlocks(raw map[string]any, defaultKind string)
 		local, remote, err := g.convertSettings(effective, field)
 		if err != nil {
 			return err
-		}
-		if g.record.governs() && (!commandsEqual(local.Command, g.record.Command) || !commandsEqual(remote.Command, g.record.RemoteCommand)) {
-			return &ConfigError{
-				Field: field,
-				Message: fmt.Sprintf("agent kind %q was removed and this rule's settings cannot be converted to agent kind %q: they change the command the replacement kind launches, which a dispatch rule cannot set",
-					g.kind, g.decl.Replacement),
-			}
 		}
 		g.ruleBlocks = append(g.ruleBlocks, ruleBlockConversion{index: i, rule: rule, settings: settings, local: local, remote: remote})
 	}
@@ -636,6 +629,12 @@ func formatSettingValue(value any) string {
 		return "null"
 	case string:
 		return strconv.Quote(v)
+	case []any:
+		elements := make([]string, len(v))
+		for i, element := range v {
+			elements[i] = formatSettingValue(element)
+		}
+		return "[" + strings.Join(elements, ", ") + "]"
 	default:
 		return fmt.Sprintf("%v", v)
 	}
