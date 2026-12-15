@@ -132,7 +132,7 @@ func TestCopilotDeclarationAutoRecords(t *testing.T) {
 func TestCopilotDeclarationSettlesRecordedAmounts(t *testing.T) {
 	t.Parallel()
 
-	journal, err := os.ReadFile(filepath.Join("..", "..", "copilot", "testdata", "live", "subagent_explore_task.events.jsonl"))
+	journal, err := os.ReadFile(filepath.Join("testdata", "subagent_explore_task.events.jsonl"))
 	if err != nil {
 		t.Fatalf("reading the captured journal: %v", err)
 	}

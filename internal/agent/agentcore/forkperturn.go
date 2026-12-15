@@ -124,8 +124,7 @@ type ForkPerTurnHooks struct {
 	//
 	// Set to nil for adapters that emit EventSessionStarted from within
 	// ParseLine (e.g., Claude Code). Set to a non-nil closure for
-	// adapters that must emit EventSessionStarted before the scan loop
-	// (e.g., Copilot CLI).
+	// adapters that must emit EventSessionStarted before the scan loop.
 	EmitSessionStartID func() string
 
 	// PromptOnStdin writes the prompt to standard input, after the SSH

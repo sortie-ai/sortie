@@ -70,7 +70,7 @@ body:
     id: adapters
     attributes:
       label: Tracker and agent
-      placeholder: GitHub tracker, copilot-cli agent
+      placeholder: GitHub tracker, agent-client-protocol agent running Copilot CLI
   - type: input
     id: os
     attributes:

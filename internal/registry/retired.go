@@ -20,6 +20,10 @@ type RetiredAgent struct {
 	// access, no process launch, and no mutation of in.Settings. It
 	// returns a conversion or a fault, never both.
 	Convert func(in AgentConversionInput) (AgentConversion, *AgentConversionFault)
+
+	// ReplacedBy maps a settings key Convert never carries to the
+	// configuration key an operator sets in its place. Nil maps none.
+	ReplacedBy map[string]string
 }
 
 // AgentConversionInput is what [RetiredAgent.Convert] reads.

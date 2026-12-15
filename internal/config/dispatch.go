@@ -12,6 +12,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/sortie-ai/sortie/internal/registry"
 	"github.com/sortie-ai/sortie/internal/typeutil"
 )
 
@@ -358,6 +359,10 @@ var priorityOpAllowed = map[string]bool{
 // nil. Returns the first *ConfigError encountered; the builder does
 // not accumulate errors.
 //
+// Before it reads the dispatch key, the builder checks the hidden_paths
+// key of every top-level block that names a kind per the probe, so it
+// sees raw after the retired-kind conversion.
+//
 // agentKindProbe is the orchestrator-supplied closure that reports
 // whether the kind is currently registered. The builder rejects
 // unknown kinds at load time so dispatch never spawns workers for an
@@ -367,6 +372,9 @@ var priorityOpAllowed = map[string]bool{
 func BuildDispatchConfig(raw map[string]any, workflowDir string, agentKindProbe func(kind string) bool, agentKind string) (DispatchConfig, error) {
 	if raw == nil {
 		return DispatchConfig{}, nil
+	}
+	if err := validateKindBlocksHiddenPaths(raw, agentKindProbe); err != nil {
+		return DispatchConfig{}, err
 	}
 	dispatchRaw, exists := raw["dispatch"]
 	if !exists || dispatchRaw == nil {
@@ -698,6 +706,11 @@ func applyRuleSettingsBlock(rule *DispatchRule, block map[string]any, index int,
 	for _, key := range slices.Sorted(maps.Keys(blockMap)) {
 		if message, forbidden := ruleBlockForbiddenKeys[key]; forbidden {
 			return &ConfigError{Field: ruleField + "." + kind + "." + key, Message: message}
+		}
+		if key == registry.HiddenPathsKey {
+			if _, err := hiddenPathsOf(blockMap, ruleField+"."+kind+"."+key); err != nil {
+				return err
+			}
 		}
 	}
 

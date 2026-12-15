@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A dispatch rule on `agent-client-protocol` can now run its own model and its own launch switches, such as tool rules, through `agent-client-protocol.model` and the new `agent-client-protocol.args`, locally and on SSH workers. ([#1711](https://github.com/sortie-ai/sortie/issues/1711))
 - `sortie validate` flags an `agent-client-protocol.args` that is not a list of text values or holds an empty one. ([#1711](https://github.com/sortie-ai/sortie/issues/1711))
 - GitLab: a workflow can now dispatch tasks, incidents, or test cases as well as issues by listing their types in `tracker.issue_types`. ([#1717](https://github.com/sortie-ai/sortie/issues/1717))
+- An agent kind's settings block or a dispatch rule's block can list `hidden_paths`, repository file patterns that are hidden from the runs that block selects, and a converted `copilot-cli` block with `no_custom_instructions: true` fills it with Copilot CLI's instruction files. ([#1600](https://github.com/sortie-ai/sortie/issues/1600))
 
 ### Changed
 
@@ -23,6 +24,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Removed
 
 - The `opencode` agent kind is removed, and OpenCode runs only as `opencode acp` through `agent-client-protocol`. A workflow naming `opencode` keeps running, converted, with one warning that names what to write instead, and the conversion is temporary. Converted runs are recorded under `agent-client-protocol` in run history and `sortie stats`, a reasoning level the model lacks runs at the model's own level with a warning instead of failing the turn, no OpenCode version is refused, the host's own `OPENCODE_AUTO_SHARE`, `OPENCODE_DISABLE_AUTOCOMPACT` and `OPENCODE_DISABLE_LSP_DOWNLOAD` reach OpenCode, and a `variant` key in an `agent-client-protocol` block draws no warning. ([#1601](https://github.com/sortie-ai/sortie/issues/1601))
+- The `copilot-cli` agent kind is removed, and Copilot CLI runs only as `copilot --acp` through `agent-client-protocol`. A workflow naming `copilot-cli` keeps running, converted, with one warning that names what to write instead, and the conversion is temporary. Converted runs are recorded under `agent-client-protocol` in run history and `sortie stats`, a tool call outside `allowed_tools` ends its turn and the next turn carries on, `agent.max_turns` takes the place of `max_autopilot_continues` so an agent that stops early gets another turn instead of a failed one, `no_custom_instructions` hides the repository's instruction files from that agent's runs in a workspace that must be a git working tree while instruction files in the operator's own Copilot home still load, and the credential check leaves its conversation in Copilot's session store. ([#1600](https://github.com/sortie-ai/sortie/issues/1600))
 
 ### Fixed
 
@@ -38,6 +40,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - With issues tracked in one repository and pull requests opened in another, the `ci_failure` reaction now reads CI checks from the pull request's repository on GitHub, Gitea, and GitLab, instead of failing every check read against the tracker project and never starting a fix. ([#1679](https://github.com/sortie-ai/sortie/issues/1679))
 - A Gitea or Forgejo token without the `read:organization` scope no longer skips the check that warns about a misspelled active label. Sortie checks the repository's labels, and when an active label is missing from them it also warns that it could not read the organization's. ([#1683](https://github.com/sortie-ai/sortie/issues/1683))
 - GitLab: a merge request with conflicts now starts the `merge_conflicts` reaction even when GitLab names another blocker first, such as a needed rebase or a missing approval. ([#1732](https://github.com/sortie-ai/sortie/issues/1732))
+- A skill Copilot CLI loads during a run on `agent-client-protocol` now appears in the run's skills, the Skills panel, and `sortie stats`, instead of going unrecorded. ([#1724](https://github.com/sortie-ai/sortie/issues/1724))
 
 ## [1.32.0] - 2026-11-09
 

@@ -954,6 +954,49 @@ func TestBuildDispatchConfig_RuleSettingsBlockFaults(t *testing.T) {
 	}
 }
 
+func TestBuildDispatchConfig_HiddenPathsFaults(t *testing.T) {
+	t.Parallel()
+
+	values := map[string]any{
+		"not a list":             "AGENTS.md",
+		"a non-string element":   []any{"AGENTS.md", 1},
+		"an empty pattern":       []any{""},
+		"a negated pattern":      []any{"!a"},
+		"a comment pattern":      []any{"#a"},
+		"a pattern with a break": []any{"a\nb"},
+	}
+	scopes := map[string]struct {
+		build     func(value any) map[string]any
+		wantField string
+	}{
+		"top-level block": {
+			build:     func(value any) map[string]any { return map[string]any{"kind-a": map[string]any{"hidden_paths": value}} },
+			wantField: "kind-a.hidden_paths",
+		},
+		"rule block": {
+			build: func(value any) map[string]any {
+				return dispatchRaw("", map[string]any{"name": "r", "kind-a": map[string]any{"hidden_paths": value}})
+			},
+			wantField: "dispatch.rules[0].kind-a.hidden_paths",
+		},
+	}
+
+	for scopeName, scope := range scopes {
+		for valueName, value := range values {
+			t.Run(scopeName+" "+valueName, func(t *testing.T) {
+				t.Parallel()
+
+				_, err := BuildDispatchConfig(scope.build(value), mkDispatchDir(t), kindsRegistered("kind-a"), "kind-a")
+
+				ce := requireConfigError(t, err)
+				if ce.Field != scope.wantField {
+					t.Errorf("BuildDispatchConfig(hidden_paths = %v) error Field = %q, want %q", value, ce.Field, scope.wantField)
+				}
+			})
+		}
+	}
+}
+
 func TestBuildDispatchConfig_RuleSettingsBlockStored(t *testing.T) {
 	t.Parallel()
 

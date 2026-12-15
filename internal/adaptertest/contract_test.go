@@ -195,7 +195,7 @@ var contractSharedFamilyPackages = map[string]contractSharedPackage{
 	"github.com/sortie-ai/sortie/internal/agent/procutil":                   {reason: "shared subprocess group handling, Windows process containment, and bounded output capture; registers no kind and holds no adapter", coreImportable: true},
 	"github.com/sortie-ai/sortie/internal/agent/agentcore":                  {reason: "shared agent session, event, and disposition core; registers no kind and holds no adapter", coreImportable: true},
 	"github.com/sortie-ai/sortie/internal/agent/usage":                      {reason: "shared usage normalization and merge for provider usage windows, and spend accounting; registers no kind and holds no adapter", coreImportable: true},
-	"github.com/sortie-ai/sortie/internal/agent/clientprotocol/usagesource": {reason: "the protocol kind's per-runtime seam, keyed because the copilot-cli kind imports its Copilot CLI reader; registers no kind and holds no adapter", coreImportable: false},
+	"github.com/sortie-ai/sortie/internal/agent/clientprotocol/usagesource": {reason: "the protocol kind's per-runtime seam, keyed because internal/agent/opencode/retired_test.go imports it; registers no kind and holds no adapter", coreImportable: false},
 	"github.com/sortie-ai/sortie/internal/agent/mcpconfig":                  {reason: "shared MCP configuration parsing; registers no kind and holds no adapter", coreImportable: true},
 	"github.com/sortie-ai/sortie/internal/agent/sshutil":                    {reason: "shared SSH invocation helpers; registers no kind and holds no adapter", coreImportable: true},
 	"github.com/sortie-ai/sortie/internal/agent/toolrelay":                  {reason: "shared HTTP tool-server relay lifecycle and delivery decision; registers no kind and holds no adapter", coreImportable: false},
@@ -262,7 +262,7 @@ var contractAllowlist = map[string]map[contractRule]string{
 		ruleANCHOR: "owns the workspace-anchoring mechanism",
 	},
 	"copilot": {
-		ruleIDENTITY: "declares its own registered deprecation, naming its replacement kind",
+		ruleIDENTITY: "declares the retirement of its kind, naming the replacement kind",
 	},
 	"opencode": {
 		ruleIDENTITY: "declares the retirement of its kind, naming the replacement kind",
@@ -2193,29 +2193,40 @@ func contractPathIsDir(walkPath, dir string) bool {
 	return clean == dir || strings.HasSuffix(clean, string(filepath.Separator)+dir)
 }
 
-var contractIdentityCatalogDir = filepath.Join("internal", "pricing")
+type contractIdentityCatalog struct {
+	dir     string
+	varName string
+	reason  string
+}
 
-// contractIdentityCatalogSplit separates the violations that sit inside the
-// package-level providerAliases literal of internal/pricing from the rest.
-// Its string literals are price-catalog provider ids, not agent kinds, so
-// they are legal; anything else in that package is still bound by the rule.
+var contractIdentityCatalogs = []contractIdentityCatalog{
+	{filepath.Join("internal", "pricing"), "providerAliases", "price-catalog provider ids, not agent kinds"},
+	{filepath.Join("internal", "agent", "copilot"), "copilotInstructionPaths", "instruction file names the runtime loads, not a vendor dependency"},
+}
+
+// contractIdentityCatalogSplit separates the violations that sit inside a
+// contractIdentityCatalogs variable literal from the rest. Its string
+// literals are data the entry's reason names, so they are legal; anything
+// else in that package is still bound by the rule.
 func contractIdentityCatalogSplit(fset *token.FileSet, file *ast.File, violations []contractViolation) (outside, inside []contractViolation) {
 	filename := fset.Position(file.Pos()).Filename
-	if !contractPathIsDir(filepath.Dir(filename), contractIdentityCatalogDir) {
-		return violations, nil
-	}
 	var start, end int
-	for _, decl := range file.Decls {
-		gen, ok := decl.(*ast.GenDecl)
-		if !ok || gen.Tok != token.VAR {
+	for _, catalog := range contractIdentityCatalogs {
+		if !contractPathIsDir(filepath.Dir(filename), catalog.dir) {
 			continue
 		}
-		for _, spec := range gen.Specs {
-			vs := spec.(*ast.ValueSpec)
-			for i, name := range vs.Names {
-				if name.Name == "providerAliases" && i < len(vs.Values) {
-					start = fset.Position(vs.Values[i].Pos()).Offset
-					end = fset.Position(vs.Values[i].End()).Offset
+		for _, decl := range file.Decls {
+			gen, ok := decl.(*ast.GenDecl)
+			if !ok || gen.Tok != token.VAR {
+				continue
+			}
+			for _, spec := range gen.Specs {
+				vs := spec.(*ast.ValueSpec)
+				for i, name := range vs.Names {
+					if name.Name == catalog.varName && i < len(vs.Values) {
+						start = fset.Position(vs.Values[i].Pos()).Offset
+						end = fset.Position(vs.Values[i].End()).Offset
+					}
 				}
 			}
 		}
@@ -2378,8 +2389,12 @@ func TestContractIdentitySeamIsNarrow(t *testing.T) {
 	if len(unexempted) == 0 {
 		t.Fatal("removing the seam exemption produced no violation, so the exemption is dead and this check proves nothing")
 	}
-	if len(catalogExempted) == 0 {
-		t.Fatal("removing the catalog exemption produced no violation, so the exemption is dead and this check proves nothing")
+	for _, catalog := range contractIdentityCatalogs {
+		if !slices.ContainsFunc(catalogExempted, func(v contractViolation) bool {
+			return contractPathIsDir(filepath.Dir(v.pos.Filename), catalog.dir)
+		}) {
+			t.Fatalf("removing the exemption for %s in %s produced no violation, so the exemption for %s is dead and this check proves nothing", catalog.varName, catalog.dir, catalog.reason)
+		}
 	}
 	for _, v := range unexempted {
 		if !contractIdentitySeamDir(filepath.Dir(v.pos.Filename)) {
@@ -2987,7 +3002,6 @@ var contractAnchorSortieDirSites = []contractSiteEntry{
 	{importPath: "github.com/sortie-ai/sortie/tools/qualify/probe", name: "writeToolServerMCPConfig", reason: "fixture path"},
 	{importPath: "github.com/sortie-ai/sortie/internal/agent/agenttest", name: "NewSortieTools", reason: "returned path"},
 	{importPath: "github.com/sortie-ai/sortie/internal/agent/claude", name: "writeDerivedConfig", reason: "returned path"},
-	{importPath: "github.com/sortie-ai/sortie/internal/agent/copilot", name: "writeDerivedConfig", reason: "returned path"},
 	{importPath: "github.com/sortie-ai/sortie/internal/agent/agenttest", name: "WriteSeededMCPConfig", reason: "returned path"},
 	{importPath: "github.com/sortie-ai/sortie/internal/agent/agenttest", name: "assertMalformedMCPConfigRejected", reason: "fixture path"},
 }
@@ -3001,9 +3015,7 @@ var contractWorkdirSites = []contractSiteEntry{
 	{importPath: "github.com/sortie-ai/sortie/internal/orchestrator", name: "runSingleVerification", reason: "workspace verified before launch"},
 }
 
-var contractLifecycleSites = []contractSiteEntry{
-	{importPath: "github.com/sortie-ai/sortie/internal/agent/copilot", name: "deleteVerificationSession", reason: "auxiliary launch answering one framed request on standard input"},
-}
+var contractLifecycleSites = []contractSiteEntry{}
 
 // contractAnchorOwner is the package rule ANCHOR directs every .sortie
 // access through.
@@ -6539,19 +6551,6 @@ func launch(cmd *exec.Cmd) {
 }
 `,
 			wantCount: 1,
-		},
-		{
-			name:       "a site-table function is exempt",
-			importPath: "github.com/sortie-ai/sortie/internal/agent/copilot",
-			src: `package copilot
-
-import "github.com/sortie-ai/sortie/internal/agent/procutil"
-
-func deleteVerificationSession(cmd *exec.Cmd) {
-	procutil.StartReaper(cmd, nil)
-}
-`,
-			wantCount: 0,
 		},
 		{
 			name:       "a dot import is rejected at the import",

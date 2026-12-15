@@ -3,6 +3,7 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"os/exec"
 	"time"
@@ -23,7 +24,7 @@ import (
 // On success (exit code 0), returns a [HookResult] with truncated
 // output. On failure, returns a [*HookError] with Op indicating the
 // failure mode:
-//   - "validate": invalid params (empty script, non-directory Dir,
+//   - "validate": invalid params (empty script and argv, non-directory Dir,
 //     non-positive TimeoutMS)
 //   - "start": subprocess could not be started (missing shell, etc.)
 //   - "run": subprocess exited with non-zero exit code
@@ -43,7 +44,12 @@ func RunHook(ctx context.Context, params HookParams) (HookResult, error) {
 	hookCtx, cancel := context.WithTimeout(ctx, time.Duration(params.TimeoutMS)*time.Millisecond)
 	defer cancel()
 
-	cmd := exec.CommandContext(hookCtx, "sh", "-c", params.Script) //nolint:gosec // G204: hook scripts are from trusted workflow configuration
+	var cmd *exec.Cmd
+	if len(params.Argv) > 0 {
+		cmd = exec.CommandContext(hookCtx, params.Argv[0], params.Argv[1:]...) //nolint:gosec // G204: argv is built by the caller from its own fixed command
+	} else {
+		cmd = exec.CommandContext(hookCtx, "sh", "-c", params.Script) //nolint:gosec // G204: hook scripts are from trusted workflow configuration
+	}
 	cmd.Dir = params.Dir
 	cmd.Env = hookEnv(params.Env)
 
@@ -53,11 +59,16 @@ func RunHook(ctx context.Context, params HookParams) (HookResult, error) {
 	procutil.SetGroupKill(cmd)
 
 	buf := procutil.NewTailBuffer(MaxHookOutputBytes)
-	capture, startErr := startHookCapture(hookCtx, cmd, procutil.CaptureParams{Stdout: buf, Stderr: buf})
+	var stdout bytes.Buffer
+	sinks := procutil.CaptureParams{Stdout: buf, Stderr: buf}
+	if len(params.Argv) > 0 {
+		sinks = procutil.CaptureParams{Stdout: &stdout, Stderr: buf}
+	}
+	capture, startErr := startHookCapture(hookCtx, cmd, sinks)
 
 	var result procutil.CaptureResult
 	if startErr == nil {
 		result = capture.Wait()
 	}
-	return classifyHook(hookCtx, params, formatHookOutput(buf), result, startErr)
+	return finishHook(hookCtx, params, buf, &stdout, result, startErr)
 }

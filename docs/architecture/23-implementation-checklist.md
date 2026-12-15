@@ -18,6 +18,7 @@ Use the same validation profiles as Section 17:
 - Agent adapter interface with at least one implementation (Claude Code)
 - Workspace manager with sanitized per-issue workspaces
 - Workspace lifecycle hooks (`after_create`, `before_run`, `after_run`, `before_remove`)
+- Hidden-paths step (`hidden_paths` of the agent settings block) that reconciles the workspace to the run's list after `before_run` and before the agent session starts, and restores the hidden files after the session ends and before `after_run`
 - Hook timeout config (`hooks.timeout_ms`, default `60000`)
 - Hook environment variables (`SORTIE_ISSUE_ID`, `SORTIE_ISSUE_IDENTIFIER`, `SORTIE_WORKSPACE`, `SORTIE_ATTEMPT`)
 - SQLite persistence layer with schema migrations

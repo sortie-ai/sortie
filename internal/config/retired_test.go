@@ -80,7 +80,7 @@ func fixtureLookup(kind string) (registry.RetiredAgent, bool) {
 	credential := registry.DeclareCredentialEnv(fixtureCredential)
 	switch kind {
 	case retiredKind, retiredTwinKind:
-		return registry.RetiredAgent{Replacement: replacementKind, CredentialEnv: credential, Convert: fixtureConvert}, true
+		return registry.RetiredAgent{Replacement: replacementKind, CredentialEnv: credential, Convert: fixtureConvert, ReplacedBy: map[string]string{"replaced": "agent.max_turns"}}, true
 	case retiredDivergent:
 		return registry.RetiredAgent{Replacement: replacementKind, CredentialEnv: credential, Convert: fixtureDivergentConvert}, true
 	case retiredElsewhere:
@@ -575,6 +575,12 @@ func TestRetiredConversion_Advisory(t *testing.T) {
 			name: "rule block key written as null is not listed as not carried",
 			raw:  retiredRuleRaw(plainKind, retiredRule(true, map[string]any{"tier": nil}), map[string]any{"model": "m1", "tier": "t1"}, nil),
 			want: `agent kind "legacy" was removed, so this configuration was converted to agent kind "modern" (dispatch.rules[0].agent); its sessions launch "legacy-cli serve"` + localSettings + `, modern.tier set to "t1", dispatch.rules[0].modern.tier set to null` + tail +
+				`agent kind "modern" launches this invocation only as the default agent kind, with it in agent.command` + remedySettings,
+		},
+		{
+			name: "a not-carried key with a replacement names it, in the top-level block and a rule block",
+			raw:  retiredRuleRaw(plainKind, retiredRule(true, map[string]any{"replaced": 2}), map[string]any{"model": "m1", "replaced": 1}, nil),
+			want: `agent kind "legacy" was removed, so this configuration was converted to agent kind "modern" (dispatch.rules[0].agent); its sessions launch "legacy-cli serve"` + localSettings + `; not carried: legacy.replaced (use agent.max_turns), dispatch.rules[0].legacy.replaced (use agent.max_turns)` + tail +
 				`agent kind "modern" launches this invocation only as the default agent kind, with it in agent.command` + remedySettings,
 		},
 		{

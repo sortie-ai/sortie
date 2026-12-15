@@ -36,7 +36,7 @@ func TestEveryAgentKindHasUsageReportingCoverage(t *testing.T) {
 
 // fixtureUsageCoveredKindRegister registers "covered-kind" from a
 // directory named "covered-dir", deliberately not matching the kind
-// string, mirroring claude-code/claude and copilot-cli/copilot.
+// string, mirroring claude-code/claude.
 const fixtureUsageCoveredKindRegister = `package covereddir
 
 import "github.com/sortie-ai/sortie/internal/registry"

@@ -4766,6 +4766,111 @@ func TestRunWorkerAttempt_ReplacementSurvivesEveryExitKind(t *testing.T) {
 	}
 }
 
+func TestRunWorkerAttempt_HiddenPaths(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("hooks use sh")
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	t.Parallel()
+
+	const initRepo = "git init -q -b main . && echo agents > AGENTS.md && git add AGENTS.md && " +
+		"git -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false commit -q -m init"
+
+	tests := []struct {
+		name         string
+		posture      DispatchPosture
+		withRepo     bool
+		turn         string
+		wantExitKind WorkerExitKind
+		wantStarted  bool
+	}{
+		{name: "successful session", withRepo: true, wantExitKind: WorkerExitNormal, wantStarted: true},
+		{name: "failed session", withRepo: true, turn: "fail", wantExitKind: WorkerExitError, wantStarted: true},
+		{name: "cancelled session", withRepo: true, turn: "cancel", wantExitKind: WorkerExitCancelled, wantStarted: true},
+		{name: "panicking session", withRepo: true, turn: "panic", wantExitKind: WorkerExitError, wantStarted: true},
+		{name: "workspace without git never launches the agent", wantExitKind: WorkerExitError},
+		{name: "read-only scratch without git launches the agent", posture: PostureReview, wantExitKind: WorkerExitNormal, wantStarted: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			tmpDir := t.TempDir()
+			afterRunMarker := filepath.Join(tmpDir, "after_run_marker")
+			cfg := defaultWorkerConfig(filepath.Join(tmpDir, "workspaces"))
+			cfg.Agent.MaxTurns = 2
+			if tt.withRepo {
+				cfg.Hooks.AfterCreate = initRepo
+				cfg.Hooks.AfterRun = fmt.Sprintf("if [ -e AGENTS.md ]; then echo present; else echo absent; fi > %s", afterRunMarker)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			var starts atomic.Int32
+			var agentsVisibleAtStart atomic.Bool
+			ec := newExitCapture()
+			deps := WorkerDeps{
+				TrackerAdapter: &mockTrackerAdapter{},
+				AgentAdapter: &mockAgentAdapter{
+					startSessionFn: func(_ context.Context, params domain.StartSessionParams) (domain.Session, error) {
+						starts.Add(1)
+						_, err := os.Stat(filepath.Join(params.WorkspacePath, "AGENTS.md"))
+						agentsVisibleAtStart.Store(err == nil)
+						return domain.Session{ID: "sess-1"}, nil
+					},
+					runTurnFn: func(context.Context, domain.Session, domain.RunTurnParams) (domain.TurnResult, error) {
+						switch tt.turn {
+						case "fail":
+							return domain.TurnResult{}, errors.New("turn failed")
+						case "cancel":
+							cancel()
+						case "panic":
+							panic("crash during turn")
+						}
+						return domain.TurnResult{ExitReason: domain.EventTurnCompleted}, nil
+					},
+				},
+				ConfigFunc:             func() config.ServiceConfig { return cfg },
+				PromptTemplateByIDFunc: func(_ string) *prompt.Template { return mustParseTemplate(t, "{{ .issue.title }}") },
+				AgentSettings:          config.AgentSettings{HiddenPaths: []string{"AGENTS.md"}},
+				OnEvent:                func(_ string, _ domain.AgentEvent) {},
+				OnExit:                 ec.onExit,
+				Logger:                 discardLogger(),
+				Posture:                tt.posture,
+			}
+
+			RunWorkerAttempt(ctx, workerTestIssue(), nil, deps)
+			result := ec.waitResult(t)
+
+			if result.ExitKind != tt.wantExitKind {
+				t.Fatalf("ExitKind = %q, want %q (error: %v)", result.ExitKind, tt.wantExitKind, result.Error)
+			}
+			if got := starts.Load() > 0; got != tt.wantStarted {
+				t.Fatalf("StartSession called = %t, want %t", got, tt.wantStarted)
+			}
+			if !tt.wantStarted && (!errors.Is(result.Error, workspace.ErrNotGitWorkTree) || !strings.Contains(result.Error.Error(), "hidden_paths")) {
+				t.Errorf("WorkerResult.Error = %v, want an error naming hidden_paths that wraps ErrNotGitWorkTree", result.Error)
+			}
+			if !tt.withRepo {
+				return
+			}
+			if agentsVisibleAtStart.Load() {
+				t.Error("AGENTS.md exists when StartSession runs, want it hidden")
+			}
+			marker, err := os.ReadFile(afterRunMarker)
+			if err != nil {
+				t.Fatalf("reading after_run marker: %v", err)
+			}
+			if got := strings.TrimSpace(string(marker)); got != "present" {
+				t.Errorf("AGENTS.md at after_run = %q, want %q", got, "present")
+			}
+		})
+	}
+}
+
 func TestRunWorkerAttempt_WriteWorkerState_SymlinkContainment(t *testing.T) {
 	t.Parallel()
 

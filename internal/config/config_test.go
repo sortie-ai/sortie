@@ -5068,6 +5068,7 @@ func TestResolveAgentSettings_RuleBlockOverlay(t *testing.T) {
 		ruleName string
 		wantPass map[string]any
 		applied  bool
+		wantHide []string
 	}{
 		{
 			name:     "value replaces, null removes, the rest is inherited",
@@ -5090,6 +5091,29 @@ func TestResolveAgentSettings_RuleBlockOverlay(t *testing.T) {
 			wantPass: withDerivedKeys(map[string]any{"policy": map[string]any{"c": 3}, "tools": []any{"glob"}, "effort": "low"}),
 			applied:  true,
 		},
+		{
+			name:     "hidden_paths of the top-level block is inherited and trimmed",
+			cfg:      overlayConfig(map[string]any{"hidden_paths": []any{" a "}}, lowCostRule("opencode", map[string]any{"model": "b"})),
+			ruleName: "low-cost",
+			wantPass: withDerivedKeys(map[string]any{"hidden_paths": []any{" a "}, "model": "b"}),
+			applied:  true,
+			wantHide: []string{"a"},
+		},
+		{
+			name:     "a rule block's hidden_paths replaces the inherited list",
+			cfg:      overlayConfig(map[string]any{"hidden_paths": []any{"a", "b"}}, lowCostRule("opencode", map[string]any{"hidden_paths": []any{"c"}})),
+			ruleName: "low-cost",
+			wantPass: withDerivedKeys(map[string]any{"hidden_paths": []any{"c"}}),
+			applied:  true,
+			wantHide: []string{"c"},
+		},
+		{
+			name:     "a rule block's null hidden_paths removes the inherited list",
+			cfg:      overlayConfig(map[string]any{"hidden_paths": []any{"a"}}, lowCostRule("opencode", map[string]any{"hidden_paths": nil})),
+			ruleName: "low-cost",
+			wantPass: withDerivedKeys(nil),
+			applied:  true,
+		},
 		{name: "a rule block for another kind is ignored", cfg: overlayConfig(topModel, lowCostRule("codex", map[string]any{"model": "b"})), ruleName: "low-cost", wantPass: withDerivedKeys(topModel)},
 		{name: "a rule name no rule carries leaves the top-level block", cfg: overlayConfig(topModel, lowCostRule("opencode", map[string]any{"model": "b"})), ruleName: "gone", wantPass: withDerivedKeys(topModel)},
 		{name: "a rule without a block leaves the top-level block", cfg: overlayConfig(topModel, DispatchRule{Name: "low-cost"}), ruleName: "low-cost", wantPass: withDerivedKeys(topModel)},
@@ -5110,6 +5134,9 @@ func TestResolveAgentSettings_RuleBlockOverlay(t *testing.T) {
 			if !reflect.DeepEqual(got.Passthrough, tt.wantPass) || got.Model != wantModel || got.Effort != wantEffort {
 				t.Errorf("ResolveAgentSettings(rule %q) Passthrough, Model, Effort = %v, %q, %q, want %v, %q, %q",
 					tt.ruleName, got.Passthrough, got.Model, got.Effort, tt.wantPass, wantModel, wantEffort)
+			}
+			if !slices.Equal(got.HiddenPaths, tt.wantHide) {
+				t.Errorf("ResolveAgentSettings(rule %q).HiddenPaths = %q, want %q", tt.ruleName, got.HiddenPaths, tt.wantHide)
 			}
 			if wantRule := map[bool]string{true: tt.ruleName}[tt.applied]; got.RuleName != wantRule {
 				t.Errorf("ResolveAgentSettings(rule %q).RuleName = %q, want %q", tt.ruleName, got.RuleName, wantRule)

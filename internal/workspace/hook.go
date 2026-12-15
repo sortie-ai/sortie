@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -28,8 +29,12 @@ const maxScriptDisplayLen = 200
 // HookParams holds the inputs for a single hook invocation.
 type HookParams struct {
 	// Script is the shell script body to execute via "sh -c".
-	// Must be non-empty.
+	// Must be non-empty unless Argv is set.
 	Script string
+
+	// Argv, when non-empty, is started directly as Argv[0] with Argv[1:],
+	// without a shell, and Script is ignored.
+	Argv []string
 
 	// Dir is the absolute workspace directory path used as the
 	// subprocess cwd. Must exist and be a directory.
@@ -59,6 +64,10 @@ type HookResult struct {
 	// its termination reached a process of its tree other than the
 	// hook script itself.
 	TerminatedLeftovers bool
+
+	// Stdout is the whole standard output of an Argv run, never
+	// truncated. Empty for a Script run.
+	Stdout string
 }
 
 // startHookCapture is the hook's process start. Only a test replaces it,
@@ -81,7 +90,7 @@ func classifyHook(hookCtx context.Context, params HookParams, output string, res
 		case isStageErr && stageErr.Stage == procutil.StageProcessResume:
 			return HookResult{}, &HookError{
 				Op:       "start",
-				Script:   truncateScript(params.Script),
+				Script:   params.display(),
 				ExitCode: -1,
 				Output:   output,
 				Err:      fmt.Errorf("resume hook process: %w", stageErr.Unwrap()),
@@ -89,7 +98,7 @@ func classifyHook(hookCtx context.Context, params HookParams, output string, res
 		}
 		return HookResult{}, &HookError{
 			Op:       "start",
-			Script:   truncateScript(params.Script),
+			Script:   params.display(),
 			ExitCode: -1,
 			Output:   output,
 			Err:      startErr,
@@ -107,7 +116,7 @@ func classifyHook(hookCtx context.Context, params HookParams, output string, res
 	if exitErr, ok := errors.AsType[*exec.ExitError](result.WaitErr); ok {
 		return HookResult{}, &HookError{
 			Op:                  "run",
-			Script:              truncateScript(params.Script),
+			Script:              params.display(),
 			ExitCode:            exitErr.ExitCode(),
 			Output:              output,
 			TerminatedLeftovers: result.TerminatedLeftovers,
@@ -117,7 +126,7 @@ func classifyHook(hookCtx context.Context, params HookParams, output string, res
 
 	return HookResult{}, &HookError{
 		Op:                  "start",
-		Script:              truncateScript(params.Script),
+		Script:              params.display(),
 		ExitCode:            -1,
 		Output:              output,
 		TerminatedLeftovers: result.TerminatedLeftovers,
@@ -132,11 +141,20 @@ func hookTimeoutError(hookCtx context.Context, params HookParams, output string)
 	}
 	return &HookError{
 		Op:       "timeout",
-		Script:   truncateScript(params.Script),
+		Script:   params.display(),
 		ExitCode: -1,
 		Output:   output,
 		Err:      cause,
 	}
+}
+
+// display returns the hook's script, or its argv joined by spaces for an
+// Argv run, truncated for error messages.
+func (p HookParams) display() string {
+	if len(p.Argv) > 0 {
+		return truncateScript(strings.Join(p.Argv, " "))
+	}
+	return truncateScript(p.Script)
 }
 
 // truncateScript returns s unchanged if it fits within
@@ -158,6 +176,20 @@ func formatHookOutput(buf *procutil.TailBuffer) string {
 		return retained
 	}
 	return fmt.Sprintf("[truncated: showing last %d bytes of hook output]\n%s", MaxHookOutputBytes, retained)
+}
+
+// finishHook classifies a hook run that has ended. An Argv run's standard
+// output joins the retained tail, so Output holds both streams as it does
+// for a script, and a successful run returns it whole as Stdout.
+func finishHook(hookCtx context.Context, params HookParams, tail *procutil.TailBuffer, stdout *bytes.Buffer, result procutil.CaptureResult, startErr error) (HookResult, error) {
+	if len(params.Argv) > 0 {
+		_, _ = tail.Write(stdout.Bytes()) //nolint:errcheck // TailBuffer.Write always succeeds
+	}
+	hookResult, err := classifyHook(hookCtx, params, formatHookOutput(tail), result, startErr)
+	if err != nil {
+		return hookResult, err
+	}
+	return HookResult{Output: hookResult.Output, TerminatedLeftovers: hookResult.TerminatedLeftovers, Stdout: stdout.String()}, nil
 }
 
 // hookEnv builds a restricted environment for the hook subprocess.
@@ -191,19 +223,19 @@ func hookEnv(override map[string]string) []string {
 // validateParams checks HookParams preconditions and returns a
 // *HookError with Op "validate" on any violation.
 func validateParams(params HookParams) error {
-	if params.Script == "" {
+	if params.Script == "" && len(params.Argv) == 0 {
 		return &HookError{
 			Op:       "validate",
 			Script:   "",
 			ExitCode: -1,
-			Err:      errors.New("script must not be empty"),
+			Err:      errors.New("script or argv must not be empty"),
 		}
 	}
 
 	if params.Dir == "" {
 		return &HookError{
 			Op:       "validate",
-			Script:   truncateScript(params.Script),
+			Script:   params.display(),
 			ExitCode: -1,
 			Err:      errors.New("dir must not be empty"),
 		}
@@ -212,7 +244,7 @@ func validateParams(params HookParams) error {
 	if err := workspacekit.VerifyDir(params.Dir); err != nil {
 		return &HookError{
 			Op:       "validate",
-			Script:   truncateScript(params.Script),
+			Script:   params.display(),
 			ExitCode: -1,
 			Err:      fmt.Errorf("dir %q: %w", params.Dir, err),
 		}
@@ -221,7 +253,7 @@ func validateParams(params HookParams) error {
 	if params.TimeoutMS <= 0 {
 		return &HookError{
 			Op:       "validate",
-			Script:   truncateScript(params.Script),
+			Script:   params.display(),
 			ExitCode: -1,
 			Err:      errors.New("timeout_ms must be positive"),
 		}
