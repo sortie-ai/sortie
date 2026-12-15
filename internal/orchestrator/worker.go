@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -542,58 +541,6 @@ func stopSessionBestEffort(
 	}
 }
 
-// reconcileHiddenPaths makes the run's workspace hold the tracked files its
-// agent selection may see: patterns names the paths to hide, and nil
-// restores what an earlier call hid.
-func reconcileHiddenPaths(
-	ctx context.Context,
-	deps WorkerDeps,
-	cfg config.ServiceConfig,
-	issue domain.Issue,
-	attempt int,
-	workspacePath string,
-	patterns []string,
-	logger *slog.Logger,
-) error {
-	return workspace.ReconcileHiddenPaths(ctx, workspace.HiddenPathsParams{
-		Path:                  workspacePath,
-		Patterns:              patterns,
-		Env:                   workspace.HookEnv(issue.ID, issue.Identifier, workspacePath, attempt, deps.SSHHost),
-		SSHHost:               deps.SSHHost,
-		StrictHostKeyChecking: deps.SSHStrictHostKeyChecking,
-		TimeoutMS:             cfg.Hooks.TimeoutMS,
-		Logger:                logger,
-	})
-}
-
-// restoreInterruptedHiddenPaths gives back the files an interrupted run left
-// hidden, before the setup hooks look at the tree. A workspace that does not
-// exist yet has nothing to restore, and a failure only warns, as it does at
-// the end of a run.
-func restoreInterruptedHiddenPaths(
-	ctx context.Context,
-	deps WorkerDeps,
-	cfg config.ServiceConfig,
-	issue domain.Issue,
-	attempt int,
-	logger *slog.Logger,
-) {
-	computed, err := workspace.ComputePath(cfg.Workspace.Root, issue.Identifier)
-	if err != nil {
-		return
-	}
-	// Over SSH the workspace lives on the worker host, so a local check
-	// would find nothing.
-	if deps.SSHHost == "" {
-		if _, err := os.Lstat(computed.Path); err != nil {
-			return
-		}
-	}
-	if err := reconcileHiddenPaths(context.WithoutCancel(ctx), deps, cfg, issue, attempt, computed.Path, nil, logger); err != nil {
-		logger.Warn("failed to restore hidden paths", slog.Any("error", err))
-	}
-}
-
 // exitKindAtEnding classifies a worker's exit as observed when the run
 // ended. cancelledAtEnding always yields WorkerExitCancelled; otherwise a
 // live context yields WorkerExitError, and a done context yields
@@ -965,20 +912,6 @@ func RunWorkerAttempt(ctx context.Context, issue domain.Issue, attempt *int, dep
 	var sessionStartedAt time.Time
 	var handoffEvidenceBaseline *workspace.HandoffEvidenceBaseline
 	var handoffEvidenceBaselineErr error
-	var hiddenPathsReconciled bool
-
-	// restoreHiddenPaths puts back what the pre-launch step hid. It runs
-	// detached from the run's cancellation so a cancelled run still leaves
-	// every tracked file on disk, and a failure only warns.
-	restoreHiddenPaths := func() {
-		if !hiddenPathsReconciled {
-			return
-		}
-		hiddenPathsReconciled = false
-		if err := reconcileHiddenPaths(context.WithoutCancel(ctx), deps, cfg, issue, attemptInt, workspacePath, nil, logger); err != nil {
-			logger.Warn("failed to restore hidden paths", slog.Any("error", err))
-		}
-	}
 
 	defer func() {
 		if r := recover(); r != nil {
@@ -986,7 +919,6 @@ func RunWorkerAttempt(ctx context.Context, issue domain.Issue, attempt *int, dep
 			if sessionStarted {
 				stopSessionBestEffort(ctx, deps.AgentAdapter, session, cfg, logger)
 			}
-			restoreHiddenPaths()
 			// A dispatch that runs no operator setup hook has no operator
 			// teardown hook to run on its scratch workspace, even on panic.
 			if workspacePath != "" && deps.Posture.RunsSetupHooks() {
@@ -1024,8 +956,6 @@ func RunWorkerAttempt(ctx context.Context, issue domain.Issue, attempt *int, dep
 			}
 		}
 	}()
-
-	restoreInterruptedHiddenPaths(ctx, deps, cfg, issue, attemptInt, logger)
 
 	// A dispatch with no setup hooks gets a scratch directory via
 	// workspace.Ensure (no clone, no build); a hook-running dispatch runs
@@ -1108,7 +1038,6 @@ func RunWorkerAttempt(ctx context.Context, issue domain.Issue, attempt *int, dep
 	// finishWorkspace runs the after_run hook best-effort on every exit path
 	// after successful preparation.
 	finishWorkspace := func(outcome RunOutcome) {
-		restoreHiddenPaths()
 		// A dispatch with no setup hook has no teardown hook to run.
 		if !deps.Posture.RunsSetupHooks() {
 			return
@@ -1124,30 +1053,6 @@ func RunWorkerAttempt(ctx context.Context, issue domain.Issue, attempt *int, dep
 			SSHHost:       deps.SSHHost,
 			RunOutcome:    string(outcome),
 		})
-	}
-
-	hiddenPathsReconciled = true
-	hiddenPathsErr := reconcileHiddenPaths(ctx, deps, cfg, issue, attemptInt, wsResult.Path, deps.AgentSettings.HiddenPaths, logger)
-	scratchWithoutCheckout := !deps.Posture.RunsSetupHooks() && errors.Is(hiddenPathsErr, workspace.ErrNotGitWorkTree)
-	if hiddenPathsErr != nil && !scratchWithoutCheckout {
-		cancelledAtEnding = ctx.Err() != nil
-		finishWorkspace(workerRunOutcome(ctx, exitKindAtEnding(ctx, cancelledAtEnding), hiddenPathsErr, ""))
-		report(WorkerResult{
-			IssueID:          issue.ID,
-			Identifier:       issue.Identifier,
-			ExitKind:         exitKindAtEnding(ctx, cancelledAtEnding),
-			Error:            fmt.Errorf("workspace preparation: %w", hiddenPathsErr),
-			WorkspacePath:    wsResult.Path,
-			AgentAdapter:     agentKind,
-			Attempt:          attempt,
-			SSHHost:          deps.SSHHost,
-			Usage:            localUsage,
-			UsageMeasured:    localMeasured,
-			UnaccountedTurns: localUnaccounted,
-			ModelName:        localModelName,
-			APIRequestCount:  localRequestCount,
-		})
-		return
 	}
 
 	if deps.WorkflowPath == "" {
@@ -1880,7 +1785,6 @@ func RunWorkerAttempt(ctx context.Context, issue domain.Issue, attempt *int, dep
 	// path rather than the empty values finishWorkspace() would pass.
 	if phaseErr != nil {
 		stopSessionBestEffort(ctx, deps.AgentAdapter, session, cfg, logger)
-		restoreHiddenPaths()
 		if deps.Posture.RunsSetupHooks() {
 			workspace.Finish(ctx, workspace.FinishParams{
 				Path:                  wsResult.Path,
@@ -1922,7 +1826,6 @@ func RunWorkerAttempt(ctx context.Context, issue domain.Issue, attempt *int, dep
 	// exits as a ceiling stop; any other cancellation falls through below.
 	if phaseCut && errors.Is(context.Cause(ctx), errCeilingStop) {
 		stopSessionBestEffort(ctx, deps.AgentAdapter, session, cfg, logger)
-		restoreHiddenPaths()
 		if deps.Posture.RunsSetupHooks() {
 			workspace.Finish(ctx, workspace.FinishParams{
 				Path:                  wsResult.Path,
@@ -1960,7 +1863,6 @@ func RunWorkerAttempt(ctx context.Context, issue domain.Issue, attempt *int, dep
 	}
 
 	stopSessionBestEffort(ctx, deps.AgentAdapter, session, cfg, logger)
-	restoreHiddenPaths()
 	declared := declaredToken(pendingSoftStopReason != "", pendingSoftStopReason)
 	if deps.Posture.RunsSetupHooks() {
 		workspace.Finish(ctx, workspace.FinishParams{

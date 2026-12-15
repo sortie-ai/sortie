@@ -629,7 +629,7 @@ Session creation in the protocol carries no context member, so every lever is sp
 | OpenCode | An inline configuration document that denies every tool, merged into the operator's own document when the launch has one | Some tools, project instructions, user instructions, system prompt |
 | Kiro CLI | A selection by name of a session-private agent definition with no tools, held in a directory on the launching host that the runtime's agent-directory variable names | Project instructions, user instructions, system prompt |
 
-The Copilot CLI row passes the instruction switch and still keeps both instruction components, because the runtime loads them over the protocol whatever the switch says, so the request lacks project instructions only where `hidden_paths` hides the files.
+The Copilot CLI row passes the instruction switch and still keeps both instruction components, because the runtime loads them over the protocol whatever the switch says.
 
 The Kiro CLI addition claims only a command line that also sets a model. Selecting an agent replaces the operator's default agent, which could carry the model the launch would otherwise use, and the agent definition sets none.
 

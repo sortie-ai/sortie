@@ -143,18 +143,17 @@ For all three recognized values, the orchestrator:
 
 1. Completes the current turn normally (does not abort mid-turn).
 2. Breaks the turn loop (no further continuation turns in this worker run).
-3. Where `needs-human-review` or `no-change-needed` admits the run to the self-review phase (Section 2.3.2), runs the phase: verification commands and at least one review turn, with further fix turns as the verdict directs, up to `self_review.max_iterations`. For `no-change-needed`, the phase's outcome also decides whether the declaration stands or is retracted (Section 2.3.6); a retraction removes the value from step 10 onward and the run continues as if it had exhausted its turn budget with no status file written.
+3. Where `needs-human-review` or `no-change-needed` admits the run to the self-review phase (Section 2.3.2), runs the phase: verification commands and at least one review turn, with further fix turns as the verdict directs, up to `self_review.max_iterations`. For `no-change-needed`, the phase's outcome also decides whether the declaration stands or is retracted (Section 2.3.6); a retraction removes the value from step 9 onward and the run continues as if it had exhausted its turn budget with no status file written.
 4. Stops the agent session.
-5. Restores the paths the hidden-paths step hid ([architecture Section 9.4.3](architecture/09-workspace-management-and-safety.md#943-hidden-paths)).
-6. Runs the `after_run` hook.
-7. Exits the worker run with a normal exit status.
-8. Does NOT schedule a continuation retry (new worker run).
-9. Releases the issue claim.
-10. Logs the status token value at `info` level with the issue identifier.
+5. Runs the `after_run` hook.
+6. Exits the worker run with a normal exit status.
+7. Does NOT schedule a continuation retry (new worker run).
+8. Releases the issue claim.
+9. Logs the status token value at `info` level with the issue identifier.
 
-Additionally, for `needs-human-review` and a stood `no-change-needed` declaration: when the relevant target state is configured (`tracker.handoff_state` for `needs-human-review`; `tracker.no_change_state`, or `tracker.handoff_state` where that field is unset, for `no-change-needed`) and the issue is in an active tracker state, the orchestrator attempts the handoff transition between steps 7 and 9, or the hop that replaces it where the run's rule carries `next`: the exit adds the next rule's stage label, writes no tracker state, and the issue stays in its active state for the next stage's dispatch. A hop that is not made, because the label add failed, the hop ceiling was reached, or a reload removed `next`, leaves the exit to the handoff transition. See Section 2.3.2 for failure handling and Section 2.3.6 for the declared run's target resolution.
+Additionally, for `needs-human-review` and a stood `no-change-needed` declaration: when the relevant target state is configured (`tracker.handoff_state` for `needs-human-review`; `tracker.no_change_state`, or `tracker.handoff_state` where that field is unset, for `no-change-needed`) and the issue is in an active tracker state, the orchestrator attempts the handoff transition between steps 6 and 8, or the hop that replaces it where the run's rule carries `next`: the exit adds the next rule's stage label, writes no tracker state, and the issue stays in its active state for the next stage's dispatch. A hop that is not made, because the label add failed, the hop ceiling was reached, or a reload removed `next`, leaves the exit to the handoff transition. See Section 2.3.2 for failure handling and Section 2.3.6 for the declared run's target resolution.
 
-Steps 8 and 9 carry one exception, for `needs-human-review` only. Where the run's `tracker.handoff_evidence` verdict withholds that transition and the verification read described in Section 2.3.2 does not find the issue in a terminal state, the orchestrator keeps the issue claim and schedules a retry on the exponential-backoff failure path. That retry is a failure-path retry rather than a continuation retry, so step 2 still holds and the run takes no further turns. Where that read does find the issue terminal, steps 8 and 9 apply as written. A stood `no-change-needed` declaration is always treated as positive evidence (Section 2.3.6), so this exception never applies to it; steps 8 and 9 always hold as written for a stood declaration.
+Steps 7 and 8 carry one exception, for `needs-human-review` only. Where the run's `tracker.handoff_evidence` verdict withholds that transition and the verification read described in Section 2.3.2 does not find the issue in a terminal state, the orchestrator keeps the issue claim and schedules a retry on the exponential-backoff failure path. That retry is a failure-path retry rather than a continuation retry, so step 2 still holds and the run takes no further turns. Where that read does find the issue terminal, steps 7 and 8 apply as written. A stood `no-change-needed` declaration is always treated as positive evidence (Section 2.3.6), so this exception never applies to it; steps 7 and 8 always hold as written for a stood declaration.
 
 For `needs-human-review` and a stood `no-change-needed` declaration, after the orchestrator releases the claim, the issue becomes eligible for re-dispatch on a subsequent tracker poll if it still satisfies normal dispatch rules (active state, not claimed, not budget-exhausted, not parked). For `blocked`, where the dispatch drove issue state, the orchestrator parks the issue instead (Section 2.3.1): the issue is held out of dispatch until the orchestrator observes a tracker state change or the removal of a confirmed parking label, not merely until it satisfies the ordinary rules again.
 
@@ -297,7 +296,6 @@ while true:
 // See architecture Section 16.5 for the self-review admission gate and the
 // consumption of .sortie/status on entry (Section 3.4).
 stop_session()
-restore_hidden_paths(workspace.path)
 run_hook_best_effort("after_run", workspace.path)
 exit_normal(pending_reason)    // exit handler differentiates (Section 3.6)
 ```
@@ -344,10 +342,8 @@ In the worker lifecycle ([architecture Section 16.5](architecture/21-reference-a
 1. Workspace directory ensured (`workspace_manager.create_for_issue`).
 2. **Status file cleanup** (this section).
 3. `before_run` hook.
-4. Hidden-paths step ([architecture Section 9.4.3](architecture/09-workspace-management-and-safety.md#943-hidden-paths)), which hides the tracked paths the run's agent selection lists, where git can confirm the file's content matches the index. Untracked files, files with unstaged edits, assume-unchanged files and files under a symlinked directory stay visible. Files an interrupted run left hidden are restored before the workspace is prepared, so the setup hooks normally see them. The restore is attempted, not guaranteed. If it fails, the worker warns and the hooks can see the files absent, and a symlinked ancestor directory also prevents restoring a path. A failure of this step before launch still runs `after_run`, after the files are restored, and a `.git` that is a symlink fails it.
-5. Agent session start.
-6. First turn.
-7. Session end, then the restore of the hidden paths, then the `after_run` hook.
+4. Agent session start.
+5. First turn.
 
 The cleanup operation MUST apply the same rejection as the read path (Section 7.2): the workspace directory, `.sortie/`, and `status` are each verified as a real, unswapped entry of the expected type before the removal proceeds. A link, a wrong entry type, or an entry replaced while it is being opened, at any of the three, skips the deletion with a logged warning rather than following it.
 

@@ -436,10 +436,6 @@ type AgentSettings struct {
 	Model  string
 	Effort string
 
-	// HiddenPaths is what Passthrough carries under
-	// [registry.HiddenPathsKey], each element trimmed. Nil hides nothing.
-	HiddenPaths []string
-
 	// MCPConfigPath is the operator-declared MCP config path resolved
 	// from Passthrough["mcp_config"]. Empty when the kind has no
 	// block, the block carries no mcp_config, or its value is not a
@@ -484,7 +480,6 @@ func ResolveAgentSettings(cfg ServiceConfig, selection SettingsSelection, workfl
 
 	model, _ := registry.ModelSetting(passthrough)
 	effort, _ := registry.EffortSetting(passthrough)
-	hiddenPaths, _ := hiddenPathsOf(passthrough, registry.HiddenPathsKey)
 
 	return AgentSettings{
 		Kind:             selection.Kind,
@@ -492,79 +487,10 @@ func ResolveAgentSettings(cfg ServiceConfig, selection SettingsSelection, workfl
 		Passthrough:      passthrough,
 		Model:            model,
 		Effort:           effort,
-		HiddenPaths:      hiddenPaths,
 		MCPConfigPath:    mcpConfigPath,
 		BlockPresence:    presence,
 		BlockDescription: description,
 	}
-}
-
-// hiddenPathsOf returns the trimmed patterns block carries under
-// [registry.HiddenPathsKey], nil when the key is absent or null. It
-// returns a [*ConfigError] on field for a value that is not a list of
-// strings, and for an element that is empty after trimming, starts with
-// "!" or "#", or holds a line break or NUL.
-func hiddenPathsOf(block map[string]any, field string) ([]string, error) {
-	value := block[registry.HiddenPathsKey]
-	if value == nil {
-		return nil, nil
-	}
-	elements, isList := value.([]any)
-	if !isList {
-		return nil, &ConfigError{
-			Field:   field,
-			Message: "expected a list of patterns, got " + describeExtensionValue(value),
-		}
-	}
-	patterns := make([]string, len(elements))
-	for i, element := range elements {
-		text, isString := element.(string)
-		if !isString {
-			return nil, &ConfigError{
-				Field:   field,
-				Message: fmt.Sprintf("element %d must be a text value, got %s", i, describeExtensionValue(element)),
-			}
-		}
-		pattern := strings.TrimSpace(text)
-		if message := hiddenPatternFault(pattern); message != "" {
-			return nil, &ConfigError{Field: field, Message: fmt.Sprintf("element %d %s", i, message)}
-		}
-		patterns[i] = pattern
-	}
-	return patterns, nil
-}
-
-// validateKindBlocksHiddenPaths checks the hidden_paths key of every
-// top-level block of raw whose key names an agent kind per the probe. A
-// nil probe names none.
-func validateKindBlocksHiddenPaths(raw map[string]any, agentKindProbe func(kind string) bool) error {
-	if agentKindProbe == nil {
-		return nil
-	}
-	for _, key := range maputil.SortedKeys(raw) {
-		block, isMap := raw[key].(map[string]any)
-		if !isMap || knownTopLevelKeys[key] || !agentKindProbe(key) {
-			continue
-		}
-		if _, err := hiddenPathsOf(block, key+"."+registry.HiddenPathsKey); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// hiddenPatternFault describes why pattern, already trimmed, cannot be
-// a hidden-paths entry, and returns "" when it can.
-func hiddenPatternFault(pattern string) string {
-	switch {
-	case pattern == "":
-		return "must not be empty"
-	case strings.HasPrefix(pattern, "!"), strings.HasPrefix(pattern, "#"):
-		return "must not start with ! or #"
-	case strings.ContainsAny(pattern, "\r\n\x00"):
-		return "must not contain a line break or NUL"
-	}
-	return ""
 }
 
 // overlaySettings lays block over base in place: a written key replaces

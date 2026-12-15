@@ -703,9 +703,6 @@ function run_agent_attempt(issue, attempt, settings, orchestrator_channel, dispa
   // the ceiling-stop cause read from worker_ctx. It is decided before the
   // handoff evidence verdict, so a handoff the policy later withholds still
   // reads succeeded here.
-  // Every after_run call below is preceded by restore_hidden_paths, which
-  // reconciles the workspace to an empty list, detached from the run's
-  // cancellation. An error of the restore is logged and ignored (Section 9.4.3).
   cfg = current_config()
   turn_timeout_ms = cfg.agent.turn_timeout_ms  // snapshot at attempt start; bounds every turn below, including the self-review phase's turns (not re-read per turn)
 
@@ -752,14 +749,6 @@ function run_agent_attempt(issue, attempt, settings, orchestrator_channel, dispa
 
   if run_hook("before_run", workspace.path) failed:
     fail_worker("before_run hook error")
-
-  // Hidden-paths step (Section 9.4.3): reconcile the workspace to the run's
-  // list, whatever it holds, before any agent process starts, the credential
-  // verification session included. A failure ends the run like before_run
-  // and keeps the workspace. On the read-only path the step runs after the
-  // status-file cleanup, and a workspace without a .git entry hides nothing.
-  if reconcile_hidden_paths(workspace.path, settings.hidden_paths) failed:
-    fail_worker("workspace preparation error")
 
   // Credential-verification step (§10.9): a separate session, one fixed
   // request, stopped, before the working session starts, unless the

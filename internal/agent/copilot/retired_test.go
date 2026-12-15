@@ -14,13 +14,12 @@ import (
 )
 
 const (
-	topSwitchesText      = `["--model", "claude-haiku-4.5", "--reasoning-effort", "high", "--allow-all", "--deny-tool", "write", "--available-tools", "view", "--excluded-tools", "shell", "--disable-builtin-mcps", "--no-custom-instructions", "--experimental"]`
-	ruleSwitchesText     = `["--model", "gpt-5", "--reasoning-effort", "high", "--allow-all", "--deny-tool", "shell(git push)", "--available-tools", "view", "--excluded-tools", "shell", "--disable-builtin-mcps", "--no-custom-instructions", "--experimental"]`
-	instructionPathsText = `["AGENTS.md", "CLAUDE.md", ".claude/CLAUDE.md", "GEMINI.md", ".claude/rules/", ".github/instructions/", ".github/copilot-instructions.md"]`
-	retiredKind          = "copilot-cli"
-	protocolKind         = "agent-client-protocol"
-	convertedLaunch      = "copilot --acp"
-	convertedAdvisory    = `agent kind "copilot-cli" was removed, so this configuration was converted to agent kind "agent-client-protocol" (agent.kind, dispatch.rules[0].agent); its sessions launch "` + convertedLaunch + `" with agent-client-protocol.args set to ` + topSwitchesText + `, agent-client-protocol.config_options.agent set to "coding-agent", agent-client-protocol.effort set to "high", agent-client-protocol.hidden_paths set to ` + instructionPathsText + `, agent-client-protocol.model set to "claude-haiku-4.5", dispatch.rules[0].agent-client-protocol.args set to ` + ruleSwitchesText + `, dispatch.rules[0].agent-client-protocol.config_options.agent set to "reviewer", dispatch.rules[0].agent-client-protocol.model set to "gpt-5"; not carried: copilot-cli.max_autopilot_continues (use agent.max_turns), copilot-cli.mcp_config. This conversion is temporary and will be removed in a later release: name agent kind "agent-client-protocol" where the workflow names "copilot-cli" and give it this invocation in agent.command and the settings above`
+	topSwitchesText   = `["--model", "claude-haiku-4.5", "--reasoning-effort", "high", "--allow-all", "--deny-tool", "write", "--available-tools", "view", "--excluded-tools", "shell", "--disable-builtin-mcps", "--no-custom-instructions", "--experimental"]`
+	ruleSwitchesText  = `["--model", "gpt-5", "--reasoning-effort", "high", "--allow-all", "--deny-tool", "shell(git push)", "--available-tools", "view", "--excluded-tools", "shell", "--disable-builtin-mcps", "--no-custom-instructions", "--experimental"]`
+	retiredKind       = "copilot-cli"
+	protocolKind      = "agent-client-protocol"
+	convertedLaunch   = "copilot --acp"
+	convertedAdvisory = `agent kind "copilot-cli" was removed, so this configuration was converted to agent kind "agent-client-protocol" (agent.kind, dispatch.rules[0].agent); its sessions launch "` + convertedLaunch + `" with agent-client-protocol.args set to ` + topSwitchesText + `, agent-client-protocol.config_options.agent set to "coding-agent", agent-client-protocol.effort set to "high", agent-client-protocol.model set to "claude-haiku-4.5", dispatch.rules[0].agent-client-protocol.args set to ` + ruleSwitchesText + `, dispatch.rules[0].agent-client-protocol.config_options.agent set to "reviewer", dispatch.rules[0].agent-client-protocol.model set to "gpt-5"; not carried: copilot-cli.max_autopilot_continues (use agent.max_turns), copilot-cli.mcp_config, copilot-cli.no_custom_instructions. This conversion is temporary and will be removed in a later release: name agent kind "agent-client-protocol" where the workflow names "copilot-cli" and give it this invocation in agent.command and the settings above`
 )
 
 func fixtureW() map[string]any {
@@ -80,16 +79,6 @@ func TestRetiredCopilotLoadsOntoTheProtocolKind(t *testing.T) {
 	if !reflect.DeepEqual(byRule.Passthrough["config_options"], map[string]any{"agent": "reviewer"}) || byRule.Model != "gpt-5" {
 		t.Errorf("ResolveAgentSettings(rule review) = %q, %v, want gpt-5 and agent reviewer", byRule.Model, byRule.Passthrough["config_options"])
 	}
-	var wantPaths []string
-	if err := json.Unmarshal([]byte(instructionPathsText), &wantPaths); err != nil {
-		t.Fatalf("json.Unmarshal(%q) error = %v", instructionPathsText, err)
-	}
-	if !slices.Equal(byDefault.HiddenPaths, wantPaths) || !slices.Equal(byRule.HiddenPaths, wantPaths) {
-		t.Errorf("ResolveAgentSettings HiddenPaths = %v (default), %v (rule review), want %v for both", byDefault.HiddenPaths, byRule.HiddenPaths, wantPaths)
-	}
-	if other := config.ResolveAgentSettings(cfg, config.SettingsSelection{Kind: "claude-code"}, ""); other.HiddenPaths != nil {
-		t.Errorf("ResolveAgentSettings(claude-code).HiddenPaths = %q, want nil", other.HiddenPaths)
-	}
 	ruleSwitches := switchesOf(t, ruleSwitchesText)
 	if !reflect.DeepEqual(byRule.Passthrough["args"], ruleSwitches) {
 		t.Errorf("ResolveAgentSettings(rule review) args = %v, want %v", byRule.Passthrough["args"], ruleSwitches)
@@ -138,7 +127,6 @@ func TestRetiredCopilotConvert(t *testing.T) {
 		settings     map[string]any
 		wantCommand  domain.AgentCommand
 		wantArgs     []any
-		wantHidden   []any
 		wantDefault  string
 		wantCarried  []string
 		wantFaultKey string
@@ -148,7 +136,7 @@ func TestRetiredCopilotConvert(t *testing.T) {
 		{name: "list command stays a list", command: domain.AgentCommand{Argv: []string{"my copilot", "--x"}}, wantCommand: domain.AgentCommand{Argv: []string{"my copilot", "--x", "--acp"}}, wantArgs: []any{"--allow-all"}},
 		{name: "a spaced value stays one args element and out of the command", command: domain.AgentCommand{Line: "copilot-wrapper --x"}, settings: map[string]any{"denied_tools": "shell(git push)"}, wantCommand: domain.AgentCommand{Line: "copilot-wrapper --x --acp"}, wantArgs: []any{"--allow-all", "--deny-tool", "shell(git push)"}, wantCarried: []string{"denied_tools"}},
 		{name: "no_custom_instructions false asks for nothing", settings: map[string]any{"no_custom_instructions": false}, wantCommand: domain.AgentCommand{Line: acp}, wantArgs: []any{"--allow-all"}, wantDefault: "copilot", wantCarried: []string{"no_custom_instructions"}},
-		{name: "no_custom_instructions true adds the switch and hides the instruction files", settings: map[string]any{"no_custom_instructions": true}, wantCommand: domain.AgentCommand{Line: acp}, wantArgs: []any{"--allow-all", "--no-custom-instructions"}, wantHidden: switchesOf(t, instructionPathsText), wantDefault: "copilot", wantCarried: []string{"no_custom_instructions"}},
+		{name: "no_custom_instructions true adds the switch but is not carried", settings: map[string]any{"no_custom_instructions": true}, wantCommand: domain.AgentCommand{Line: acp}, wantArgs: []any{"--allow-all", "--no-custom-instructions"}, wantDefault: "copilot", wantCarried: nil},
 		{name: "model of the wrong type faults", settings: map[string]any{"model": 5}, wantFaultKey: "model"},
 	}
 
@@ -169,9 +157,6 @@ func TestRetiredCopilotConvert(t *testing.T) {
 				gotArgs, _ := got.Settings["args"].([]any)
 				if fault != nil || got.Command.Line != tt.wantCommand.Line || !slices.Equal(got.Command.Argv, tt.wantCommand.Argv) {
 					t.Errorf("convertRetired(%v, remote=%v) = %+v, fault %+v, want %+v", tt.settings, remote, got.Command, fault, tt.wantCommand)
-				}
-				if gotHidden, _ := got.Settings[registry.HiddenPathsKey].([]any); !slices.Equal(gotHidden, tt.wantHidden) {
-					t.Errorf("convertRetired(%v, remote=%v) hidden_paths = %v, want %v", tt.settings, remote, gotHidden, tt.wantHidden)
 				}
 				if !slices.Equal(gotArgs, tt.wantArgs) || got.DefaultCommand != tt.wantDefault || !slices.Equal(got.Carried, tt.wantCarried) {
 					t.Errorf("convertRetired(%v, remote=%v) args, default, carried = %v, %q, %v, want %v, %q, %v", tt.settings, remote, gotArgs, got.DefaultCommand, got.Carried, tt.wantArgs, tt.wantDefault, tt.wantCarried)

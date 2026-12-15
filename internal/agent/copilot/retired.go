@@ -7,24 +7,13 @@ import (
 	"github.com/sortie-ai/sortie/internal/agent/agentcore"
 	"github.com/sortie-ai/sortie/internal/domain"
 	"github.com/sortie-ai/sortie/internal/registry"
+	"github.com/sortie-ai/sortie/internal/typeutil"
 )
 
 const (
 	defaultCommand = "copilot"
 	acpSwitch      = "--acp"
 )
-
-// copilotInstructionPaths lists the repository paths Copilot CLI reads
-// instruction files from, in the order the runtime documents them.
-var copilotInstructionPaths = []string{
-	"AGENTS.md",
-	"CLAUDE.md",
-	".claude/CLAUDE.md",
-	"GEMINI.md",
-	".claude/rules/",
-	".github/instructions/",
-	".github/copilot-instructions.md",
-}
 
 var credentialEnv = registry.DeclareCredentialEnv("COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN")
 
@@ -42,8 +31,7 @@ func init() {
 // point alone, because a dispatch rule holds no command; every switch the
 // settings convert into rides in the args setting. It grants every tool
 // unless allowed_tools restricts them, turns no_custom_instructions into
-// the switch plus a hidden_paths list that removes Copilot's instruction
-// files from the working tree, and faults on a setting of the wrong type.
+// its switch, and faults on a setting of the wrong type.
 func convertRetired(in registry.AgentConversionInput) (registry.AgentConversion, *registry.AgentConversionFault) {
 	settings := in.Settings
 	if settings == nil {
@@ -95,13 +83,6 @@ func convertRetired(in registry.AgentConversionInput) (registry.AgentConversion,
 	if pt.Agent != "" {
 		block["config_options"] = map[string]any{"agent": pt.Agent}
 	}
-	if pt.NoCustomInstructions {
-		hidden := make([]any, len(copilotInstructionPaths))
-		for i, path := range copilotInstructionPaths {
-			hidden[i] = path
-		}
-		block[registry.HiddenPathsKey] = hidden
-	}
 	if len(switches) > 0 {
 		elements := make([]any, len(switches))
 		for i, word := range switches {
@@ -124,18 +105,20 @@ func convertRetired(in registry.AgentConversionInput) (registry.AgentConversion,
 }
 
 // carriedKeys lists the settings keys the conversion consumed, which
-// includes a key whose value asks for nothing. no_custom_instructions
-// counts whenever it is present, because true converts into a switch and
-// hidden paths and false asks for nothing. mcp_config counts as consumed
-// only when it asks for nothing, so a value that would change the run is
-// reported as not carried. A key outside the list, max_autopilot_continues
+// includes a key whose value asks for nothing. no_custom_instructions and
+// mcp_config count as consumed only when they ask for nothing, so a value
+// that would change the run is reported as not carried: the runtime accepts
+// --no-custom-instructions over the protocol but withholds nothing. A key outside the list, max_autopilot_continues
 // among them, is never consumed.
 func carriedKeys(settings map[string]any) []string {
 	var carried []string
-	for _, key := range []string{"model", "effort", "agent", "allowed_tools", "denied_tools", "available_tools", "excluded_tools", "disable_builtin_mcps", "experimental", "no_custom_instructions"} {
+	for _, key := range []string{"model", "effort", "agent", "allowed_tools", "denied_tools", "available_tools", "excluded_tools", "disable_builtin_mcps", "experimental"} {
 		if _, present := settings[key]; present {
 			carried = append(carried, key)
 		}
+	}
+	if _, present := settings["no_custom_instructions"]; present && !typeutil.BoolFrom(settings, "no_custom_instructions", false) {
+		carried = append(carried, "no_custom_instructions")
 	}
 	if value, present := settings["mcp_config"]; present {
 		if path, isString := value.(string); !isString || path == "" {

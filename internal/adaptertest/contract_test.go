@@ -2193,40 +2193,29 @@ func contractPathIsDir(walkPath, dir string) bool {
 	return clean == dir || strings.HasSuffix(clean, string(filepath.Separator)+dir)
 }
 
-type contractIdentityCatalog struct {
-	dir     string
-	varName string
-	reason  string
-}
+var contractIdentityCatalogDir = filepath.Join("internal", "pricing")
 
-var contractIdentityCatalogs = []contractIdentityCatalog{
-	{filepath.Join("internal", "pricing"), "providerAliases", "price-catalog provider ids, not agent kinds"},
-	{filepath.Join("internal", "agent", "copilot"), "copilotInstructionPaths", "instruction file names the runtime loads, not a vendor dependency"},
-}
-
-// contractIdentityCatalogSplit separates the violations that sit inside a
-// contractIdentityCatalogs variable literal from the rest. Its string
-// literals are data the entry's reason names, so they are legal; anything
-// else in that package is still bound by the rule.
+// contractIdentityCatalogSplit separates the violations that sit inside the
+// package-level providerAliases literal of internal/pricing from the rest.
+// Its string literals are price-catalog provider ids, not agent kinds, so
+// they are legal; anything else in that package is still bound by the rule.
 func contractIdentityCatalogSplit(fset *token.FileSet, file *ast.File, violations []contractViolation) (outside, inside []contractViolation) {
 	filename := fset.Position(file.Pos()).Filename
+	if !contractPathIsDir(filepath.Dir(filename), contractIdentityCatalogDir) {
+		return violations, nil
+	}
 	var start, end int
-	for _, catalog := range contractIdentityCatalogs {
-		if !contractPathIsDir(filepath.Dir(filename), catalog.dir) {
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.VAR {
 			continue
 		}
-		for _, decl := range file.Decls {
-			gen, ok := decl.(*ast.GenDecl)
-			if !ok || gen.Tok != token.VAR {
-				continue
-			}
-			for _, spec := range gen.Specs {
-				vs := spec.(*ast.ValueSpec)
-				for i, name := range vs.Names {
-					if name.Name == catalog.varName && i < len(vs.Values) {
-						start = fset.Position(vs.Values[i].Pos()).Offset
-						end = fset.Position(vs.Values[i].End()).Offset
-					}
+		for _, spec := range gen.Specs {
+			vs := spec.(*ast.ValueSpec)
+			for i, name := range vs.Names {
+				if name.Name == "providerAliases" && i < len(vs.Values) {
+					start = fset.Position(vs.Values[i].Pos()).Offset
+					end = fset.Position(vs.Values[i].End()).Offset
 				}
 			}
 		}
@@ -2389,12 +2378,8 @@ func TestContractIdentitySeamIsNarrow(t *testing.T) {
 	if len(unexempted) == 0 {
 		t.Fatal("removing the seam exemption produced no violation, so the exemption is dead and this check proves nothing")
 	}
-	for _, catalog := range contractIdentityCatalogs {
-		if !slices.ContainsFunc(catalogExempted, func(v contractViolation) bool {
-			return contractPathIsDir(filepath.Dir(v.pos.Filename), catalog.dir)
-		}) {
-			t.Fatalf("removing the exemption for %s in %s produced no violation, so the exemption for %s is dead and this check proves nothing", catalog.varName, catalog.dir, catalog.reason)
-		}
+	if len(catalogExempted) == 0 {
+		t.Fatal("removing the catalog exemption produced no violation, so the exemption is dead and this check proves nothing")
 	}
 	for _, v := range unexempted {
 		if !contractIdentitySeamDir(filepath.Dir(v.pos.Filename)) {
