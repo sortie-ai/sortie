@@ -582,8 +582,12 @@ func restoreInterruptedHiddenPaths(
 	if err != nil {
 		return
 	}
-	if _, err := os.Lstat(computed.Path); err != nil {
-		return
+	// Over SSH the workspace lives on the worker host, so a local check
+	// would find nothing.
+	if deps.SSHHost == "" {
+		if _, err := os.Lstat(computed.Path); err != nil {
+			return
+		}
 	}
 	if err := reconcileHiddenPaths(context.WithoutCancel(ctx), deps, cfg, issue, attempt, computed.Path, nil, logger); err != nil {
 		logger.Warn("failed to restore hidden paths", slog.Any("error", err))
@@ -1126,8 +1130,8 @@ func RunWorkerAttempt(ctx context.Context, issue domain.Issue, attempt *int, dep
 	hiddenPathsErr := reconcileHiddenPaths(ctx, deps, cfg, issue, attemptInt, wsResult.Path, deps.AgentSettings.HiddenPaths, logger)
 	scratchWithoutCheckout := !deps.Posture.RunsSetupHooks() && errors.Is(hiddenPathsErr, workspace.ErrNotGitWorkTree)
 	if hiddenPathsErr != nil && !scratchWithoutCheckout {
-		restoreHiddenPaths()
 		cancelledAtEnding = ctx.Err() != nil
+		finishWorkspace(workerRunOutcome(ctx, exitKindAtEnding(ctx, cancelledAtEnding), hiddenPathsErr, ""))
 		report(WorkerResult{
 			IssueID:          issue.ID,
 			Identifier:       issue.Identifier,

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/sortie-ai/sortie/internal/agent/sshutil"
 )
@@ -31,6 +32,8 @@ const (
 
 // ErrNotGitWorkTree reports a workspace directory with no .git entry.
 var ErrNotGitWorkTree = errors.New("workspace has no .git entry")
+
+var errSymlinkedGit = errors.New("workspace .git is a symlink")
 
 // HiddenPathsParams holds the inputs of [ReconcileHiddenPaths].
 type HiddenPathsParams struct {
@@ -171,7 +174,9 @@ func (r hiddenPathsRun) plan(ctx context.Context, owned []string) (hiddenPathsPl
 		}
 		rest := parseTags(out)
 		for _, path := range slices.Sorted(maps.Keys(rest)) {
-			if setByUs(rest[path]) {
+			// ls-files lists the tracked children of a path that became a
+			// directory; only the paths Sortie hid are its to release.
+			if ownedSet[path] && setByUs(rest[path]) {
 				plan.release = append(plan.release, path)
 			}
 		}
@@ -218,9 +223,12 @@ func (r hiddenPathsRun) symlinkedDirs(ctx context.Context, dirs []string) (map[s
 	}
 	if r.SSHHost == "" {
 		for _, dir := range dirs {
+			if underAny(dir, links) {
+				continue
+			}
 			info, err := os.Lstat(filepath.Join(r.Path, filepath.FromSlash(dir)))
 			switch {
-			case errors.Is(err, os.ErrNotExist):
+			case errors.Is(err, os.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
 			case err != nil:
 				return nil, err
 			case info.Mode()&os.ModeSymlink != 0:
@@ -232,7 +240,12 @@ func (r hiddenPathsRun) symlinkedDirs(ctx context.Context, dirs []string) (map[s
 
 	// find exits 1 when a starting point is missing yet still prints the
 	// symlinks it found; ssh's own failure exits with another status.
-	argv := append([]string{"find"}, dirs...)
+	// The ./ prefix keeps a directory named like an option or a predicate
+	// from being parsed as one.
+	argv := []string{"find"}
+	for _, dir := range dirs {
+		argv = append(argv, "./"+dir)
+	}
 	argv = append(argv, "-maxdepth", "0", "-type", "l", "-print0")
 	out, err := r.run(ctx, argv)
 	if err != nil {
@@ -244,7 +257,7 @@ func (r hiddenPathsRun) symlinkedDirs(ctx context.Context, dirs []string) (map[s
 	}
 	for dir := range strings.SplitSeq(out, "\x00") {
 		if dir != "" {
-			links[dir] = true
+			links[strings.TrimPrefix(dir, "./")] = true
 		}
 	}
 	return links, nil
@@ -290,11 +303,15 @@ func (r hiddenPathsRun) apply(ctx context.Context, marker string, owned []string
 }
 
 // gitEntryPresent reports whether the workspace root holds a .git entry,
-// before any git process starts.
+// before any git process starts. A symlinked .git is an error: git would
+// follow it out of the workspace, while a gitfile of a linked worktree is a
+// regular file and stays allowed.
 func (r hiddenPathsRun) gitEntryPresent(ctx context.Context) (bool, error) {
 	if r.SSHHost == "" {
-		_, err := os.Stat(filepath.Join(r.Path, ".git"))
+		info, err := os.Lstat(filepath.Join(r.Path, ".git"))
 		switch {
+		case err == nil && info.Mode()&os.ModeSymlink != 0:
+			return false, errSymlinkedGit
 		case err == nil:
 			return true, nil
 		case errors.Is(err, os.ErrNotExist):
@@ -302,11 +319,21 @@ func (r hiddenPathsRun) gitEntryPresent(ctx context.Context) (bool, error) {
 		}
 		return false, err
 	}
-	_, err := r.run(ctx, []string{"test", "-e", ".git"})
-	if hookErr, ok := errors.AsType[*HookError](err); ok && hookErr.Op == "run" && hookErr.ExitCode == 1 {
+
+	// One process answers both questions: find exits non-zero for a missing
+	// entry and prints the path of a symlink. A failed cd to a missing
+	// workspace directory exits 1 in most shells and 2 in dash.
+	out, err := r.run(ctx, []string{"find", "./.git", "-maxdepth", "0", "-type", "l", "-print"})
+	if hookErr, ok := errors.AsType[*HookError](err); ok && hookErr.Op == "run" && (hookErr.ExitCode == 1 || hookErr.ExitCode == 2) {
 		return false, nil
 	}
-	return err == nil, err
+	switch {
+	case err != nil:
+		return false, err
+	case strings.TrimSpace(out) != "":
+		return false, errSymlinkedGit
+	}
+	return true, nil
 }
 
 // readMarker returns the marker file's path and the paths it lists.

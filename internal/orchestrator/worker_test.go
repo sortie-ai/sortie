@@ -4825,6 +4825,7 @@ func TestRunWorkerAttempt_HiddenPaths(t *testing.T) {
 			afterRunMarker := filepath.Join(tmpDir, "after_run_marker")
 			cfg := defaultWorkerConfig(filepath.Join(tmpDir, "workspaces"))
 			cfg.Agent.MaxTurns = 2
+			cfg.Hooks.AfterRun = "echo ran > " + afterRunMarker
 			if tt.withRepo {
 				cfg.Hooks.AfterCreate = initRepo
 				cfg.Hooks.AfterRun = fmt.Sprintf("if [ -e AGENTS.md ]; then echo present; else echo absent; fi > %s", afterRunMarker)
@@ -4880,6 +4881,11 @@ func TestRunWorkerAttempt_HiddenPaths(t *testing.T) {
 			}
 			if !tt.wantStarted && (!errors.Is(result.Error, workspace.ErrNotGitWorkTree) || !strings.Contains(result.Error.Error(), "hidden_paths")) {
 				t.Errorf("WorkerResult.Error = %v, want an error naming hidden_paths that wraps ErrNotGitWorkTree", result.Error)
+			}
+			if !tt.wantStarted {
+				if _, err := os.Stat(afterRunMarker); err != nil {
+					t.Errorf("after_run hook after a failed hidden-paths step: %v, want it to have run", err)
+				}
 			}
 			if !tt.withRepo {
 				return

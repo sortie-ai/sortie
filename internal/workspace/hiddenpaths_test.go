@@ -404,10 +404,83 @@ func TestReconcileHiddenPaths_SSHLaunchCarriesNoPreamble(t *testing.T) {
 	if !errors.Is(err, ErrNotGitWorkTree) {
 		t.Fatalf("ReconcileHiddenPaths(ssh, exit 1) = %v, want ErrNotGitWorkTree", err)
 	}
-	want := sshutil.BuildSSHLaunch("worker.example", workspace, "test", []string{"-e", ".git"},
+	want := sshutil.BuildSSHLaunch("worker.example", workspace, "find", []string{"./.git", "-maxdepth", "0", "-type", "l", "-print"},
 		sshutil.SSHOptions{StrictHostKeyChecking: "no"}).Args
 	got := strings.Split(strings.TrimSuffix(string(mustReadFile(t, argsFile)), "\x00"), "\x00")
 	if !slices.Equal(got, want) {
 		t.Errorf("ssh args = %q, want %q", got, want)
+	}
+}
+
+func TestReconcileHiddenPaths_SymlinkToRegularFileAncestorKeepsOwnership(t *testing.T) {
+	t.Parallel()
+
+	dir := newCommittedRepo(t)
+	writeRepoFile(t, dir, "src/deep/AGENTS.md", "deep agents\n")
+	mustGit(t, dir, "add", "-A")
+	mustGit(t, dir, "commit", "-q", "-m", "deep")
+	if err := reconcile(dir, []string{"AGENTS.md"}, nil); err != nil {
+		t.Fatalf("ReconcileHiddenPaths(hide) = %v, want nil", err)
+	}
+	target := filepath.Join(t.TempDir(), "regular")
+	writeRepoFile(t, filepath.Dir(target), "regular", "outside\n")
+	if err := os.RemoveAll(filepath.Join(dir, "src")); err != nil {
+		t.Fatalf("RemoveAll(src): %v", err)
+	}
+	mustSymlink(t, target, filepath.Join(dir, "src"))
+
+	err := reconcile(dir, []string{"AGENTS.md"}, nil)
+
+	if err != nil {
+		t.Errorf("ReconcileHiddenPaths(%q) = %v, want nil", dir, err)
+	}
+	if got := mustReadFile(t, target); string(got) != "outside\n" {
+		t.Errorf("symlink target = %q, want unchanged", got)
+	}
+	if got := markerPaths(t, dir); !slices.Contains(got, "src/deep/AGENTS.md") {
+		t.Errorf("marker paths = %q, want src/deep/AGENTS.md kept", got)
+	}
+}
+
+func TestReconcileHiddenPaths_OwnedPathBecomesDirectoryKeepsChildBit(t *testing.T) {
+	t.Parallel()
+
+	dir := newCommittedRepo(t)
+	if err := reconcile(dir, []string{"AGENTS.md"}, nil); err != nil {
+		t.Fatalf("ReconcileHiddenPaths(hide) = %v, want nil", err)
+	}
+	mustGit(t, dir, "update-index", "--force-remove", "AGENTS.md")
+	writeRepoFile(t, dir, "AGENTS.md/child.md", "committed\n")
+	mustGit(t, dir, "add", "AGENTS.md/child.md")
+	mustGit(t, dir, "update-index", "--skip-worktree", "AGENTS.md/child.md")
+	writeRepoFile(t, dir, "AGENTS.md/child.md", "local\n")
+
+	err := reconcile(dir, nil, nil)
+
+	if err != nil {
+		t.Errorf("ReconcileHiddenPaths(%q, empty) = %v, want nil", dir, err)
+	}
+	if got := skipWorktreeBits(t, dir); !slices.Contains(got, "AGENTS.md/child.md") {
+		t.Errorf("skip-worktree bits = %q, want AGENTS.md/child.md kept", got)
+	}
+	if got := mustReadFile(t, filepath.Join(dir, "AGENTS.md", "child.md")); string(got) != "local\n" {
+		t.Errorf("child.md = %q, want %q", got, "local\n")
+	}
+}
+
+func TestReconcileHiddenPaths_SymlinkedGitDirIsRefused(t *testing.T) {
+	t.Parallel()
+
+	other := newCommittedRepo(t)
+	dir := t.TempDir()
+	mustSymlink(t, filepath.Join(other, ".git"), filepath.Join(dir, ".git"))
+
+	err := reconcile(dir, []string{"AGENTS.md"}, nil)
+
+	if err == nil {
+		t.Errorf("ReconcileHiddenPaths(%q) = nil, want an error for the symlinked .git", dir)
+	}
+	if got := skipWorktreeBits(t, other); len(got) != 0 {
+		t.Errorf("skip-worktree bits in the other repository = %q, want none", got)
 	}
 }
