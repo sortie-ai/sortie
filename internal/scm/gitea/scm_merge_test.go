@@ -223,7 +223,7 @@ func TestGiteaSCMGetCIStatus(t *testing.T) {
 		}
 
 		ciProvider := mustCIProvider(t, srv.URL, 50)
-		result, err := ciProvider.FetchCIStatus(context.Background(), "sha-clean-001")
+		result, err := ciProvider.FetchCIStatus(context.Background(), testOwner, testRepo, "sha-clean-001")
 		if err != nil {
 			t.Fatalf("FetchCIStatus: unexpected error: %v", err)
 		}

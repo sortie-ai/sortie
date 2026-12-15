@@ -165,7 +165,10 @@ func (r *CIResult) ToTemplateMap() map[string]any {
 // FetchCIStatus for multiple workspaces concurrently.
 type CIStatusProvider interface {
 	// FetchCIStatus returns the aggregate CI pipeline status for the
-	// given git ref (branch name or commit SHA).
+	// given git ref (branch name or commit SHA) in the repository named by
+	// owner and repo. The repository comes from the pull request's SCM
+	// metadata, never from adapter configuration, because issues may be
+	// tracked in one repository while pull requests open in another.
 	//
 	// The ref parameter is a git ref string. Adapters that require a
 	// full commit SHA must resolve branch names to SHAs internally.
@@ -173,7 +176,7 @@ type CIStatusProvider interface {
 	// Returns a zero-value [CIResult] and a non-nil [*CIError] on
 	// failure. All error categories are non-fatal from the
 	// orchestrator's perspective.
-	FetchCIStatus(ctx context.Context, ref string) (CIResult, error)
+	FetchCIStatus(ctx context.Context, owner, repo, ref string) (CIResult, error)
 }
 
 // CIErrorKind enumerates the normalized error categories that CI

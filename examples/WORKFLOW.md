@@ -59,10 +59,6 @@ server:
   port: 8642
 ---
 
-{{/* Sortie sample workflow, E2E testing and documentation reference.
-     Required env vars: SORTIE_JIRA_ENDPOINT, SORTIE_JIRA_API_KEY,
-     SORTIE_JIRA_PROJECT, SORTIE_REPO_URL.
-     Optional: SORTIE_WORKSPACE_ROOT (defaults to system temp). */}}
 You are a senior engineer. Your work is tracked by an automated orchestrator (Sortie)
 that manages your session, retries failures, and monitors progress.
 

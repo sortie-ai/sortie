@@ -52,24 +52,6 @@ server:
   port: 8642
 ---
 
-{{/* Sortie sample workflow, GitHub Issues + Copilot CLI.
-
-     The "copilot-cli" agent kind is deprecated in favor of
-     "agent-client-protocol"; see
-     examples/WORKFLOW.agent-client-protocol.copilot.md for the migrated
-     example.
-
-     Required env vars:
-       GITHUB_TOKEN          Fine-grained PAT with Issues read/write + Copilot
-                             Requests permissions. Serves double duty: the tracker
-                             reads it via $GITHUB_TOKEN expansion and the Copilot
-                             CLI picks it up from the process environment.
-       SORTIE_GITHUB_PROJECT Repository in owner/repo format
-       SORTIE_REPO_URL       Git clone URL for the repository
-
-     Optional:
-       SORTIE_WORKSPACE_ROOT Base directory for per-issue workspaces
-                             (defaults to system temp) */}}
 You are a senior engineer. Your work is tracked by an automated orchestrator (Sortie)
 that manages your session, retries failures, and monitors progress.
 
