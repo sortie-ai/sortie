@@ -37,6 +37,8 @@ A local launch needs up to three command-line switches: one that puts the runtim
 
 `kiro-cli` uses one switch for trust and posture, so you cannot take back one without the other. Without `--allow-all-tools`, a `copilot` tool call raises `session/request_permission`, a refusal fails the call, and the turn ends without a follow-up model request. The exception is a shell command `copilot` recognizes as read-only, such as `cat`: it runs without asking, even on a file outside the working directory and with `--disallow-temp-dir`, so Sortie never sees a request to refuse. A command that also writes, such as one piped through `tee` into a file, still asks. `opencode` takes no model switch either: its model comes from its own configuration, which the qualification passes through `OPENCODE_CONFIG_CONTENT`.
 
+A switch every dispatch rule shares may stay in `agent.command`. A switch a rule changes, such as a model or a tool rule, goes in `agent-client-protocol.args`, a list appended after the command on every launch, which a rule's block replaces whole. A local launch runs the command's words, then each `args` element as one argument, then the switches a verification addition appends. Over SSH each element reaches the remote shell as one word, for both forms of `agent.command`. The elements are read before the addition decides whether to claim the launch, so a switch in `args` that the addition would also set leaves the launch unclaimed, as the same switch in `agent.command` does. Host commands that cut the command at its runtime word, such as a usage pull, never receive the elements.
+
 Some runtimes send many notifications under their own vendor method prefix. They are notifications, not requests, so the client answers none of them and depends on none of them.
 
 ## Agent message chunks
@@ -162,11 +164,23 @@ That record comes from a refused permission request. Under a posture that never 
 
 ## Session options and the reasoning level
 
-The kind sets two things through the runtime's session configuration: each entry of its `config_options` key and the level in its `effort` key. Both go through one path with one set of records. The registration declares `EffortForwarded`, and `effort` is read through the shared reader, so a non-string value refuses the start with the type fault that `sortie validate` reports as `agent-client-protocol.effort.wrong_type`.
+The kind sets, through the runtime's session configuration, each entry of its `config_options` key, the model in its `model` key, and the level in its `effort` key. All go through one path. The registration declares `EffortForwarded`, and `effort` is read through the shared reader, so a non-string value refuses the start with the type fault that `sortie validate` reports as `agent-client-protocol.effort.wrong_type`.
 
-`config_options` is a mapping of session option ids to value ids, both strings. A value of another type refuses the start, and `sortie validate` reports it as `agent-client-protocol.config_options.wrong_type` with the same message. The ids are the runtime's own, written by the operator, so the kind holds no table of runtimes and names no option. An entry reaches the select option the runtime lists under that id. An option of the `model` or `thought_level` category never qualifies, because the model stays out of the session configuration and the level has the one key `effort`; a `boolean` option never qualifies either.
+`config_options` is a mapping of session option ids to value ids, both strings. A value of another type refuses the start, and `sortie validate` reports it as `agent-client-protocol.config_options.wrong_type` with the same message. The ids are the runtime's own, written by the operator, so the kind holds no table of runtimes and names no option. An entry reaches the select option the runtime lists under that id. An option of the `model` or `thought_level` category never qualifies, because the model has the one key `model` and the level the one key `effort`; a `boolean` option never qualifies either.
 
-Entries apply in the order the runtime lists its options, not the order of the mapping. After every set, the options list in the runtime's answer replaces the list before it for every later check, because setting one option can change what another lists. `effort` goes last against the list the last set returned: a named agent can carry a model, and the model decides the levels.
+Entries apply in the order the runtime lists its options, not the order of the mapping. After every set, the options list in the runtime's answer replaces the list before it for every later check, because setting one option can change what another lists. The model goes next and `effort` last, each against the list the previous set returned: a named agent can carry a model, and the model decides the levels.
+
+The model target is the first select option, in the order the runtime sent them, whose category is the protocol's `model` category, and the runtime's option id is never consulted for it. The step runs on every session open and sends at most one request, the configured value after every entry and before the level. It follows the entries because a named agent an entry selects can carry a model of its own, and the configured model is the one that must run. A model the session does not confirm fails the start, because a session that silently runs another model misstates its cost and the usage-limit hold that names it. `finishSession` tears the runtime down on that path as for every start failure. The error carries the outcome:
+
+| Outcome | Error kind | Message |
+| --- | --- | --- |
+| `not_offered`, no request sent | `response_error` | `agent-client-protocol.model "<model>" is not offered by the agent's model option "<option id>", which offers <values>` |
+| `rejected` | `response_error` | `agent-client-protocol.model "<model>" was refused by the agent with error <code>: <runtime text>` |
+| `no_answer` | `response_timeout` | `agent-client-protocol.model "<model>" got no answer from the agent within <ms> ms` |
+| `other_value` | `response_error` | `agent-client-protocol.model "<model>" was not applied, because the agent reports "<current>" as its current model` |
+| `other_value`, the answer lists no model option | `response_error` | `agent-client-protocol.model "<model>" was not applied, because the agent's answer lists no current model` |
+
+The offered values are bounded by the adapter's message limit. A credential-verification session that fails this way draws the one full-context retry, which runs the step again and fails the same way. A session that lists no model option starts and writes one warning, `model not applied by the agent`, with `agent_kind`, `model`, and `reason` set to `no_option`, and runs the model its launch selects. A continued session with no `model` sends nothing, and when the result that opened it lists a model option with a current value, the kind writes one `Info` record, `continued session keeps the agent's model`, with `agent_kind`, `option`, and `current`.
 
 The `effort` target is selected by category. It is the first select option, in the order the runtime sent them, whose category is the protocol's reasoning-level category (`thought_level`). The runtime's option id is never consulted for it, because ids differ per runtime and a table of them would put runtime identity in the generic kind. Reading the options picks targets and changes no capability record.
 
@@ -187,9 +201,11 @@ An option no entry names keeps the value its runtime holds, so removing an entry
 What runtimes showed:
 
 - OpenCode lists its model under the `model` category and an `effort` option under the reasoning-level category when its model has levels. Its `mode` option, category `mode`, offers `build` and `plan` and holds `build`.
-- The Gemini CLI and Kiro CLI captures list no reasoning option, so `effort` there draws `no_option` and the runtime's own switch in `agent.command` stays the route.
-- Copilot CLI lists `reasoning_effort` under the reasoning-level category with the values low, medium, high, xhigh, and max, so a block `effort` targets it; its notes keep `--reasoning-effort` in `agent.command` as the measured route.
+- The Gemini CLI and Kiro CLI captures list no reasoning option, so `effort` there draws `no_option` and the runtime's own switch in `agent-client-protocol.args` or `agent.command` stays the route. Their models are listed only in the unstable `models` member, which the kind does not read, so `model` there draws `no_option` too and a model switch in `args` selects the model.
+- Copilot CLI lists `reasoning_effort` under the reasoning-level category with the values low, medium, high, xhigh, and max, so a block `effort` targets it; its notes keep `--reasoning-effort` in `agent-client-protocol.args` as the measured route.
 - Copilot CLI lists an `agent` option under the category `_agent`. Its values are the agent profiles the workspace and the user define plus `""`, the default Copilot agent, and it holds `""` on a new session. Without any profile Copilot does not list the option. Setting it to a profile answers with that value and applies the profile's instructions to the turn. A `session/load` of that session in a fresh process lists `agent` at the value set earlier.
+- The Kiro CLI `--agent-engine v3` capture lists a `model` option, which `model` sets.
+- Copilot CLI's notes pair `model` with `--model <id>` in `agent-client-protocol.args`. A session that lists a select option of the `model` category gets that option set. A session that lists none draws the warning and runs the `--model` id.
 - Copilot CLI accepts `--agent <name>` under `--acp` and selects no agent, so the option is the route for a named agent.
 - Copilot CLI lists `mode` with the values agent, plan, and autopilot as URLs, and `allow_all` under the category `permissions`, which reads `off` even with `--allow-all-tools`.
 

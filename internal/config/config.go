@@ -196,6 +196,7 @@ type TrackerConfig struct {
 	ActiveStates    []string
 	TerminalStates  []string
 	QueryFilter     string
+	IssueTypes      []string
 	HandoffState    string
 	HandoffEvidence HandoffEvidencePolicy
 	NoChangeState   string
@@ -970,6 +971,7 @@ func buildTrackerConfig(m map[string]any, envKeys map[string]bool) (TrackerConfi
 		ActiveStates:    extractStringSlice(mapVal(m, "active_states")),
 		TerminalStates:  extractStringSlice(mapVal(m, "terminal_states")),
 		QueryFilter:     queryFilter,
+		IssueTypes:      extractStringSlice(mapVal(m, "issue_types")),
 		HandoffState:    handoffState,
 		NoChangeState:   noChangeState,
 		InProgressState: inProgressState,

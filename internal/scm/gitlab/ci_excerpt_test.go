@@ -370,7 +370,7 @@ func fetchTrace(ctx context.Context, t *testing.T, s *fakeServer) (domain.CIResu
 	log, buf := newCapturingLogger()
 	provider.log = log
 
-	result, err := provider.FetchCIStatus(ctx, "main")
+	result, err := provider.FetchCIStatus(ctx, "acme", "widgets", "main")
 	if err != nil {
 		t.Fatalf("FetchCIStatus: unexpected error: %v", err)
 	}

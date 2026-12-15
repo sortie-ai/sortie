@@ -38,9 +38,6 @@ func fixtureConvert(in registry.AgentConversionInput) (registry.AgentConversion,
 		args = append(args, "--remote")
 	}
 	model, _ := settings["model"].(string)
-	if model != "" {
-		args = append(args, "--model", model)
-	}
 
 	base := in.Command
 	conversion := registry.AgentConversion{Args: args}
@@ -48,12 +45,8 @@ func fixtureConvert(in registry.AgentConversionInput) (registry.AgentConversion,
 		base = domain.AgentCommand{Line: fixtureDefaultExec}
 		conversion.DefaultCommand = fixtureDefaultExec
 	}
-	if len(base.Argv) > 0 || strings.Contains(model, " ") {
-		words := base.Argv
-		if len(words) == 0 {
-			words = strings.Fields(base.Line)
-		}
-		conversion.Command = domain.AgentCommand{Argv: append(slices.Clone(words), args...)}
+	if len(base.Argv) > 0 {
+		conversion.Command = domain.AgentCommand{Argv: append(slices.Clone(base.Argv), args...)}
 	} else {
 		conversion.Command = domain.AgentCommand{Line: base.Line + " " + strings.Join(args, " ")}
 	}
@@ -63,6 +56,9 @@ func fixtureConvert(in registry.AgentConversionInput) (registry.AgentConversion,
 		mode = "remote"
 	}
 	conversion.Settings = map[string]any{"mode": mode, "literal": "$NOT_RESOLVED_AGAIN"}
+	if model != "" {
+		conversion.Settings["args"] = []any{"--model", model}
+	}
 	if _, present := settings["model"]; present {
 		conversion.Carried = []string{"model"}
 	}
@@ -156,8 +152,8 @@ var governanceRows = []governanceRow{
 			}
 		},
 		governs:    true,
-		wantLocal:  domain.AgentCommand{Line: "legacy-wrapper --x serve --model m1"},
-		wantRemote: domain.AgentCommand{Line: "legacy-wrapper --x serve --remote --model m1"},
+		wantLocal:  domain.AgentCommand{Line: "legacy-wrapper --x serve"},
+		wantRemote: domain.AgentCommand{Line: "legacy-wrapper --x serve --remote"},
 	},
 	{
 		name: "default kind is the retired kind through dispatch.default.agent",
@@ -169,8 +165,8 @@ var governanceRows = []governanceRow{
 			}
 		},
 		governs:    true,
-		wantLocal:  domain.AgentCommand{Line: "legacy-wrapper --x serve --model m1"},
-		wantRemote: domain.AgentCommand{Line: "legacy-wrapper --x serve --remote --model m1"},
+		wantLocal:  domain.AgentCommand{Line: "legacy-wrapper --x serve"},
+		wantRemote: domain.AgentCommand{Line: "legacy-wrapper --x serve --remote"},
 	},
 	{
 		name: "default kind is the retired kind, list command",
@@ -181,8 +177,8 @@ var governanceRows = []governanceRow{
 			}
 		},
 		governs:    true,
-		wantLocal:  domain.AgentCommand{Argv: []string{"legacy wrapper", "--x", "serve", "--model", "m1"}},
-		wantRemote: domain.AgentCommand{Argv: []string{"legacy wrapper", "--x", "serve", "--remote", "--model", "m1"}},
+		wantLocal:  domain.AgentCommand{Argv: []string{"legacy wrapper", "--x", "serve"}},
+		wantRemote: domain.AgentCommand{Argv: []string{"legacy wrapper", "--x", "serve", "--remote"}},
 	},
 	{
 		name: "default kind is another kind",
@@ -194,8 +190,8 @@ var governanceRows = []governanceRow{
 			}
 		},
 		governs:    true,
-		wantLocal:  domain.AgentCommand{Line: "legacy-cli serve --model m1"},
-		wantRemote: domain.AgentCommand{Line: "legacy-cli serve --remote --model m1"},
+		wantLocal:  domain.AgentCommand{Line: "legacy-cli serve"},
+		wantRemote: domain.AgentCommand{Line: "legacy-cli serve --remote"},
 	},
 	{
 		name: "no agent.kind leaves the built-in default kind",
@@ -206,8 +202,8 @@ var governanceRows = []governanceRow{
 			}
 		},
 		governs:    true,
-		wantLocal:  domain.AgentCommand{Line: "legacy-cli serve --model m1"},
-		wantRemote: domain.AgentCommand{Line: "legacy-cli serve --remote --model m1"},
+		wantLocal:  domain.AgentCommand{Line: "legacy-cli serve"},
+		wantRemote: domain.AgentCommand{Line: "legacy-cli serve --remote"},
 	},
 	{
 		name: "default kind is the replacement kind",
@@ -320,23 +316,23 @@ func TestRetiredConversion_ReplacementBlock(t *testing.T) {
 	}{
 		{
 			name:      "absent block becomes the converted settings",
-			wantBlock: map[string]any{"mode": "local", "literal": "$NOT_RESOLVED_AGAIN"},
+			wantBlock: map[string]any{"mode": "local", "literal": "$NOT_RESOLVED_AGAIN", "args": []any{"--model", "m1"}},
 		},
 		{
 			name:      "null block becomes the converted settings",
 			hasBlock:  true,
-			wantBlock: map[string]any{"mode": "local", "literal": "$NOT_RESOLVED_AGAIN"},
+			wantBlock: map[string]any{"mode": "local", "literal": "$NOT_RESOLVED_AGAIN", "args": []any{"--model", "m1"}},
 		},
 		{
 			name:      "existing keys win over converted settings",
 			block:     map[string]any{"mode": "own", "extra": "kept"},
 			hasBlock:  true,
-			wantBlock: map[string]any{"mode": "own", "extra": "kept", "literal": "$NOT_RESOLVED_AGAIN"},
+			wantBlock: map[string]any{"mode": "own", "extra": "kept", "literal": "$NOT_RESOLVED_AGAIN", "args": []any{"--model", "m1"}},
 		},
 		{
 			name:      "settings follow the configuration's launch mode",
 			remote:    true,
-			wantBlock: map[string]any{"mode": "remote", "literal": "$NOT_RESOLVED_AGAIN"},
+			wantBlock: map[string]any{"mode": "remote", "literal": "$NOT_RESOLVED_AGAIN", "args": []any{"--model", "m1"}},
 		},
 		{
 			name:      "block that is not a mapping stays as written",
@@ -367,7 +363,7 @@ func TestRetiredConversion_ReplacementBlock(t *testing.T) {
 			if !present {
 				t.Fatalf("ExtensionValue(%q) reports absent, want the replacement block", replacementKind)
 			}
-			if !equalBlocks(got, tt.wantBlock) {
+			if !reflect.DeepEqual(got, tt.wantBlock) {
 				t.Errorf("ExtensionValue(%q) = %v, want %v", replacementKind, got, tt.wantBlock)
 			}
 			if _, present := cfg.ExtensionValue(retiredKind); present {
@@ -380,26 +376,6 @@ func TestRetiredConversion_ReplacementBlock(t *testing.T) {
 	}
 }
 
-func equalBlocks(got, want any) bool {
-	gotMap, gotIsMap := got.(map[string]any)
-	wantMap, wantIsMap := want.(map[string]any)
-	if gotIsMap != wantIsMap {
-		return false
-	}
-	if !gotIsMap {
-		return got == want
-	}
-	if len(gotMap) != len(wantMap) {
-		return false
-	}
-	for key, value := range wantMap {
-		if gotMap[key] != value {
-			return false
-		}
-	}
-	return true
-}
-
 func TestRetiredConversion_ConvertSeesResolvedReferences(t *testing.T) {
 	t.Setenv("SORTIE_CONFIG_TEST_LEGACY_MODEL", "model-from-env")
 
@@ -408,9 +384,10 @@ func TestRetiredConversion_ConvertSeesResolvedReferences(t *testing.T) {
 		retiredKind: map[string]any{"model": "$SORTIE_CONFIG_TEST_LEGACY_MODEL"},
 	})
 
-	want := domain.AgentCommand{Line: "legacy-cli serve --model model-from-env"}
-	if got := cfg.AgentKindConversions()[0].Command; !commandsEqual(got, want) {
-		t.Errorf("record.Command = %+v, want %+v", got, want)
+	got, _ := cfg.ExtensionValue(replacementKind)
+	want := map[string]any{"mode": "local", "literal": "$NOT_RESOLVED_AGAIN", "args": []any{"--model", "model-from-env"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("ExtensionValue(%q) = %v, want %v", replacementKind, got, want)
 	}
 }
 
@@ -545,8 +522,8 @@ func TestRetiredConversion_Advisory(t *testing.T) {
 
 	const (
 		tail           = ". This conversion is temporary and will be removed in a later release: "
-		localSettings  = ` with modern.literal set to "$NOT_RESOLVED_AGAIN", modern.mode set to "local"`
-		remoteSettings = ` with modern.literal set to "$NOT_RESOLVED_AGAIN", modern.mode set to "remote"`
+		localSettings  = ` with modern.args set to ["--model", "m1"], modern.literal set to "$NOT_RESOLVED_AGAIN", modern.mode set to "local"`
+		remoteSettings = ` with modern.args set to ["--model", "m1"], modern.literal set to "$NOT_RESOLVED_AGAIN", modern.mode set to "remote"`
 		remedySettings = " and the settings above"
 	)
 
@@ -562,16 +539,7 @@ func TestRetiredConversion_Advisory(t *testing.T) {
 				"dispatch":  map[string]any{"rules": []any{ruleNaming(retiredKind)}},
 				retiredKind: map[string]any{"model": "m1", "extra": "zz"},
 			},
-			want: `agent kind "legacy" was removed, so this configuration was converted to agent kind "modern" (agent.kind, dispatch.rules[0].agent); its sessions launch agent.command with the arguments serve --model m1` + localSettings + `; not carried: legacy.extra` + tail +
-				`name agent kind "modern" where the workflow names "legacy" and give it this invocation in agent.command` + remedySettings,
-		},
-		{
-			name: "string agent.command became a list",
-			raw: map[string]any{
-				"agent":     map[string]any{"kind": retiredKind, "command": "legacy-wrapper --x"},
-				retiredKind: map[string]any{"model": "a b"},
-			},
-			want: `agent kind "legacy" was removed, so this configuration was converted to agent kind "modern" (agent.kind); its sessions launch agent.command written as a list, one element per word, followed by the arguments serve --model "a b"` + localSettings + tail +
+			want: `agent kind "legacy" was removed, so this configuration was converted to agent kind "modern" (agent.kind, dispatch.rules[0].agent); its sessions launch agent.command with the arguments serve` + localSettings + `; not carried: legacy.extra` + tail +
 				`name agent kind "modern" where the workflow names "legacy" and give it this invocation in agent.command` + remedySettings,
 		},
 		{
@@ -580,7 +548,7 @@ func TestRetiredConversion_Advisory(t *testing.T) {
 				"agent":     map[string]any{"kind": retiredKind, "command": "legacy-wrapper"},
 				retiredKind: map[string]any{"zeta": 1, "alpha": 2, "model": "m1"},
 			},
-			want: `agent kind "legacy" was removed, so this configuration was converted to agent kind "modern" (agent.kind); its sessions launch agent.command with the arguments serve --model m1` + localSettings + `; not carried: legacy.alpha, legacy.zeta` + tail +
+			want: `agent kind "legacy" was removed, so this configuration was converted to agent kind "modern" (agent.kind); its sessions launch agent.command with the arguments serve` + localSettings + `; not carried: legacy.alpha, legacy.zeta` + tail +
 				`name agent kind "modern" where the workflow names "legacy" and give it this invocation in agent.command` + remedySettings,
 		},
 		{
@@ -590,17 +558,7 @@ func TestRetiredConversion_Advisory(t *testing.T) {
 				"dispatch":  map[string]any{"rules": []any{ruleNaming(retiredKind)}},
 				retiredKind: map[string]any{"model": "m1"},
 			},
-			want: `agent kind "legacy" was removed, so this configuration was converted to agent kind "modern" (dispatch.rules[0].agent); its sessions launch "legacy-cli serve --model m1"` + localSettings + tail +
-				`agent kind "modern" launches this invocation only as the default agent kind, with it in agent.command` + remedySettings,
-		},
-		{
-			name: "other default kind, list command shown in flow form",
-			raw: map[string]any{
-				"agent":     map[string]any{"kind": plainKind},
-				"dispatch":  map[string]any{"rules": []any{ruleNaming(retiredKind)}},
-				retiredKind: map[string]any{"model": "a b"},
-			},
-			want: `agent kind "legacy" was removed, so this configuration was converted to agent kind "modern" (dispatch.rules[0].agent); its sessions launch ["legacy-cli", "serve", "--model", "a b"]` + localSettings + tail +
+			want: `agent kind "legacy" was removed, so this configuration was converted to agent kind "modern" (dispatch.rules[0].agent); its sessions launch "legacy-cli serve"` + localSettings + tail +
 				`agent kind "modern" launches this invocation only as the default agent kind, with it in agent.command` + remedySettings,
 		},
 		{
@@ -610,13 +568,13 @@ func TestRetiredConversion_Advisory(t *testing.T) {
 				"dispatch":  map[string]any{"rules": []any{ruleNaming(retiredKind)}},
 				retiredKind: map[string]any{"model": "m1"},
 			}),
-			want: `agent kind "legacy" was removed, so this configuration was converted to agent kind "modern" (dispatch.rules[0].agent); its sessions launch "legacy-cli serve --remote --model m1"` + remoteSettings + `, and a remote launch carries LEGACY_KEY as agent kind "legacy" did` + tail +
+			want: `agent kind "legacy" was removed, so this configuration was converted to agent kind "modern" (dispatch.rules[0].agent); its sessions launch "legacy-cli serve --remote"` + remoteSettings + `, and a remote launch carries LEGACY_KEY as agent kind "legacy" did` + tail +
 				`agent kind "modern" launches this invocation only as the default agent kind, with it in agent.command` + remedySettings + ` and list LEGACY_KEY under worker.ssh_pass_env`,
 		},
 		{
 			name: "rule block key written as null is not listed as not carried",
 			raw:  retiredRuleRaw(plainKind, retiredRule(true, map[string]any{"tier": nil}), map[string]any{"model": "m1", "tier": "t1"}, nil),
-			want: `agent kind "legacy" was removed, so this configuration was converted to agent kind "modern" (dispatch.rules[0].agent); its sessions launch "legacy-cli serve --model m1"` + localSettings + `, modern.tier set to "t1", dispatch.rules[0].modern.tier set to null` + tail +
+			want: `agent kind "legacy" was removed, so this configuration was converted to agent kind "modern" (dispatch.rules[0].agent); its sessions launch "legacy-cli serve"` + localSettings + `, modern.tier set to "t1", dispatch.rules[0].modern.tier set to null` + tail +
 				`agent kind "modern" launches this invocation only as the default agent kind, with it in agent.command` + remedySettings,
 		},
 		{
@@ -863,7 +821,8 @@ func retiredRule(withAgent bool, block map[string]any) map[string]any {
 func TestRetiredConversion_RuleBlockConvertsWithItsKind(t *testing.T) {
 	t.Parallel()
 
-	modern := map[string]any{"mode": "local", "literal": "$NOT_RESOLVED_AGAIN"}
+	modern := map[string]any{"mode": "local", "literal": "$NOT_RESOLVED_AGAIN", "args": []any{"--model", "m1"}}
+	bare := map[string]any{"mode": "local", "literal": "$NOT_RESOLVED_AGAIN"}
 	top := func() map[string]any { return map[string]any{"model": "m1"} }
 	own := retiredRule(true, top())
 	own[replacementKind] = map[string]any{"mode": "own"}
@@ -882,13 +841,14 @@ func TestRetiredConversion_RuleBlockConvertsWithItsKind(t *testing.T) {
 		wantTier       string
 	}{
 		{name: "block is converted and replaced under the replacement kind", raw: retiredRuleRaw(plainKind, retiredRule(true, map[string]any{"model": "m1", "extra": "zz"}), top(), nil), wantModern: modern, wantInAdvisory: "not carried: dispatch.rules[0].legacy.extra", wantRuleAgent: replacementKind},
-		{name: "a key the rule already sets under the replacement kind wins", raw: retiredRuleRaw(plainKind, own, top(), nil), wantModern: map[string]any{"mode": "own", "literal": "$NOT_RESOLVED_AGAIN"}, wantRuleAgent: replacementKind},
+		{name: "a key the rule already sets under the replacement kind wins", raw: retiredRuleRaw(plainKind, own, top(), nil), wantModern: map[string]any{"mode": "own", "literal": "$NOT_RESOLVED_AGAIN", "args": []any{"--model", "m1"}}, wantRuleAgent: replacementKind},
 		{name: "rule block inherits the top-level keys it does not write", raw: retiredRuleRaw(plainKind, retiredRule(true, map[string]any{"extra": "zz"}), top(), nil), wantModern: modern, wantInAdvisory: "not carried: dispatch.rules[0].legacy.extra", wantRuleAgent: replacementKind},
+		{name: "a rule whose model differs converts with its own args", raw: retiredRuleRaw(plainKind, retiredRule(true, map[string]any{"model": "m2"}), top(), nil), wantModern: map[string]any{"mode": "local", "literal": "$NOT_RESOLVED_AGAIN", "args": []any{"--model", "m2"}}, wantTop: modern, wantRuleAgent: replacementKind},
 		{name: "rule takes its kind from dispatch.default.agent", raw: retiredRuleRaw(plainKind, retiredRule(false, top()), top(), map[string]any{"agent": retiredKind}), wantModern: modern},
-		{name: "no top-level block and an empty rule block leave the command unchanged", raw: retiredRuleRaw(plainKind, retiredRule(true, map[string]any{}), nil, nil), wantModern: modern, wantRuleAgent: replacementKind},
+		{name: "no top-level block and an empty rule block leave the command unchanged", raw: retiredRuleRaw(plainKind, retiredRule(true, map[string]any{}), nil, nil), wantModern: bare, wantRuleAgent: replacementKind},
 		{name: "conversion that does not govern sessions is advisory only", raw: retiredRuleRaw(replacementKind, retiredRule(true, map[string]any{"model": "m2"}), top(), nil), wantModern: map[string]any{}, wantTop: map[string]any{}, wantRuleAgent: replacementKind},
 		{name: "rule that drops a key the top-level block gained holds it as null", raw: dropsTier(), wantModern: map[string]any{"mode": "local", "literal": "$NOT_RESOLVED_AGAIN", "tier": nil}, wantInAdvisory: "dispatch.rules[0].modern.tier set to null", wantRuleAgent: replacementKind},
-		{name: "a key the operator wrote in the top-level replacement block is never nulled", raw: operatorTier, wantModern: modern, wantTop: map[string]any{"mode": "local", "literal": "$NOT_RESOLVED_AGAIN", "tier": "operator"}, wantRuleAgent: replacementKind, wantTier: "operator"},
+		{name: "a key the operator wrote in the top-level replacement block is never nulled", raw: operatorTier, wantModern: bare, wantTop: map[string]any{"mode": "local", "literal": "$NOT_RESOLVED_AGAIN", "tier": "operator"}, wantRuleAgent: replacementKind, wantTier: "operator"},
 	}
 
 	for _, tt := range tests {
@@ -921,7 +881,6 @@ func TestRetiredConversion_RuleBlockConvertsWithItsKind(t *testing.T) {
 func TestRetiredConversion_RuleBlockRefusals(t *testing.T) {
 	t.Parallel()
 
-	const changesCommand = `agent kind "legacy" was removed and this rule's settings cannot be converted to agent kind "modern": they change the command the replacement kind launches, which a dispatch rule cannot set`
 	top := func() map[string]any { return map[string]any{"model": "m1"} }
 	tests := []struct {
 		name      string
@@ -929,9 +888,6 @@ func TestRetiredConversion_RuleBlockRefusals(t *testing.T) {
 		wantField string
 		wantMsg   string
 	}{
-		{name: "rule block converts to a different command than the top-level block", raw: retiredRuleRaw(plainKind, retiredRule(true, map[string]any{"model": "m2"}), top(), nil), wantField: "dispatch.rules[0].legacy", wantMsg: changesCommand},
-		{name: "rule block changes the command when no top-level block exists", raw: retiredRuleRaw(plainKind, retiredRule(true, top()), nil, nil), wantField: "dispatch.rules[0].legacy", wantMsg: changesCommand},
-		{name: "rule block removes an inherited key the command carries", raw: retiredRuleRaw(plainKind, retiredRule(true, map[string]any{"model": nil}), top(), nil), wantField: "dispatch.rules[0].legacy", wantMsg: changesCommand},
 		{name: "conversion fault in the rule block", raw: retiredRuleRaw(plainKind, retiredRule(true, map[string]any{"bad": true}), top(), nil), wantField: "dispatch.rules[0].legacy.bad", wantMsg: `agent kind "legacy" was removed and this configuration cannot be converted to agent kind "modern": bad is refused`},
 	}
 

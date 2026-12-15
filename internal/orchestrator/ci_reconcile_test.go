@@ -22,14 +22,16 @@ type mockCIProvider struct {
 	err    error
 	calls  int
 
-	lastRef []string
+	lastRef  []string
+	lastRepo []string
 }
 
 var _ domain.CIStatusProvider = (*mockCIProvider)(nil)
 
-func (m *mockCIProvider) FetchCIStatus(_ context.Context, ref string) (domain.CIResult, error) {
+func (m *mockCIProvider) FetchCIStatus(_ context.Context, owner, repo, ref string) (domain.CIResult, error) {
 	m.calls++
 	m.lastRef = append(m.lastRef, ref)
+	m.lastRepo = append(m.lastRepo, owner+"/"+repo)
 	return m.result, m.err
 }
 
@@ -409,7 +411,8 @@ func TestReconcileCIStatus_NilSCMAdapter(t *testing.T) {
 // TestReconcileCIStatus_RefIsLiveHead_NeverFrozenBranchOrSHA verifies that
 // the ref passed to FetchCIStatus always equals the freshly-read
 // PRMergeStatus.HeadSHA, never CIReactionData.SHA or CIReactionData.Branch,
-// including when all three differ.
+// including when all three differ, and that the status is read in the pull
+// request's own repository.
 func TestReconcileCIStatus_RefIsLiveHead_NeverFrozenBranchOrSHA(t *testing.T) {
 	t.Parallel()
 
@@ -436,6 +439,9 @@ func TestReconcileCIStatus_RefIsLiveHead_NeverFrozenBranchOrSHA(t *testing.T) {
 	if scm.lastPRNumber != 99 || scm.lastOwner != "acme" || scm.lastRepo != "widgets" {
 		t.Errorf("GetMergeability(prNumber=%d, owner=%q, repo=%q), want (99, acme, widgets)",
 			scm.lastPRNumber, scm.lastOwner, scm.lastRepo)
+	}
+	if got := ci.lastRepo[0]; got != "acme/widgets" {
+		t.Errorf("FetchCIStatus repository = %q, want %q (the pull request's own)", got, "acme/widgets")
 	}
 }
 

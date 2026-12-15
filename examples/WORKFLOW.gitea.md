@@ -58,15 +58,6 @@ server:
   port: 8642
 ---
 
-{{/* Sortie sample workflow, Gitea + Claude Code.
-     Required env vars:
-       SORTIE_GITEA_ENDPOINT  Gitea instance base URL (e.g. https://gitea.example.com)
-       SORTIE_GITEA_TOKEN     Gitea access token (sent as "Authorization: token <key>")
-       SORTIE_GITEA_PROJECT   Target repository as owner/repo (e.g. sortie-ai/sortie)
-       SORTIE_REPO_URL        Git clone URL for the repository
-     Optional:
-       SORTIE_WORKSPACE_ROOT  Base directory for per-issue workspaces
-                              (defaults to system temp) */}}
 You are a senior engineer. Your work is tracked by an automated orchestrator (Sortie)
 that manages your session, retries failures, and monitors progress.
 {{ if .label_review }}
