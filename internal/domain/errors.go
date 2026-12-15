@@ -94,17 +94,6 @@ func IsNotFound(err error) bool {
 	return te.Kind == ErrTrackerNotFound
 }
 
-// IsForbidden reports whether err is a [*TrackerError] of Kind
-// [ErrTrackerAuth] that came from an HTTP 403 response, as opposed to a 401
-// that rejects the credentials themselves. It unwraps the error chain.
-func IsForbidden(err error) bool {
-	var te *TrackerError
-	if !errors.As(err, &te) {
-		return false
-	}
-	return te.Kind == ErrTrackerAuth && te.Status == 403
-}
-
 // AgentErrorKind enumerates the normalized error categories that
 // agent adapters map their native errors to. The orchestrator uses
 // these categories to decide retry behavior.

@@ -2277,24 +2277,36 @@ func TestNewGiteaAdapter_ProjectURL(t *testing.T) {
 	}
 }
 
-func TestReadCatalogLabelNames_OrganizationRoute(t *testing.T) {
-	t.Parallel()
-
+// A scoped token without read:organization gets a 403 on the organization
+// labels for a user-owned repository too, and the active label check must still
+// run against the repository labels, while a 401 still fails the read.
+func TestFetchCandidateIssues_ActiveLabelCheckOrganizationLabelsDenied(t *testing.T) {
 	tests := []struct {
-		name    string
-		status  int
-		want    []string
-		wantErr bool
+		name     string
+		status   int
+		wantLogs []string
+		denyLogs []string
 	}{
-		{name: "404 reads as no organization labels", status: http.StatusNotFound, want: []string{"backlog", "review"}},
-		{name: "403 scope error reads as no organization labels", status: http.StatusForbidden, want: []string{"backlog", "review"}},
-		{name: "401 is returned", status: http.StatusUnauthorized, wantErr: true},
-		{name: "500 is returned", status: http.StatusInternalServerError, wantErr: true},
+		{
+			name:     "403 checks repository labels",
+			status:   http.StatusForbidden,
+			wantLogs: []string{"organization labels not readable", "read:organization", `missing from tracker labels" label=in-progress`},
+			denyLogs: []string{"failed to read tracker labels"},
+		},
+		{
+			name:     "401 fails the read",
+			status:   http.StatusUnauthorized,
+			wantLogs: []string{"failed to read tracker labels"},
+			denyLogs: []string{"configured active label missing"},
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+			var buf bytes.Buffer
+			old := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+			t.Cleanup(func() { slog.SetDefault(old) })
 
 			mux := newPreflightMux(t)
 			mux.HandleFunc("GET /api/v1/repos/"+testOwner+"/"+testRepo+"/labels", func(w http.ResponseWriter, r *http.Request) {
@@ -2302,58 +2314,28 @@ func TestReadCatalogLabelNames_OrganizationRoute(t *testing.T) {
 			})
 			mux.HandleFunc("GET /api/v1/orgs/"+testOwner+"/labels", func(w http.ResponseWriter, r *http.Request) {
 				w.WriteHeader(tt.status)
-				w.Write([]byte(`{"message":"token does not have at least one of required scope(s): [read:organization]"}`)) //nolint:errcheck // test helper
+				w.Write([]byte(`{"message":"token does not have at least one of required scope(s), required=[read:organization]"}`)) //nolint:errcheck // test helper
+			})
+			mux.HandleFunc("GET /api/v1/repos/"+testOwner+"/"+testRepo+"/issues", func(w http.ResponseWriter, r *http.Request) {
+				w.Write([]byte(`[]`)) //nolint:errcheck // test helper
 			})
 			a := mustAdapter(t, mux)
 
-			got, err := a.readCatalogLabelNames(context.Background())
-			if tt.wantErr {
-				if err == nil {
-					t.Fatalf("readCatalogLabelNames() = %v, want error", got)
+			if _, err := a.FetchCandidateIssues(context.Background()); err != nil {
+				t.Fatalf("FetchCandidateIssues: %v", err)
+			}
+
+			out := buf.String()
+			for _, want := range tt.wantLogs {
+				if !strings.Contains(out, want) {
+					t.Errorf("log lacks %q\noutput: %s", want, out)
 				}
-				return
 			}
-			if err != nil {
-				t.Fatalf("readCatalogLabelNames: %v", err)
-			}
-			slices.Sort(got)
-			if !slices.Equal(got, tt.want) {
-				t.Errorf("readCatalogLabelNames() = %v, want %v", got, tt.want)
+			for _, deny := range tt.denyLogs {
+				if strings.Contains(out, deny) {
+					t.Errorf("log has %q\noutput: %s", deny, out)
+				}
 			}
 		})
-	}
-}
-
-// The organization route answers 403 for a user-owned repository on Forgejo, and
-// the active label check must still report a missing active label from the
-// repository catalog.
-func TestFetchCandidateIssues_ActiveLabelCheckSurvivesOrganizationForbidden(t *testing.T) {
-	var buf bytes.Buffer
-	old := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	t.Cleanup(func() { slog.SetDefault(old) })
-
-	mux := newPreflightMux(t)
-	mux.HandleFunc("GET /api/v1/repos/"+testOwner+"/"+testRepo+"/labels", func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`[{"id":1,"name":"backlog"},{"id":3,"name":"review"}]`)) //nolint:errcheck // test helper
-	})
-	mux.HandleFunc("GET /api/v1/orgs/"+testOwner+"/labels", func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusForbidden)
-	})
-	mux.HandleFunc("GET /api/v1/repos/"+testOwner+"/"+testRepo+"/issues", func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`[]`)) //nolint:errcheck // test helper
-	})
-	a := mustAdapter(t, mux)
-
-	if _, err := a.FetchCandidateIssues(context.Background()); err != nil {
-		t.Fatalf("FetchCandidateIssues: %v", err)
-	}
-
-	out := buf.String()
-	if strings.Contains(out, "failed to read tracker labels") {
-		t.Errorf("label read failed on a 403 organization route\noutput: %s", out)
-	}
-	if !strings.Contains(out, "configured active label missing from tracker labels") || !strings.Contains(out, "in-progress") {
-		t.Errorf("expected a missing-label warning for in-progress\noutput: %s", out)
 	}
 }

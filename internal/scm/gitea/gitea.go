@@ -18,8 +18,10 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -254,15 +256,15 @@ func (a *GiteaAdapter) fetchLabelNames(ctx context.Context) (map[string]struct{}
 
 // readCatalogLabelNames returns the names of the labels an issue of this
 // repository can carry: the repository's own and its owner's organization
-// labels. The organization read is a 404 when the owner is a user, and a 403
-// on Forgejo when the token lacks the organization scope, because the scope is
-// checked before the owner resolves. Both read as no organization labels. A 401
-// and every other failure still return, so a rejected token is not hidden.
+// labels. The organization read is a 404 when the owner is a user, which reads
+// as no organization labels.
 //
-// A 403 is also what a real organization answers a token without that scope, so
-// its labels can be missing from the catalog; the read is a diagnostic only, so
-// the cost is a possible extra "missing label" warning, and the 403 is logged
-// at debug level.
+// A token scoped without read:organization gets a 403 instead, for a user and
+// an organization alike, because the server checks the scope before it
+// resolves the owner. That 403 also reads as no organization labels, with a
+// warning, so the check still covers the repository labels and an
+// organization label it reports missing comes with its cause. A 401 and every
+// other failure return, so a rejected token is not hidden.
 func (a *GiteaAdapter) readCatalogLabelNames(ctx context.Context) ([]string, error) {
 	repoLabels, err := a.paginateLabels(ctx, "/repos/"+a.owner+"/"+a.repo+"/labels")
 	if err != nil {
@@ -272,14 +274,21 @@ func (a *GiteaAdapter) readCatalogLabelNames(ctx context.Context) ([]string, err
 	orgLabels, err := a.paginateLabels(ctx, "/orgs/"+url.PathEscape(a.owner)+"/labels")
 	switch {
 	case err == nil, domain.IsNotFound(err):
-	case domain.IsForbidden(err):
-		a.log.Debug("organization labels not readable, using repository labels only",
+	case isForbidden(err):
+		a.log.Warn("organization labels not readable, checking active labels against repository labels only",
 			slog.String("owner", a.owner), slog.Any("error", err))
 	default:
 		return nil, err
 	}
 
 	return giteaLabelNames(append(repoLabels, orgLabels...)), nil
+}
+
+// isForbidden reports whether err is a 403, which Gitea answers a token
+// lacking a scope, as opposed to the 401 that rejects the token itself.
+func isForbidden(err error) bool {
+	var te *domain.TrackerError
+	return errors.As(err, &te) && te.Status == http.StatusForbidden
 }
 
 // paginateLabels pages a label-array route to exhaustion through the Link
