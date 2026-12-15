@@ -344,7 +344,7 @@ In the worker lifecycle ([architecture Section 16.5](architecture/21-reference-a
 1. Workspace directory ensured (`workspace_manager.create_for_issue`).
 2. **Status file cleanup** (this section).
 3. `before_run` hook.
-4. Hidden-paths step ([architecture Section 9.4.3](architecture/09-workspace-management-and-safety.md#943-hidden-paths)), which hides the tracked paths the run's agent selection lists, where git can confirm the file's content matches the index. Untracked files, files with unstaged edits, assume-unchanged files and files under a symlinked directory stay visible. Files an interrupted run left hidden are restored before the workspace is prepared, so the setup hooks see them.
+4. Hidden-paths step ([architecture Section 9.4.3](architecture/09-workspace-management-and-safety.md#943-hidden-paths)), which hides the tracked paths the run's agent selection lists, where git can confirm the file's content matches the index. Untracked files, files with unstaged edits, assume-unchanged files and files under a symlinked directory stay visible. Files an interrupted run left hidden are restored before the workspace is prepared, so the setup hooks normally see them. The restore is attempted, not guaranteed. If it fails, the worker warns and the hooks can see the files absent, and a symlinked ancestor directory also prevents restoring a path. A failure of this step before launch still runs `after_run`, after the files are restored, and a `.git` that is a symlink fails it.
 5. Agent session start.
 6. First turn.
 7. Session end, then the restore of the hidden paths, then the `after_run` hook.
