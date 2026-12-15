@@ -6481,7 +6481,7 @@ func writePRSCMMetadata(t *testing.T, wsPath string, prNumber int, owner, repo, 
 
 type ciProviderStubExit struct{}
 
-func (c *ciProviderStubExit) FetchCIStatus(_ context.Context, _ string) (domain.CIResult, error) {
+func (c *ciProviderStubExit) FetchCIStatus(_ context.Context, _, _, _ string) (domain.CIResult, error) {
 	panic("FetchCIStatus must not be called by HandleWorkerExit")
 }
 

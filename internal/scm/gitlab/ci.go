@@ -59,7 +59,6 @@ type gitlabPipelineJob struct {
 // and never mutated, so the provider is safe for concurrent use.
 type GitLabCIProvider struct {
 	client      *httpkit.Client
-	project     string
 	maxLogLines int
 	log         *slog.Logger
 }
@@ -69,17 +68,15 @@ type GitLabCIProvider struct {
 // failing-check log excerpt; a value of zero or less disables log
 // fetching.
 //
-// Required config keys: "api_key" (access token) and "project" (a
-// numeric project ID or an unescaped namespace path of any depth, such
-// as "group/subgroup/project", which the constructor percent-encodes
-// once as a whole and never splits on "/"). "endpoint" defaults to
+// Required config key: "api_key" (access token). Any "project" key is
+// ignored, because every read names its project by owner and repo.
+// "endpoint" defaults to
 // "https://gitlab.com", is trimmed of trailing slashes, and is suffixed
 // with "/api/v4" unless already present; a value that does not parse as
 // an absolute http or https URL with a host returns a [*domain.CIError]
 // of kind [domain.ErrCIPayload]. "user_agent" defaults to "sortie/dev".
 // A missing or empty "api_key" returns a [*domain.CIError] of kind
-// [domain.ErrCIAuth]; a missing or empty "project" returns one of kind
-// [domain.ErrCIPayload]. Construction performs no network request.
+// [domain.ErrCIAuth]. Construction performs no network request.
 func NewGitLabCIProvider(maxLogLines int, adapterConfig map[string]any) (domain.CIStatusProvider, error) {
 	apiKey, fault := typeutil.StringField(adapterConfig, "api_key")
 	if fault != nil {
@@ -89,17 +86,6 @@ func NewGitLabCIProvider(maxLogLines int, adapterConfig map[string]any) (domain.
 		return nil, &domain.CIError{
 			Kind:    domain.ErrCIAuth,
 			Message: "missing required config key: api_key",
-		}
-	}
-
-	project, fault := typeutil.StringField(adapterConfig, "project")
-	if fault != nil {
-		return nil, &domain.CIError{Kind: domain.ErrCIPayload, Message: fault.Error()}
-	}
-	if project == "" {
-		return nil, &domain.CIError{
-			Kind:    domain.ErrCIPayload,
-			Message: "missing required config key: project",
 		}
 	}
 
@@ -129,7 +115,6 @@ func NewGitLabCIProvider(maxLogLines int, adapterConfig map[string]any) (domain.
 
 	return &GitLabCIProvider{
 		client:      newGitLabClient(baseURL, apiKey, userAgent),
-		project:     url.PathEscape(project),
 		maxLogLines: maxLogLines,
 		log:         slog.Default(),
 	}, nil
@@ -143,7 +128,7 @@ func NewGitLabCIProvider(maxLogLines int, adapterConfig map[string]any) (domain.
 // issuing a request in the empty-ref case. Any other error from the
 // commit-resolution request is returned unconverted; the caller applies
 // [scmcore.ToCIError].
-func (p *GitLabCIProvider) resolveCommit(ctx context.Context, ref string) (string, int64, error) {
+func (p *GitLabCIProvider) resolveCommit(ctx context.Context, project, ref string) (string, int64, error) {
 	if ref == "" {
 		return "", 0, &domain.CIError{
 			Kind:    domain.ErrCIPayload,
@@ -151,7 +136,7 @@ func (p *GitLabCIProvider) resolveCommit(ctx context.Context, ref string) (strin
 		}
 	}
 
-	path := "/projects/" + p.project + "/repository/commits/" + url.PathEscape(ref)
+	path := "/projects/" + project + "/repository/commits/" + url.PathEscape(ref)
 	body, _, err := p.client.Get(ctx, path, nil)
 	if err != nil {
 		return "", 0, err
@@ -188,8 +173,8 @@ func (p *GitLabCIProvider) resolveCommit(ctx context.Context, ref string) (strin
 // [*domain.CIError] of kind [domain.ErrCIPayload]; any other error the
 // walk returns is passed through unconverted for the caller to apply
 // [scmcore.ToCIError].
-func (p *GitLabCIProvider) fetchCommitStatuses(ctx context.Context, sha string, pipelineID int64) ([]gitlabCommitStatus, error) {
-	path := commitStatusesPath(p.project, sha)
+func (p *GitLabCIProvider) fetchCommitStatuses(ctx context.Context, project, sha string, pipelineID int64) ([]gitlabCommitStatus, error) {
+	path := commitStatusesPath(project, sha)
 	params := url.Values{
 		"per_page":    {"100"},
 		"pipeline_id": {strconv.FormatInt(pipelineID, 10)},
@@ -227,8 +212,8 @@ func (p *GitLabCIProvider) fetchCommitStatuses(ctx context.Context, sha string, 
 // ids. Job membership decided from this set, rather than by probing the
 // trace route, is what keeps a speculative 404 off an external status
 // that shares the commit-status identifier space with runner jobs.
-func (p *GitLabCIProvider) fetchPipelineJobIDs(ctx context.Context, pipelineID int64) (map[int64]struct{}, error) {
-	path := "/projects/" + p.project + "/pipelines/" + strconv.FormatInt(pipelineID, 10) + "/jobs"
+func (p *GitLabCIProvider) fetchPipelineJobIDs(ctx context.Context, project string, pipelineID int64) (map[int64]struct{}, error) {
+	path := "/projects/" + project + "/pipelines/" + strconv.FormatInt(pipelineID, 10) + "/jobs"
 	params := url.Values{"per_page": {"100"}}
 
 	paginator := httpkit.NewLinkPaginator(p.client, path, params, func(body []byte) ([]gitlabPipelineJob, error) {
@@ -270,8 +255,8 @@ func (p *GitLabCIProvider) fetchPipelineJobIDs(ctx context.Context, pipelineID i
 // never a non-nil error, whenever the job set cannot be resolved, no
 // failing entry is a job, or the trace read fails; a log-path failure
 // MUST NOT change the verdict [GitLabCIProvider.FetchCIStatus] returns.
-func (p *GitLabCIProvider) logExcerpt(ctx context.Context, statuses []gitlabCommitStatus, runs []domain.CheckRun, pipelineID int64) string {
-	jobIDs, err := p.fetchPipelineJobIDs(ctx, pipelineID)
+func (p *GitLabCIProvider) logExcerpt(ctx context.Context, project string, statuses []gitlabCommitStatus, runs []domain.CheckRun, pipelineID int64) string {
+	jobIDs, err := p.fetchPipelineJobIDs(ctx, project, pipelineID)
 	if err != nil {
 		p.log.Warn("failed to resolve pipeline jobs for log excerpt", slog.Any("error", err))
 		return ""
@@ -301,7 +286,7 @@ func (p *GitLabCIProvider) logExcerpt(ctx context.Context, statuses []gitlabComm
 		complete bool
 		scanErr  error
 	)
-	path := "/projects/" + p.project + "/jobs/" + strconv.FormatInt(jobID, 10) + "/trace"
+	path := "/projects/" + project + "/jobs/" + strconv.FormatInt(jobID, 10) + "/trace"
 	err = p.client.GetStream(ctx, path, func(body io.Reader) error {
 		complete, scanErr = cilog.Scan(body, scanner.line)
 		return nil
@@ -329,8 +314,9 @@ func (p *GitLabCIProvider) logExcerpt(ctx context.Context, statuses []gitlabComm
 	return text
 }
 
-// FetchCIStatus returns the aggregate CI status for ref by resolving it to
-// a commit SHA and its current pipeline, reading that pipeline's commit
+// FetchCIStatus returns the aggregate CI status for ref in the project at
+// the owner/repo namespace path by resolving ref to a commit SHA and its
+// current pipeline, reading that pipeline's commit
 // statuses to exhaustion, and normalizing each entry to a
 // [domain.CheckRun]. CheckRuns is a non-nil slice, empty when the commit
 // carries no pipeline or the pipeline carries no statuses. Status and
@@ -343,15 +329,16 @@ func (p *GitLabCIProvider) logExcerpt(ctx context.Context, statuses []gitlabComm
 // failure returns a [*domain.CIError]; a context cancellation or deadline
 // error is returned without conversion to one, so a caller can still
 // match it with [errors.Is].
-func (p *GitLabCIProvider) FetchCIStatus(ctx context.Context, ref string) (domain.CIResult, error) {
-	sha, pipelineID, err := p.resolveCommit(ctx, ref)
+func (p *GitLabCIProvider) FetchCIStatus(ctx context.Context, owner, repo, ref string) (domain.CIResult, error) {
+	project := projectPath(owner, repo)
+	sha, pipelineID, err := p.resolveCommit(ctx, project, ref)
 	if err != nil {
 		return domain.CIResult{}, scmcore.ToCIError(err)
 	}
 
 	var statuses []gitlabCommitStatus
 	if pipelineID != 0 {
-		statuses, err = p.fetchCommitStatuses(ctx, sha, pipelineID)
+		statuses, err = p.fetchCommitStatuses(ctx, project, sha, pipelineID)
 		if err != nil {
 			return domain.CIResult{}, scmcore.ToCIError(err)
 		}
@@ -368,7 +355,7 @@ func (p *GitLabCIProvider) FetchCIStatus(ctx context.Context, ref string) (domai
 
 	var excerpt string
 	if status == domain.CIStatusFailing && p.maxLogLines > 0 {
-		excerpt = p.logExcerpt(ctx, statuses, runs, pipelineID)
+		excerpt = p.logExcerpt(ctx, project, statuses, runs, pipelineID)
 	}
 
 	return domain.CIResult{

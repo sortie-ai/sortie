@@ -114,21 +114,8 @@ type observedCI struct {
 	rec   *healthRecord
 }
 
-func (p observedCI) FetchCIStatus(ctx context.Context, ref string) (domain.CIResult, error) {
-	result, err := p.inner.FetchCIStatus(ctx, ref)
-	observeRead(ctx, p.rec, err)
-	return result, err
-}
-
-// FetchCIStatusForRepo forwards to the wrapped provider. A provider that
-// cannot read another repository answers for its own, as it would without
-// the wrapper.
-func (p observedCI) FetchCIStatusForRepo(ctx context.Context, owner, repo, ref string) (domain.CIResult, error) {
-	repoProvider, ok := p.inner.(domain.RepoCIStatusProvider)
-	if !ok {
-		return p.FetchCIStatus(ctx, ref)
-	}
-	result, err := repoProvider.FetchCIStatusForRepo(ctx, owner, repo, ref)
+func (p observedCI) FetchCIStatus(ctx context.Context, owner, repo, ref string) (domain.CIResult, error) {
+	result, err := p.inner.FetchCIStatus(ctx, owner, repo, ref)
 	observeRead(ctx, p.rec, err)
 	return result, err
 }

@@ -194,11 +194,6 @@ func TestNewGitLabCIProvider_Validation(t *testing.T) {
 			wantKind: domain.ErrCIAuth,
 		},
 		{
-			name:     "missing project returns ErrCIPayload",
-			config:   map[string]any{"api_key": "test-token", "endpoint": "http://gitlab.invalid"},
-			wantKind: domain.ErrCIPayload,
-		},
-		{
 			name:     "invalid endpoint scheme returns ErrCIPayload",
 			config:   map[string]any{"api_key": "test-token", "project": testProject, "endpoint": "ftp://gitlab.invalid"},
 			wantKind: domain.ErrCIPayload,
@@ -211,11 +206,6 @@ func TestNewGitLabCIProvider_Validation(t *testing.T) {
 		{
 			name:     "api_key wrong type returns ErrCIPayload",
 			config:   map[string]any{"api_key": 4242, "project": testProject, "endpoint": "http://gitlab.invalid"},
-			wantKind: domain.ErrCIPayload,
-		},
-		{
-			name:     "project wrong type returns ErrCIPayload",
-			config:   map[string]any{"api_key": "test-token", "project": true, "endpoint": "http://gitlab.invalid"},
 			wantKind: domain.ErrCIPayload,
 		},
 	}
@@ -264,7 +254,7 @@ func TestNewGitLabCIProvider_Validation(t *testing.T) {
 		}
 	})
 
-	t.Run("a three-segment project reaches the server as one percent-encoded path segment", func(t *testing.T) {
+	t.Run("a subgroup owner reaches the server as one percent-encoded path segment", func(t *testing.T) {
 		t.Parallel()
 
 		const nestedProject = "acme/team/widgets"
@@ -281,14 +271,14 @@ func TestNewGitLabCIProvider_Validation(t *testing.T) {
 
 		p, err := NewGitLabCIProvider(0, map[string]any{
 			"api_key":  "test-token",
-			"project":  nestedProject,
+			"project":  "tracker/elsewhere",
 			"endpoint": srv.URL,
 		})
 		if err != nil {
 			t.Fatalf("NewGitLabCIProvider: %v", err)
 		}
 
-		_, err = p.(*GitLabCIProvider).FetchCIStatus(context.Background(), "main")
+		_, err = p.(*GitLabCIProvider).FetchCIStatus(context.Background(), "acme/team", "widgets", "main")
 		if err != nil {
 			t.Fatalf("FetchCIStatus: unexpected error: %v", err)
 		}
@@ -327,46 +317,6 @@ func TestNewGitLabCIProvider_TypeFaultVsAbsentKey(t *testing.T) {
 		}
 	})
 
-	t.Run("project wrong type", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := NewGitLabCIProvider(0, map[string]any{
-			"api_key":  "test-token",
-			"project":  4242,
-			"endpoint": "http://gitlab.invalid",
-		})
-
-		var ce *domain.CIError
-		if !errors.As(err, &ce) {
-			t.Fatalf("error type = %T, want *domain.CIError", err)
-		}
-		if ce.Kind != domain.ErrCIPayload {
-			t.Errorf("CIError.Kind = %q, want %q", ce.Kind, domain.ErrCIPayload)
-		}
-		if ce.Message != "project: expected string, got integer" {
-			t.Errorf("CIError.Message = %q, want %q", ce.Message, "project: expected string, got integer")
-		}
-	})
-
-	t.Run("project absent has the distinct existing message", func(t *testing.T) {
-		t.Parallel()
-
-		_, err := NewGitLabCIProvider(0, map[string]any{
-			"api_key":  "test-token",
-			"endpoint": "http://gitlab.invalid",
-		})
-
-		var ce *domain.CIError
-		if !errors.As(err, &ce) {
-			t.Fatalf("error type = %T, want *domain.CIError", err)
-		}
-		if ce.Kind != domain.ErrCIPayload {
-			t.Errorf("CIError.Kind = %q, want %q", ce.Kind, domain.ErrCIPayload)
-		}
-		if ce.Message != "missing required config key: project" {
-			t.Errorf("CIError.Message = %q, want %q", ce.Message, "missing required config key: project")
-		}
-	})
 }
 
 func TestFetchCIStatus_RefResolution(t *testing.T) {
@@ -395,7 +345,7 @@ func TestFetchCIStatus_RefResolution(t *testing.T) {
 		defer srv.Close()
 		provider := mustCIProvider(t, srv.URL, 0)
 
-		_, err := provider.FetchCIStatus(context.Background(), "main")
+		_, err := provider.FetchCIStatus(context.Background(), "acme", "widgets", "main")
 
 		if err != nil {
 			t.Fatalf("FetchCIStatus: unexpected error: %v", err)
@@ -431,7 +381,7 @@ func TestFetchCIStatus_RefResolution(t *testing.T) {
 		defer srv.Close()
 		provider := mustCIProvider(t, srv.URL, 0)
 
-		_, err := provider.FetchCIStatus(context.Background(), ref)
+		_, err := provider.FetchCIStatus(context.Background(), "acme", "widgets", ref)
 
 		if err != nil {
 			t.Fatalf("FetchCIStatus: unexpected error: %v", err)
@@ -455,7 +405,7 @@ func TestFetchCIStatus_RefResolution(t *testing.T) {
 		defer srv.Close()
 		provider := mustCIProvider(t, srv.URL, 0)
 
-		_, err := provider.FetchCIStatus(context.Background(), "missing")
+		_, err := provider.FetchCIStatus(context.Background(), "acme", "widgets", "missing")
 
 		assertCIErrorKind(t, err, domain.ErrCINotFound)
 	})
@@ -501,7 +451,7 @@ func TestFetchCIStatus_AggregateOutcomes(t *testing.T) {
 			defer srv.Close()
 			provider := mustCIProvider(t, srv.URL, 0)
 
-			got, err := provider.FetchCIStatus(context.Background(), "main")
+			got, err := provider.FetchCIStatus(context.Background(), "acme", "widgets", "main")
 
 			if err != nil {
 				t.Fatalf("FetchCIStatus: unexpected error: %v", err)
@@ -529,7 +479,7 @@ func TestFetchCIStatus_AggregateOutcomes(t *testing.T) {
 		defer srv.Close()
 		provider := mustCIProvider(t, srv.URL, 0)
 
-		got, err := provider.FetchCIStatus(context.Background(), "main")
+		got, err := provider.FetchCIStatus(context.Background(), "acme", "widgets", "main")
 
 		if err != nil {
 			t.Fatalf("FetchCIStatus: unexpected error: %v", err)
@@ -555,7 +505,7 @@ func TestFetchCIStatus_AggregateOutcomes(t *testing.T) {
 		defer srv.Close()
 		provider := mustCIProvider(t, srv.URL, 0)
 
-		got, err := provider.FetchCIStatus(context.Background(), "main")
+		got, err := provider.FetchCIStatus(context.Background(), "acme", "widgets", "main")
 
 		if err != nil {
 			t.Fatalf("FetchCIStatus: unexpected error: %v", err)
@@ -580,7 +530,7 @@ func TestFetchCIStatus_AggregateOutcomes(t *testing.T) {
 		defer srv.Close()
 		provider := mustCIProvider(t, srv.URL, 0)
 
-		got, err := provider.FetchCIStatus(context.Background(), "main")
+		got, err := provider.FetchCIStatus(context.Background(), "acme", "widgets", "main")
 
 		if err != nil {
 			t.Fatalf("FetchCIStatus: unexpected error: %v", err)
@@ -606,7 +556,7 @@ func TestFetchCIStatus_AggregateOutcomes(t *testing.T) {
 		defer srv.Close()
 		provider := mustCIProvider(t, srv.URL, 0)
 
-		got, err := provider.FetchCIStatus(context.Background(), "main")
+		got, err := provider.FetchCIStatus(context.Background(), "acme", "widgets", "main")
 
 		if err != nil {
 			t.Fatalf("FetchCIStatus: unexpected error: %v", err)
@@ -668,7 +618,7 @@ func TestFetchCIStatus_StatusPagination(t *testing.T) {
 	defer srv.Close()
 	provider := mustCIProvider(t, srv.URL, 0)
 
-	got, err := provider.FetchCIStatus(context.Background(), "main")
+	got, err := provider.FetchCIStatus(context.Background(), "acme", "widgets", "main")
 
 	if err != nil {
 		t.Fatalf("FetchCIStatus: unexpected error: %v", err)
@@ -711,7 +661,7 @@ func TestFetchCIStatus_PageCeiling(t *testing.T) {
 	provider := mustCIProvider(t, srv.URL, 0)
 	provider.log = log
 
-	got, err := provider.FetchCIStatus(context.Background(), "main")
+	got, err := provider.FetchCIStatus(context.Background(), "acme", "widgets", "main")
 
 	if err != nil {
 		t.Fatalf("FetchCIStatus: unexpected error: %v", err)
@@ -769,7 +719,7 @@ func TestFetchCIStatus_SupersededPipelineScoping(t *testing.T) {
 		defer srv.Close()
 		provider := mustCIProvider(t, srv.URL, 0)
 
-		got, err := provider.FetchCIStatus(context.Background(), "main")
+		got, err := provider.FetchCIStatus(context.Background(), "acme", "widgets", "main")
 
 		if err != nil {
 			t.Fatalf("FetchCIStatus: unexpected error: %v", err)
@@ -796,7 +746,7 @@ func TestFetchCIStatus_SupersededPipelineScoping(t *testing.T) {
 		defer srv.Close()
 		provider := mustCIProvider(t, srv.URL, 0)
 
-		got, err := provider.FetchCIStatus(context.Background(), "main")
+		got, err := provider.FetchCIStatus(context.Background(), "acme", "widgets", "main")
 
 		if err != nil {
 			t.Fatalf("FetchCIStatus: unexpected error: %v", err)
@@ -827,7 +777,7 @@ func TestFetchCIStatus_LogExcerpt(t *testing.T) {
 		defer srv.Close()
 		provider := mustCIProvider(t, srv.URL, 0)
 
-		got, err := provider.FetchCIStatus(context.Background(), "main")
+		got, err := provider.FetchCIStatus(context.Background(), "acme", "widgets", "main")
 
 		if err != nil {
 			t.Fatalf("FetchCIStatus: unexpected error: %v", err)
@@ -853,7 +803,7 @@ func TestFetchCIStatus_LogExcerpt(t *testing.T) {
 		const maxLogLines = 5
 		provider := mustCIProvider(t, srv.URL, maxLogLines)
 
-		got, err := provider.FetchCIStatus(context.Background(), "main")
+		got, err := provider.FetchCIStatus(context.Background(), "acme", "widgets", "main")
 
 		if err != nil {
 			t.Fatalf("FetchCIStatus: unexpected error: %v", err)
@@ -907,7 +857,7 @@ func TestFetchCIStatus_LogExcerpt(t *testing.T) {
 		defer srv.Close()
 		provider := mustCIProvider(t, srv.URL, 10)
 
-		got, err := provider.FetchCIStatus(context.Background(), "main")
+		got, err := provider.FetchCIStatus(context.Background(), "acme", "widgets", "main")
 
 		if err != nil {
 			t.Fatalf("FetchCIStatus: unexpected error: %v", err)
@@ -938,7 +888,7 @@ func TestFetchCIStatus_LogExcerpt(t *testing.T) {
 		defer srv.Close()
 		provider := mustCIProvider(t, srv.URL, 10)
 
-		got, err := provider.FetchCIStatus(context.Background(), "main")
+		got, err := provider.FetchCIStatus(context.Background(), "acme", "widgets", "main")
 
 		if err != nil {
 			t.Fatalf("FetchCIStatus: unexpected error: %v", err)
@@ -966,7 +916,7 @@ func TestFetchCIStatus_LogExcerpt(t *testing.T) {
 		defer srv.Close()
 		provider := mustCIProvider(t, srv.URL, 10)
 
-		got, err := provider.FetchCIStatus(context.Background(), "main")
+		got, err := provider.FetchCIStatus(context.Background(), "acme", "widgets", "main")
 
 		if err != nil {
 			t.Fatalf("FetchCIStatus: unexpected error: %v", err)
@@ -990,7 +940,7 @@ func TestFetchCIStatus_LogExcerpt(t *testing.T) {
 		defer srv.Close()
 		provider := mustCIProvider(t, srv.URL, 10)
 
-		got, err := provider.FetchCIStatus(context.Background(), "main")
+		got, err := provider.FetchCIStatus(context.Background(), "acme", "widgets", "main")
 
 		if err != nil {
 			t.Fatalf("FetchCIStatus: unexpected error: %v", err)
@@ -1034,7 +984,7 @@ func TestFetchCIStatus_ErrorMapping(t *testing.T) {
 			defer srv.Close()
 			provider := mustCIProvider(t, srv.URL, 0)
 
-			_, err := provider.FetchCIStatus(context.Background(), "main")
+			_, err := provider.FetchCIStatus(context.Background(), "acme", "widgets", "main")
 
 			assertCIErrorKind(t, err, tt.wantKind)
 		})
@@ -1053,7 +1003,7 @@ func TestFetchCIStatus_ErrorMapping(t *testing.T) {
 		defer srv.Close()
 		provider := mustCIProvider(t, srv.URL, 0)
 
-		_, err := provider.FetchCIStatus(context.Background(), "main")
+		_, err := provider.FetchCIStatus(context.Background(), "acme", "widgets", "main")
 
 		assertCIErrorKind(t, err, domain.ErrCIPayload)
 	})
@@ -1075,7 +1025,7 @@ func TestFetchCIStatus_ContextCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, err := provider.FetchCIStatus(ctx, "main")
+	_, err := provider.FetchCIStatus(ctx, "acme", "widgets", "main")
 
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("FetchCIStatus(cancelled context) = %v, want context.Canceled in the chain", err)
@@ -1098,7 +1048,7 @@ func TestFetchCIStatus_UnrecognizedStatusWarning(t *testing.T) {
 	provider := mustCIProvider(t, srv.URL, 0)
 	provider.log = log
 
-	got, err := provider.FetchCIStatus(context.Background(), "main")
+	got, err := provider.FetchCIStatus(context.Background(), "acme", "widgets", "main")
 
 	if err != nil {
 		t.Fatalf("FetchCIStatus: unexpected error: %v", err)

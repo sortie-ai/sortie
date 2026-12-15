@@ -35,8 +35,6 @@ const scmMaxPages = 50
 // never mutated, so the provider is safe for concurrent use.
 type GiteaCIProvider struct {
 	client      *httpkit.Client
-	owner       string
-	repo        string
 	maxLogLines int
 }
 
@@ -44,16 +42,16 @@ type GiteaCIProvider struct {
 // the merged adapter config. maxLogLines caps the failing-status log excerpt; a
 // value of zero or less disables it.
 //
-// Required config keys: "api_key" (access token) and "project" (owner/repo).
-// "endpoint" (instance base URL) is required because Gitea has no default host;
-// it must parse as an absolute http(s) URL with a host, and is right-trimmed of
-// slashes and suffixed with "/api/v1" unless it already ends in it. "user_agent"
-// defaults to "sortie/dev". A missing "api_key" returns a [*domain.CIError] of
-// kind [domain.ErrCIAuth]; a missing or malformed "project", a missing
-// "endpoint", or an "endpoint" that does not parse returns one of kind
-// [domain.ErrCIPayload]. Construction performs no network I/O: splitting the
-// project is a string parse. The token travels only in the Authorization header
-// set by the shared client and is never logged.
+// Required config keys: "api_key" (access token) and "endpoint" (instance base
+// URL). Any "project" key is ignored, because every read names its repository.
+// "endpoint" is required because Gitea has no default host; it must parse as an
+// absolute http(s) URL with a host, and is right-trimmed of slashes and suffixed
+// with "/api/v1" unless it already ends in it. "user_agent" defaults to
+// "sortie/dev". A missing "api_key" returns a [*domain.CIError] of kind
+// [domain.ErrCIAuth]; a missing "endpoint", or an "endpoint" that does not
+// parse, returns one of kind [domain.ErrCIPayload]. Construction performs no
+// network I/O. The token travels only in the Authorization header set by the
+// shared client and is never logged.
 func NewGiteaCIProvider(maxLogLines int, adapterConfig map[string]any) (domain.CIStatusProvider, error) {
 	apiKey, fault := typeutil.StringField(adapterConfig, "api_key")
 	if fault != nil {
@@ -63,25 +61,6 @@ func NewGiteaCIProvider(maxLogLines int, adapterConfig map[string]any) (domain.C
 		return nil, &domain.CIError{
 			Kind:    domain.ErrCIAuth,
 			Message: "missing required config key: api_key",
-		}
-	}
-
-	project, fault := typeutil.StringField(adapterConfig, "project")
-	if fault != nil {
-		return nil, &domain.CIError{Kind: domain.ErrCIPayload, Message: fault.Error()}
-	}
-	if project == "" {
-		return nil, &domain.CIError{
-			Kind:    domain.ErrCIPayload,
-			Message: "missing required config key: project",
-		}
-	}
-
-	owner, repo, ok := strings.Cut(project, "/")
-	if !ok || owner == "" || repo == "" || strings.Contains(repo, "/") {
-		return nil, &domain.CIError{
-			Kind:    domain.ErrCIPayload,
-			Message: "project must be in owner/repo format",
 		}
 	}
 
@@ -117,8 +96,6 @@ func NewGiteaCIProvider(maxLogLines int, adapterConfig map[string]any) (domain.C
 
 	return &GiteaCIProvider{
 		client:      newGiteaClient(endpoint, apiKey, userAgent),
-		owner:       owner,
-		repo:        repo,
 		maxLogLines: maxLogLines,
 	}, nil
 }
@@ -127,19 +104,15 @@ func NewGiteaCIProvider(maxLogLines int, adapterConfig map[string]any) (domain.C
 // every page of Gitea's combined commit status and normalizing it to a
 // [domain.CIResult].
 //
-// The ref is percent-encoded into GET /repos/{owner}/{repo}/commits/{ref}/status
+// The owner, repo and ref are percent-encoded into
+// GET /repos/{owner}/{repo}/commits/{ref}/status
 // and read directly, so no PR fetch or SHA resolution occurs. The aggregate is
 // computed from the per-status entries, never the top-level state, which Gitea
 // reports as pending for a commit with no CI. CheckRuns is a non-nil slice, empty
 // when the ref has no statuses. A failure maps to a [*domain.CIError]; a
 // context cancellation or deadline error is returned without conversion to one,
 // so a caller can still match it with [errors.Is].
-func (p *GiteaCIProvider) FetchCIStatus(ctx context.Context, ref string) (domain.CIResult, error) {
-	return p.FetchCIStatusForRepo(ctx, p.owner, p.repo, ref)
-}
-
-// FetchCIStatusForRepo reads the combined status of ref in the given repository.
-func (p *GiteaCIProvider) FetchCIStatusForRepo(ctx context.Context, owner, repo, ref string) (domain.CIResult, error) {
+func (p *GiteaCIProvider) FetchCIStatus(ctx context.Context, owner, repo, ref string) (domain.CIResult, error) {
 	path := fmt.Sprintf("/repos/%s/%s/commits/%s/status",
 		url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(ref))
 
