@@ -173,12 +173,13 @@ Note the asymmetry with a bad credential: an invalid *token* is rejected as unau
 
 ## Mergeability is one value that masks and recomputes
 
-The detailed merge status names **one** blocking condition at a time, the precedence between them is neither documented nor guaranteed, and it recomputes: approving a merge request flips it into a computing state and back. Four rules follow, and together they are what make the mapping safe.
+The detailed merge status names **one** blocking condition at a time, the first failing check in an order the API documentation does not state, and it recomputes. Approving a merge request flips it into a computing state and back. The order lives in the server source. The git checks run last, rebase before conflict, so a conflicting merge request on a rebase or fast-forward project reports `need_rebase`. Five rules follow, and together they are what make the mapping safe.
 
 1. **Treat the value as sufficient evidence that merging is blocked, never as necessary evidence about any particular blocker.** Never conclude "no conflict" from a value naming a missing approval.
 2. **Derive nothing else from it.** The review decision comes from the approvals fold and the CI conclusion from the pipeline read, so a masked value cannot corrupt either.
 3. **The mapping must have a default arm, and that arm is "blocked".** The value set is demonstrably not closed: the instance serves values the Community source file does not declare. Every value outside the affirmative and computing groups is a blocking reason, so an unfamiliar value from a newer instance is far more likely to be a new blocker than a new computing state. Both arms re-enqueue, so this choice is about not misreporting a permanent blocker as transient.
 4. **The computing values must map to unknown, not to blocked or clean.** Unknown is a deferral the reconcile loop re-enqueues on. Classifying a computing state as clean would let the loop merge on a stale computation.
+5. **Read `has_conflicts` only behind a value whose check runs after the commits check.** The flag is the deprecated merge status, which the server also sets for a missing source branch or a merge request without commits. The commits check rules both out, and only `locked_paths`, `not_approved`, `security_policy_pipeline_check` and `need_rebase` run after it, so behind those four the flag means a conflict and the adapter maps it to dirty. Behind any earlier value it proves nothing. If the server reorders its checks, this set is what needs a look.
 
 The merge endpoint is the backstop: it re-evaluates every precondition server-side, so a stale clean read cannot merge a blocked merge request.
 
