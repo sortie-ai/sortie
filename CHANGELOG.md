@@ -22,7 +22,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- On Forgejo, a repository owned by a user no longer ends the active label check with a failed read when the token lacks `read:organization`: the 403 on the organization labels reads as no organization labels, and the check runs against the repository labels. ([#1683](https://github.com/sortie-ai/sortie/issues/1683))
 - The status instructions Sortie adds to the first prompt of a run now open with their own `## Report your status` heading, so they no longer read as part of the last Sortie tool listed or of the workflow template's last section. ([#1647](https://github.com/sortie-ai/sortie/issues/1647))
 - Dashboard: the Terminal station of the Pipeline header and the issue lane reads `varies` on its second line when Sortie cannot name the state a merged issue ends in, instead of staying blank, and the lane of an issue that ended there names the state it reached, or merged. ([#1648](https://github.com/sortie-ai/sortie/issues/1648))
 - Dashboard: below the width at which the Pipeline panel drops its filter chips, every lane sets its key and agent line under its title, instead of the lanes with a short title keeping it beside the title. ([#1650](https://github.com/sortie-ai/sortie/issues/1650))
@@ -32,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A Copilot turn cancelled over the Agent Client Protocol now takes its token count from Copilot's saved session files, waiting briefly for Copilot to write them, instead of sometimes settling on the figure Copilot sends with the cancellation. ([#1702](https://github.com/sortie-ai/sortie/pull/1702))
 - A retry that finds every agent slot or SSH host busy now checks again at the next poll at the same attempt, and starts as soon as a running session ends, instead of backing off toward `agent.max_retry_backoff_ms` with a higher attempt each time and leaving a freed slot idle for up to that long. ([#1690](https://github.com/sortie-ai/sortie/issues/1690))
 - Dashboard: while an issue runs, the model on the issue page and in the peek, and the reasoning effort on the issue page, are the running session's, never the previous run's. ([#1651](https://github.com/sortie-ai/sortie/issues/1651))
+- A Gitea or Forgejo token without the `read:organization` scope no longer skips the check that warns about a misspelled active label. Sortie checks the repository's labels and warns that it could not read the organization's. ([#1683](https://github.com/sortie-ai/sortie/issues/1683))
 
 ## [1.32.0] - 2026-11-09
 
