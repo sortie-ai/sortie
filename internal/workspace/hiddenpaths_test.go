@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -24,6 +25,14 @@ var trackedFiles = map[string]string{
 	".github/copilot-instructions.md": "copilot\n",
 	".github/instructions/a.md":       "instructions a\n",
 	"README.md":                       "readme\n",
+}
+
+const newlinePath = "a\nb/CLAUDE.md"
+
+func init() {
+	if runtime.GOOS != "windows" {
+		trackedFiles[newlinePath] = "newline claude\n"
+	}
 }
 
 func isolatedGitEnv() map[string]string {
@@ -99,13 +108,15 @@ func newScenarioRepo(t *testing.T) string {
 	mustGit(t, dir, "add", ".github/copilot-instructions.md")
 	writeRepoFile(t, dir, "CLAUDE.md", "claude edited\n")
 	mustGit(t, dir, "update-index", "--skip-worktree", "src/AGENTS.md")
+	writeRepoFile(t, dir, ".github/instructions/a.md", "instructions a edited\n")
+	mustGit(t, dir, "update-index", "--assume-unchanged", ".github/instructions/a.md")
 	return dir
 }
 
 func skipWorktreeBits(t *testing.T, dir string) []string {
 	t.Helper()
 	var bits []string
-	for line := range strings.SplitSeq(mustGit(t, dir, "ls-files", "-v"), "\n") {
+	for line := range strings.SplitSeq(mustGit(t, dir, "ls-files", "-v", "-z"), "\x00") {
 		if path, ok := strings.CutPrefix(line, "S "); ok {
 			bits = append(bits, path)
 		}
@@ -123,7 +134,14 @@ func markerPaths(t *testing.T, dir string) []string {
 	if err != nil {
 		t.Fatalf("reading marker in %s: %v", dir, err)
 	}
-	paths := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	var paths []string
+	for line := range strings.SplitSeq(strings.TrimSuffix(out, "\n"), "\n") {
+		path, err := strconv.Unquote(line)
+		if err != nil {
+			t.Fatalf("marker line %q in %s is not a quoted path: %v", line, dir, err)
+		}
+		paths = append(paths, path)
+	}
 	slices.Sort(paths)
 	return paths
 }
@@ -145,9 +163,13 @@ func TestReconcileHiddenPaths_Sequence(t *testing.T) {
 	t.Parallel()
 
 	hideAll := []string{"AGENTS.md", "CLAUDE.md", ".github/copilot-instructions.md", ".github/instructions/"}
-	hiddenByAll := []string{".github/copilot-instructions.md", ".github/instructions/a.md", "AGENTS.md"}
+	hiddenByAll := []string{".github/copilot-instructions.md", "AGENTS.md"}
+	if _, ok := trackedFiles[newlinePath]; ok {
+		hiddenByAll = append(hiddenByAll, newlinePath)
+	}
 	const edits = "M  .github/copilot-instructions.md\n M CLAUDE.md\n"
 	wantFiles := maps.Clone(trackedFiles)
+	wantFiles[".github/instructions/a.md"] = "instructions a edited\n"
 	wantFiles[".github/copilot-instructions.md"] = "copilot staged\n"
 	wantFiles["CLAUDE.md"] = "claude edited\n"
 
@@ -254,6 +276,22 @@ func TestReconcileHiddenPaths_Containment(t *testing.T) {
 			},
 		},
 		{
+			name: "directory replaced by a symlink to a directory outside the workspace",
+			setup: func(t *testing.T) ([]string, string) {
+				repo := newCommittedRepo(t)
+				if err := reconcile(repo, []string{"AGENTS.md"}, nil); err != nil {
+					t.Fatalf("ReconcileHiddenPaths(%q) = %v, want nil", repo, err)
+				}
+				outside := t.TempDir()
+				writeRepoFile(t, outside, "AGENTS.md", "outside\n")
+				if err := os.RemoveAll(filepath.Join(repo, "src")); err != nil {
+					t.Fatalf("RemoveAll(src): %v", err)
+				}
+				mustSymlink(t, outside, filepath.Join(repo, "src"))
+				return []string{repo}, filepath.Join(outside, "AGENTS.md")
+			},
+		},
+		{
 			name: "directory outside git",
 			setup: func(t *testing.T) ([]string, string) {
 				return []string{t.TempDir()}, ""
@@ -311,6 +349,33 @@ func TestReconcileHiddenPaths_Containment(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestReconcileHiddenPaths_FailedRestoreKeepsFileHidden(t *testing.T) {
+	t.Parallel()
+
+	dir := newCommittedRepo(t)
+	writeRepoFile(t, dir, ".gitattributes", "AGENTS.md filter=refuse\n")
+	mustGit(t, dir, "add", ".gitattributes")
+	mustGit(t, dir, "commit", "-q", "-m", "attributes")
+	if err := reconcile(dir, []string{"AGENTS.md"}, nil); err != nil {
+		t.Fatalf("ReconcileHiddenPaths(hide) = %v, want nil", err)
+	}
+	mustGit(t, dir, "config", "filter.refuse.clean", "cat")
+	mustGit(t, dir, "config", "filter.refuse.smudge", "false")
+	mustGit(t, dir, "config", "filter.refuse.required", "true")
+
+	err := reconcile(dir, nil, nil)
+
+	if err == nil {
+		t.Error("ReconcileHiddenPaths(empty) = nil, want the failed checkout")
+	}
+	if got, want := skipWorktreeBits(t, dir), []string{"AGENTS.md", "src/AGENTS.md"}; !slices.Equal(got, want) {
+		t.Errorf("skip-worktree bits = %q, want %q", got, want)
+	}
+	if got := mustGit(t, dir, "status", "--porcelain"); got != "" {
+		t.Errorf("git status --porcelain = %q, want none", got)
 	}
 }
 

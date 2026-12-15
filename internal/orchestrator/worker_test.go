@@ -4766,6 +4766,27 @@ func TestRunWorkerAttempt_ReplacementSurvivesEveryExitKind(t *testing.T) {
 	}
 }
 
+func leaveHiddenByInterruptedRun(t *testing.T, dir, initRepo string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		t.Fatalf("MkdirAll(%q): %v", dir, err)
+	}
+	cmd := exec.Command("sh", "-c", initRepo)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("init repo in %s: %v\n%s", dir, err, out)
+	}
+	err := workspace.ReconcileHiddenPaths(context.Background(), workspace.HiddenPathsParams{
+		Path:      dir,
+		Patterns:  []string{"AGENTS.md"},
+		TimeoutMS: 30_000,
+		Logger:    discardLogger(),
+	})
+	if err != nil {
+		t.Fatalf("ReconcileHiddenPaths(%q) = %v, want nil", dir, err)
+	}
+}
+
 func TestRunWorkerAttempt_HiddenPaths(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("hooks use sh")
@@ -4785,7 +4806,9 @@ func TestRunWorkerAttempt_HiddenPaths(t *testing.T) {
 		turn         string
 		wantExitKind WorkerExitKind
 		wantStarted  bool
+		interrupted  bool
 	}{
+		{name: "workspace left hidden by an interrupted run", withRepo: true, interrupted: true, wantExitKind: WorkerExitNormal, wantStarted: true},
 		{name: "successful session", withRepo: true, wantExitKind: WorkerExitNormal, wantStarted: true},
 		{name: "failed session", withRepo: true, turn: "fail", wantExitKind: WorkerExitError, wantStarted: true},
 		{name: "cancelled session", withRepo: true, turn: "cancel", wantExitKind: WorkerExitCancelled, wantStarted: true},
@@ -4805,6 +4828,10 @@ func TestRunWorkerAttempt_HiddenPaths(t *testing.T) {
 			if tt.withRepo {
 				cfg.Hooks.AfterCreate = initRepo
 				cfg.Hooks.AfterRun = fmt.Sprintf("if [ -e AGENTS.md ]; then echo present; else echo absent; fi > %s", afterRunMarker)
+			}
+			if tt.interrupted {
+				cfg.Hooks.BeforeRun = "test -f AGENTS.md"
+				leaveHiddenByInterruptedRun(t, filepath.Join(cfg.Workspace.Root, "TEST-1"), initRepo)
 			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()

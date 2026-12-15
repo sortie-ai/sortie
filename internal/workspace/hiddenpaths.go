@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sortie-ai/sortie/internal/agent/sshutil"
@@ -124,7 +125,11 @@ type hiddenPathsRun struct {
 type hiddenPathsPlan struct {
 	hide    []string
 	release []string
-	tags    map[string]string
+
+	// keep lists owned paths this run leaves untouched behind a symlinked
+	// directory, so the marker still records the bits it set.
+	keep []string
+	tags map[string]string
 }
 
 func (r hiddenPathsRun) fail(err error) error {
@@ -141,7 +146,7 @@ func (r hiddenPathsRun) plan(ctx context.Context, owned []string) (hiddenPathsPl
 	ownedSet := setOf(owned)
 
 	if len(r.Patterns) > 0 {
-		args := []string{"ls-files", "-z", "-t", "-c", "-d", "-m", "-i"}
+		args := []string{"ls-files", "-z", "-v", "-c", "-d", "-m", "-i"}
 		for _, pattern := range r.Patterns {
 			args = append(args, "--exclude="+pattern)
 		}
@@ -152,34 +157,103 @@ func (r hiddenPathsRun) plan(ctx context.Context, owned []string) (hiddenPathsPl
 		plan.tags = parseTags(out)
 		for _, path := range slices.Sorted(maps.Keys(plan.tags)) {
 			tags := plan.tags[path]
-			if tags == "H" || (ownedSet[path] && strings.ContainsAny(tags, "SR")) {
+			if tags == "H" || (ownedSet[path] && setByUs(tags)) {
 				plan.hide = append(plan.hide, path)
 			}
 		}
 	}
 
 	dropped := without(owned, setOf(plan.hide))
-	if len(dropped) == 0 {
-		return plan, nil
-	}
-	out, err := r.git(ctx, append([]string{"ls-files", "-z", "-t", "-c", "-d", "--"}, dropped...)...)
-	if err != nil {
-		return plan, err
-	}
-	rest := parseTags(out)
-	for _, path := range slices.Sorted(maps.Keys(rest)) {
-		if strings.ContainsAny(rest[path], "SR") {
-			plan.release = append(plan.release, path)
+	if len(dropped) > 0 {
+		out, err := r.git(ctx, append([]string{"ls-files", "-z", "-v", "-c", "-d", "--"}, dropped...)...)
+		if err != nil {
+			return plan, err
+		}
+		rest := parseTags(out)
+		for _, path := range slices.Sorted(maps.Keys(rest)) {
+			if setByUs(rest[path]) {
+				plan.release = append(plan.release, path)
+			}
 		}
 	}
-	return plan, nil
+	return plan, r.exemptSymlinked(ctx, &plan, ownedSet)
+}
+
+// exemptSymlinked drops every path with a symlinked ancestor directory
+// from the plan: git reports such a file as deleted, and writing through
+// the link would reach outside the tree.
+func (r hiddenPathsRun) exemptSymlinked(ctx context.Context, plan *hiddenPathsPlan, ownedSet map[string]bool) error {
+	touched := slices.Concat(plan.hide, plan.release)
+	links, err := r.symlinkedDirs(ctx, ancestorDirs(touched))
+	if err != nil || len(links) == 0 {
+		return err
+	}
+	var skipped []string
+	for _, path := range touched {
+		if !underAny(path, links) {
+			continue
+		}
+		skipped = append(skipped, path)
+		if ownedSet[path] {
+			plan.keep = append(plan.keep, path)
+		}
+	}
+	if len(skipped) == 0 {
+		return nil
+	}
+	plan.hide = withoutUnder(plan.hide, links)
+	plan.release = withoutUnder(plan.release, links)
+	slices.Sort(plan.keep)
+	r.logger.Warn("hidden paths skipped under symlinked directory",
+		slog.String("workspace", r.Path), slog.Any("paths", skipped))
+	return nil
+}
+
+// symlinkedDirs returns the members of dirs, relative to the workspace,
+// that are symlinks. A missing directory is no symlink.
+func (r hiddenPathsRun) symlinkedDirs(ctx context.Context, dirs []string) (map[string]bool, error) {
+	links := make(map[string]bool)
+	if len(dirs) == 0 {
+		return links, nil
+	}
+	if r.SSHHost == "" {
+		for _, dir := range dirs {
+			info, err := os.Lstat(filepath.Join(r.Path, filepath.FromSlash(dir)))
+			switch {
+			case errors.Is(err, os.ErrNotExist):
+			case err != nil:
+				return nil, err
+			case info.Mode()&os.ModeSymlink != 0:
+				links[dir] = true
+			}
+		}
+		return links, nil
+	}
+
+	// find exits 1 when a starting point is missing yet still prints the
+	// symlinks it found; ssh's own failure exits with another status.
+	argv := append([]string{"find"}, dirs...)
+	argv = append(argv, "-maxdepth", "0", "-type", "l", "-print0")
+	out, err := r.run(ctx, argv)
+	if err != nil {
+		hookErr, ok := errors.AsType[*HookError](err)
+		if !ok || hookErr.Op != "run" || hookErr.ExitCode != gitExitKeyAbsent {
+			return nil, err
+		}
+		out = hookErr.CapturedStdout
+	}
+	for dir := range strings.SplitSeq(out, "\x00") {
+		if dir != "" {
+			links[dir] = true
+		}
+	}
+	return links, nil
 }
 
 // apply carries the plan out in an order that leaves the marker listing
 // every bit Sortie set: the marker grows before a bit is set and shrinks
 // only after the bits it drops are cleared and their files written back.
 func (r hiddenPathsRun) apply(ctx context.Context, marker string, owned []string, plan hiddenPathsPlan) error {
-	hideSet := setOf(plan.hide)
 	ownedSet := setOf(owned)
 
 	if len(without(plan.hide, ownedSet)) > 0 {
@@ -192,10 +266,13 @@ func (r hiddenPathsRun) apply(ctx context.Context, marker string, owned []string
 			return err
 		}
 		if _, err := r.git(ctx, append([]string{"checkout", "--"}, plan.release...)...); err != nil {
-			return err
+			// With the bit back, git shows no deletion to the after_run
+			// hooks, and the marker still lists the paths for the next run.
+			_, restoreErr := r.git(ctx, append([]string{"update-index", "--skip-worktree", "--"}, plan.release...)...)
+			return errors.Join(err, restoreErr)
 		}
 	}
-	if unmarked := withoutTag(plan.hide, plan.tags, 'S'); len(unmarked) > 0 {
+	if unmarked := withoutSkipWorktree(plan.hide, plan.tags); len(unmarked) > 0 {
 		if _, err := r.git(ctx, append([]string{"update-index", "--skip-worktree", "--"}, unmarked...)...); err != nil {
 			return err
 		}
@@ -205,8 +282,9 @@ func (r hiddenPathsRun) apply(ctx context.Context, marker string, owned []string
 			return err
 		}
 	}
-	if len(without(owned, hideSet)) > 0 {
-		return r.setMarker(ctx, marker, plan.hide)
+	remaining := slices.Sorted(slices.Values(slices.Concat(plan.hide, plan.keep)))
+	if len(without(owned, setOf(remaining))) > 0 {
+		return r.setMarker(ctx, marker, remaining)
 	}
 	return nil
 }
@@ -246,11 +324,38 @@ func (r hiddenPathsRun) readMarker(ctx context.Context) (string, []string, error
 	if err != nil {
 		return "", nil, err
 	}
-	listed := strings.TrimSuffix(out, "\n")
-	if listed == "" {
-		return marker, nil, nil
+	paths, err := decodeMarker(strings.TrimSuffix(out, "\n"))
+	if err != nil {
+		return "", nil, err
 	}
-	return marker, strings.Split(listed, "\n"), nil
+	return marker, paths, nil
+}
+
+// encodeMarker writes each path as a Go quoted string on its own line, so
+// a name holding a newline or a backslash survives the round trip through
+// git config.
+func encodeMarker(paths []string) string {
+	quoted := make([]string, len(paths))
+	for i, path := range paths {
+		quoted[i] = strconv.Quote(path)
+	}
+	return strings.Join(quoted, "\n")
+}
+
+func decodeMarker(listed string) ([]string, error) {
+	if listed == "" {
+		return nil, nil
+	}
+	lines := strings.Split(listed, "\n")
+	paths := make([]string, len(lines))
+	for i, line := range lines {
+		path, err := strconv.Unquote(line)
+		if err != nil {
+			return nil, fmt.Errorf("corrupt hidden paths marker: %w", err)
+		}
+		paths[i] = path
+	}
+	return paths, nil
 }
 
 func (r hiddenPathsRun) setMarker(ctx context.Context, marker string, paths []string) error {
@@ -261,7 +366,7 @@ func (r hiddenPathsRun) setMarker(ctx context.Context, marker string, paths []st
 		}
 		return err
 	}
-	_, err := r.git(ctx, "config", "--file", marker, hiddenPathsMarkerKey, strings.Join(paths, "\n"))
+	_, err := r.git(ctx, "config", "--file", marker, hiddenPathsMarkerKey, encodeMarker(paths))
 	return err
 }
 
@@ -300,8 +405,9 @@ func (r hiddenPathsRun) run(ctx context.Context, argv []string) (string, error) 
 	return result.Stdout, err
 }
 
-// parseTags reads the NUL-ended records of ls-files -z -t, each a tag
-// letter, a space and a path, into the set of tag letters per path.
+// parseTags reads the NUL-ended records of ls-files -z -v, each a tag
+// letter, a space and a path, into the tag letters per path. A lowercase
+// letter marks a path git is told not to check.
 func parseTags(out string) map[string]string {
 	tags := make(map[string]string)
 	for record := range strings.SplitSeq(out, "\x00") {
@@ -339,10 +445,49 @@ func without(paths []string, exclude map[string]bool) []string {
 	return kept
 }
 
-func withoutTag(paths []string, tags map[string]string, tag byte) []string {
+func withoutSkipWorktree(paths []string, tags map[string]string) []string {
 	var kept []string
 	for _, path := range paths {
-		if strings.IndexByte(tags[path], tag) < 0 {
+		if !strings.ContainsAny(tags[path], "Ss") {
+			kept = append(kept, path)
+		}
+	}
+	return kept
+}
+
+// setByUs reports whether the tags show a skip-worktree bit or a removed
+// file, the state Sortie leaves behind, whether or not the path is also
+// marked assume-unchanged.
+func setByUs(tags string) bool {
+	return strings.ContainsAny(tags, "SRsr")
+}
+
+// ancestorDirs returns the sorted, unique directories above paths.
+func ancestorDirs(paths []string) []string {
+	set := make(map[string]bool)
+	for _, path := range paths {
+		for i := 1; i < len(path); i++ {
+			if path[i] == '/' {
+				set[path[:i]] = true
+			}
+		}
+	}
+	return slices.Sorted(maps.Keys(set))
+}
+
+func underAny(path string, dirs map[string]bool) bool {
+	for i := 1; i < len(path); i++ {
+		if path[i] == '/' && dirs[path[:i]] {
+			return true
+		}
+	}
+	return false
+}
+
+func withoutUnder(paths []string, dirs map[string]bool) []string {
+	var kept []string
+	for _, path := range paths {
+		if !underAny(path, dirs) {
 			kept = append(kept, path)
 		}
 	}

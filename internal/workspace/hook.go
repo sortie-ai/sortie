@@ -187,6 +187,9 @@ func finishHook(hookCtx context.Context, params HookParams, tail *procutil.TailB
 	}
 	hookResult, err := classifyHook(hookCtx, params, formatHookOutput(tail), result, startErr)
 	if err != nil {
+		if hookErr, ok := errors.AsType[*HookError](err); ok {
+			hookErr.CapturedStdout = stdout.String()
+		}
 		return hookResult, err
 	}
 	return HookResult{Output: hookResult.Output, TerminatedLeftovers: hookResult.TerminatedLeftovers, Stdout: stdout.String()}, nil

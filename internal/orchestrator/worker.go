@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -565,6 +566,30 @@ func reconcileHiddenPaths(
 	})
 }
 
+// restoreInterruptedHiddenPaths gives back the files an interrupted run left
+// hidden, before the setup hooks look at the tree. A workspace that does not
+// exist yet has nothing to restore, and a failure only warns, as it does at
+// the end of a run.
+func restoreInterruptedHiddenPaths(
+	ctx context.Context,
+	deps WorkerDeps,
+	cfg config.ServiceConfig,
+	issue domain.Issue,
+	attempt int,
+	logger *slog.Logger,
+) {
+	computed, err := workspace.ComputePath(cfg.Workspace.Root, issue.Identifier)
+	if err != nil {
+		return
+	}
+	if _, err := os.Lstat(computed.Path); err != nil {
+		return
+	}
+	if err := reconcileHiddenPaths(context.WithoutCancel(ctx), deps, cfg, issue, attempt, computed.Path, nil, logger); err != nil {
+		logger.Warn("failed to restore hidden paths", slog.Any("error", err))
+	}
+}
+
 // exitKindAtEnding classifies a worker's exit as observed when the run
 // ended. cancelledAtEnding always yields WorkerExitCancelled; otherwise a
 // live context yields WorkerExitError, and a done context yields
@@ -995,6 +1020,8 @@ func RunWorkerAttempt(ctx context.Context, issue domain.Issue, attempt *int, dep
 			}
 		}
 	}()
+
+	restoreInterruptedHiddenPaths(ctx, deps, cfg, issue, attemptInt, logger)
 
 	// A dispatch with no setup hooks gets a scratch directory via
 	// workspace.Ensure (no clone, no build); a hook-running dispatch runs

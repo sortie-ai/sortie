@@ -67,6 +67,11 @@ type HookError struct {
 	// hook script itself.
 	TerminatedLeftovers bool
 
+	// CapturedStdout is the whole standard output of a failed Argv run, for a
+	// caller that accepts a given non-zero exit status. Empty for a
+	// Script run.
+	CapturedStdout string
+
 	// Err is the underlying error.
 	Err error
 }
