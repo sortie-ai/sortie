@@ -20,7 +20,7 @@ type retrySlotCI struct {
 
 var _ domain.CIStatusProvider = (*retrySlotCI)(nil)
 
-func (c *retrySlotCI) FetchCIStatus(_ context.Context, _ string) (domain.CIResult, error) {
+func (c *retrySlotCI) FetchCIStatus(_ context.Context, _, _, _ string) (domain.CIResult, error) {
 	return c.result, c.err
 }
 

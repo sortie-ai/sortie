@@ -235,7 +235,7 @@ func reconcileCIStatus(state *State, params ReconcileParams, log *slog.Logger, c
 			continue
 		}
 
-		result, err := params.CIProvider.FetchCIStatus(ctx, status.HeadSHA)
+		result, err := params.CIProvider.FetchCIStatus(ctx, ciData.Owner, ciData.Repo, status.HeadSHA)
 		if err != nil {
 			pending.PendingAttempts++
 			delay := computeCIPendingDelay(base, pending.PendingAttempts)

@@ -35,6 +35,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A Copilot turn cancelled over the Agent Client Protocol now takes its token count from Copilot's saved session files, waiting briefly for Copilot to write them, instead of sometimes settling on the figure Copilot sends with the cancellation. ([#1702](https://github.com/sortie-ai/sortie/pull/1702))
 - A retry that finds every agent slot or SSH host busy now checks again at the next poll at the same attempt, and starts as soon as a running session ends, instead of backing off toward `agent.max_retry_backoff_ms` with a higher attempt each time and leaving a freed slot idle for up to that long. ([#1690](https://github.com/sortie-ai/sortie/issues/1690))
 - Dashboard: while an issue runs, the model on the issue page and in the peek, and the reasoning effort on the issue page, are the running session's, never the previous run's. ([#1651](https://github.com/sortie-ai/sortie/issues/1651))
+- With issues tracked in one repository and pull requests opened in another, the `ci_failure` reaction now reads CI checks from the pull request's repository on GitHub, Gitea, and GitLab, instead of failing every check read against the tracker project and never starting a fix. ([#1679](https://github.com/sortie-ai/sortie/issues/1679))
 
 ## [1.32.0] - 2026-11-09
 
