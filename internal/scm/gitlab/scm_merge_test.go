@@ -144,7 +144,9 @@ func quoteIfEmpty(s string) string {
 // GitLab reports only the first failing check in detailed_merge_status. On
 // a project whose merge method is rebase_merge or ff, need_rebase comes
 // before conflict, so a merge request with conflicts reports need_rebase.
-// has_conflicts still carries the conflict.
+// has_conflicts still carries the conflict. GitLab also sets has_conflicts
+// for a missing branch or a merge request without commits, which it
+// reports as commits_status, or as an earlier check such as draft_status.
 func TestGetMergeability_HasConflicts(t *testing.T) {
 	t.Parallel()
 
@@ -158,6 +160,8 @@ func TestGetMergeability_HasConflicts(t *testing.T) {
 		{"need_rebase without conflicts stays blocked", "need_rebase", false, domain.MergeabilityBlocked},
 		{"another blocking value with conflicts maps to dirty", "not_approved", true, domain.MergeabilityDirty},
 		{"conflict maps to dirty", "conflict", true, domain.MergeabilityDirty},
+		{"commits_status with has_conflicts stays blocked", "commits_status", true, domain.MergeabilityBlocked},
+		{"a check before commits_status with has_conflicts stays blocked", "draft_status", true, domain.MergeabilityBlocked},
 		{"a computing value stays unknown", "checking", true, domain.MergeabilityUnknown},
 	}
 

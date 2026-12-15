@@ -27,7 +27,7 @@ type gitlabMergeRequest struct {
 	MergeCommitSHA      string          `json:"merge_commit_sha"`
 	DetailedMergeStatus string          `json:"detailed_merge_status"`
 	HasConflicts        bool            `json:"has_conflicts"`
-	WebURL             string          `json:"web_url"`
+	WebURL              string          `json:"web_url"`
 	HeadPipeline        *gitlabPipeline `json:"head_pipeline"`
 
 	// Labels carries the merge request's label names in their stored
@@ -107,6 +107,19 @@ var gitlabExpectedBlockingStatuses = map[string]struct{}{
 	"title_regex":                    {},
 }
 
+// gitlabStatusesAfterCommitsCheck holds the blocking statuses whose
+// checks GitLab runs after commits_status. GitLab reports only the first
+// failing check, so one of these means the source branch exists and has
+// commits. has_conflicts exposes cannot_be_merged?, which GitLab also sets
+// for a missing branch or a merge request without commits; only behind
+// these statuses does it mean a conflict.
+var gitlabStatusesAfterCommitsCheck = map[string]struct{}{
+	"locked_paths":                   {},
+	"need_rebase":                    {},
+	"not_approved":                   {},
+	"security_policy_pipeline_check": {},
+}
+
 // mapMergeability classifies a GitLab detailed_merge_status value into a
 // [domain.MergeabilityState]. The classification covers every value the
 // platform documents for this field: expected reports whether status is
@@ -146,9 +159,12 @@ func mapMergeability(status string) (state domain.MergeabilityState, expected bo
 // returned, not that a block exists, since the same value can be the one
 // a later read observes on a merge request that has since merged.
 //
-// A blocking value with has_conflicts set maps to
-// [domain.MergeabilityDirty]: GitLab reports only the first failing check,
-// and on a rebase_merge or ff project need_rebase comes before conflict.
+// A blocking value from [gitlabStatusesAfterCommitsCheck] with
+// has_conflicts set maps to [domain.MergeabilityDirty]: GitLab reports
+// only the first failing check, and on a rebase_merge or ff project
+// need_rebase comes before conflict. Any other blocking value stays
+// [domain.MergeabilityBlocked], since has_conflicts is also set for a
+// missing branch or a merge request without commits.
 func (a *GitLabSCMAdapter) GetMergeability(ctx context.Context, prNumber int, owner, repo string) (domain.PRMergeStatus, error) {
 	mr, err := a.fetchMergeRequest(ctx, prNumber, owner, repo)
 	if err != nil {
@@ -162,7 +178,7 @@ func (a *GitLabSCMAdapter) GetMergeability(ctx context.Context, prNumber int, ow
 	}
 
 	state, expected := mapMergeability(mr.DetailedMergeStatus)
-	if state == domain.MergeabilityBlocked && mr.HasConflicts {
+	if _, afterCommits := gitlabStatusesAfterCommitsCheck[mr.DetailedMergeStatus]; afterCommits && mr.HasConflicts {
 		state = domain.MergeabilityDirty
 	}
 	if !expected {
