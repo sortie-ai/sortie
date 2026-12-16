@@ -2,7 +2,7 @@
 // CLI. It launches `codex app-server` as a persistent subprocess,
 // communicates via JSON-RPC 2.0 over stdin/stdout (JSONL), and
 // normalizes events into domain types. Registered under kind "codex"
-// via an init function. Unlike the Claude Code and Copilot adapters,
+// via an init function. Unlike the Claude Code adapter,
 // the subprocess persists across turns within a session.
 package codex
 

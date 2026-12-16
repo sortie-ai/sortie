@@ -216,7 +216,6 @@ func TestSampleWorkflowRender(t *testing.T) {
 var shippedExampleWorkflows = []string{
 	"WORKFLOW.md",
 	"WORKFLOW.codex.md",
-	"WORKFLOW.copilot.md",
 	"WORKFLOW.linear.md",
 	"WORKFLOW.gitea.md",
 	"WORKFLOW.gitlab.md",

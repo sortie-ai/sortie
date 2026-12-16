@@ -396,7 +396,8 @@ func (g *retiredGroup) droppedRuleKeys(remote bool) []string {
 				continue
 			}
 			if !slices.Contains(carried, key) {
-				dropped = append(dropped, fmt.Sprintf("dispatch.rules[%d].%s.%s", block.index, g.kind, key))
+				path := fmt.Sprintf("dispatch.rules[%d].%s.%s", block.index, g.kind, key)
+				dropped = append(dropped, withReplacement(path, g.decl.ReplacedBy, key))
 			}
 		}
 	}
@@ -566,7 +567,7 @@ func retiredAgentAdvisory(group *retiredGroup, remote, wasDefault bool) Advisory
 		if wasDefault {
 			remedy = fmt.Sprintf("name agent kind %q where the workflow names %q and give it this invocation in agent.command%s%s", record.Replacement, record.Kind, settingsRemedy, passenv)
 		}
-		text = prefix + "its sessions launch " + describeLaunch(conv, group.command) + settings + credentials + describeDropped(record.Kind, group.settings, conv.Carried, group.droppedRuleKeys(remote)) + "." + suffix + remedy
+		text = prefix + "its sessions launch " + describeLaunch(conv, group.command) + settings + credentials + describeDropped(record.Kind, group.settings, conv.Carried, group.decl.ReplacedBy, group.droppedRuleKeys(remote)) + "." + suffix + remedy
 	}
 
 	return Advisory{
@@ -686,11 +687,11 @@ func displaySafe(arg string) bool {
 	return true
 }
 
-func describeDropped(kind string, settings map[string]any, carried, droppedRuleKeys []string) string {
+func describeDropped(kind string, settings map[string]any, carried []string, replacedBy map[string]string, droppedRuleKeys []string) string {
 	var dropped []string
 	for _, key := range maputil.SortedKeys(settings) {
 		if !slices.Contains(carried, key) {
-			dropped = append(dropped, kind+"."+key)
+			dropped = append(dropped, withReplacement(kind+"."+key, replacedBy, key))
 		}
 	}
 	dropped = append(dropped, droppedRuleKeys...)
@@ -698,4 +699,13 @@ func describeDropped(kind string, settings map[string]any, carried, droppedRuleK
 		return ""
 	}
 	return "; not carried: " + strings.Join(dropped, ", ")
+}
+
+// withReplacement appends the key an operator sets in place of key, when
+// replacedBy names one, to the dotted path of the not-carried setting.
+func withReplacement(path string, replacedBy map[string]string, key string) string {
+	if target, named := replacedBy[key]; named {
+		return path + " (use " + target + ")"
+	}
+	return path
 }

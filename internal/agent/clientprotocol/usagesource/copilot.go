@@ -6,9 +6,11 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"strings"
 
 	"github.com/sortie-ai/sortie/internal/agent/agentcore"
 	"github.com/sortie-ai/sortie/internal/agent/usage"
+	"github.com/sortie-ai/sortie/internal/domain"
 	"github.com/sortie-ai/sortie/internal/registry"
 )
 
@@ -44,7 +46,26 @@ func init() {
 		UsageUpdateBeforeRequest: true,
 		InitializeMeta:           copilotInitializeMeta(),
 		TurnNotification:         copilotTurnNotification,
+		OtherToolCall:            copilotOtherToolCall,
 	})
+}
+
+// copilotSkillTitlePrefix opens the title of the tool call the runtime makes
+// to load a skill. It reports the call as kind other and changes neither the
+// title nor the input afterwards.
+const copilotSkillTitlePrefix = "Using skill: "
+
+var copilotSkillTable = map[string]agentcore.ToolMapping{
+	"skill": {Kind: domain.ToolKindSkill, Key: "skill"},
+}
+
+// copilotOtherToolCall names the runtime's skill call. The title alone
+// identifies it, because another tool may take a skill argument too.
+func copilotOtherToolCall(title string, rawInput json.RawMessage) agentcore.ToolCall {
+	if !strings.HasPrefix(title, copilotSkillTitlePrefix) {
+		return agentcore.ToolCall{}
+	}
+	return agentcore.MapToolCall(copilotSkillTable, "skill", rawInput)
 }
 
 // copilotSessionEventMethod is the notification that carries the session

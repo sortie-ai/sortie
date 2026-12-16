@@ -1320,7 +1320,7 @@ func TestValidateAgentConfigOfflineVerdict(t *testing.T) {
 	}
 }
 
-func copilotToolScopingWorkflow() []byte {
+func retiredCopilotKindWorkflow() []byte {
 	return []byte(`---
 polling:
   interval_ms: 30000
@@ -1342,11 +1342,11 @@ Do {{ .issue.title }}.
 `)
 }
 
-func TestValidateAgentConfigOfflineVerdict_CopilotToolScoping(t *testing.T) {
+func TestValidateAgentConfigOfflineVerdict_RetiredCopilotKind(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
-	wfPath := writeCustomWorkflowFile(t, dir, copilotToolScopingWorkflow())
+	wfPath := writeCustomWorkflowFile(t, dir, retiredCopilotKindWorkflow())
 
 	var stdout, stderr bytes.Buffer
 	ctx := context.Background()
@@ -1364,15 +1364,12 @@ func TestValidateAgentConfigOfflineVerdict_CopilotToolScoping(t *testing.T) {
 		t.Errorf("validateOutput.Valid = false, want true (a warning must not fail validation)")
 	}
 
-	foundWarn := false
-	for _, w := range out.Warnings {
-		if w.Check == "copilot-cli.allowed_tools.auto_deny" {
-			foundWarn = true
-			break
-		}
+	checks := diagChecks(out.Warnings)
+	if !slices.Contains(checks, "agent.kind.retired") {
+		t.Errorf("validateOutput.Warnings checks = %v, want entry %q", checks, "agent.kind.retired")
 	}
-	if !foundWarn {
-		t.Errorf("validateOutput.Warnings = %v, want entry with check %q", out.Warnings, "copilot-cli.allowed_tools.auto_deny")
+	if slices.Contains(checks, "copilot-cli.allowed_tools.auto_deny") {
+		t.Errorf("validateOutput.Warnings checks = %v, want no entry %q", checks, "copilot-cli.allowed_tools.auto_deny")
 	}
 }
 

@@ -1138,7 +1138,7 @@ func (p *pumpState) handleSessionUpdateMessage(msg *jsonrpc.Message) {
 		p.observeUsageUpdate()
 	}
 
-	result := applySessionUpdate(p.tracker, sue)
+	result := applySessionUpdate(p.tracker, sue, p.declaration.OtherToolCall)
 	switch {
 	case result.messageChunk:
 		p.handleAgentMessageChunk(result.messageID, result.messageText, result.event.Timestamp)

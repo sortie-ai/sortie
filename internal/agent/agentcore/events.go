@@ -9,9 +9,9 @@ import (
 
 // EmitSessionStarted emits an EventSessionStarted event with the given agent
 // process ID and session identifier. agentPID is set directly on AgentPID;
-// pass "" when the process ID is unavailable. Subprocess adapters (Claude,
-// Copilot) pass strconv.Itoa(cmd.Process.Pid) after cmd.Start; persistent-
-// process adapters (Codex) pass session.AgentPID directly.
+// pass "" when the process ID is unavailable. Subprocess adapters (Claude)
+// pass strconv.Itoa(cmd.Process.Pid) after cmd.Start; persistent-process
+// adapters (Codex) pass session.AgentPID directly.
 func EmitSessionStarted(emit func(domain.AgentEvent), agentPID string, sessionID string) {
 	emit(domain.AgentEvent{
 		Type:      domain.EventSessionStarted,

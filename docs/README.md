@@ -13,7 +13,7 @@ These pages are for working on Sortie itself. To install, configure, and run Sor
     - [Add or refresh an agent adapter](agent-adapter-howto.md) - the ordered procedure for a new kind or a refresh of an existing one
     - [Claude Code](claude-code-adapter-notes.md) - model mismatches and known traps
     - [Codex](codex-adapter-notes.md) - process model and trust and approval collisions
-    - [Copilot CLI](copilot-adapter-notes.md) - session and cost model and hard-to-diagnose failures
+    - [Copilot CLI](copilot-adapter-notes.md) - Copilot through the generic ACP adapter, its usage records and quota pull, and the conversion of the removed kind
     - [OpenCode](opencode-adapter-notes.md) - OpenCode through the generic ACP adapter, its usage export, and the conversion of the removed kind
     - [Agent Client Protocol](agent-client-protocol-adapter-notes.md) - the generic ACP adapter: pinned schema artifact and runtime selection
     - [Kiro CLI](kiro-adapter-notes.md) - Kiro through the generic ACP adapter

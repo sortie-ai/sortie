@@ -19,7 +19,7 @@ const (
 	retiredKind       = "copilot-cli"
 	protocolKind      = "agent-client-protocol"
 	convertedLaunch   = "copilot --acp"
-	convertedAdvisory = `agent kind "copilot-cli" was removed, so this configuration was converted to agent kind "agent-client-protocol" (agent.kind, dispatch.rules[0].agent); its sessions launch "` + convertedLaunch + `" with agent-client-protocol.args set to ` + topSwitchesText + `, agent-client-protocol.config_options.agent set to "coding-agent", agent-client-protocol.effort set to "high", agent-client-protocol.model set to "claude-haiku-4.5", dispatch.rules[0].agent-client-protocol.args set to ` + ruleSwitchesText + `, dispatch.rules[0].agent-client-protocol.config_options.agent set to "reviewer", dispatch.rules[0].agent-client-protocol.model set to "gpt-5"; not carried: copilot-cli.max_autopilot_continues, copilot-cli.mcp_config, copilot-cli.no_custom_instructions. This conversion is temporary and will be removed in a later release: name agent kind "agent-client-protocol" where the workflow names "copilot-cli" and give it this invocation in agent.command and the settings above`
+	convertedAdvisory = `agent kind "copilot-cli" was removed, so this configuration was converted to agent kind "agent-client-protocol" (agent.kind, dispatch.rules[0].agent); its sessions launch "` + convertedLaunch + `" with agent-client-protocol.args set to ` + topSwitchesText + `, agent-client-protocol.config_options.agent set to "coding-agent", agent-client-protocol.effort set to "high", agent-client-protocol.model set to "claude-haiku-4.5", dispatch.rules[0].agent-client-protocol.args set to ` + ruleSwitchesText + `, dispatch.rules[0].agent-client-protocol.config_options.agent set to "reviewer", dispatch.rules[0].agent-client-protocol.model set to "gpt-5"; not carried: copilot-cli.max_autopilot_continues (use agent.max_turns), copilot-cli.mcp_config, copilot-cli.no_custom_instructions. This conversion is temporary and will be removed in a later release: name agent kind "agent-client-protocol" where the workflow names "copilot-cli" and give it this invocation in agent.command and the settings above`
 )
 
 func fixtureW() map[string]any {
@@ -39,11 +39,7 @@ func switchesOf(t *testing.T, text string) []any {
 
 func loadRetired(t *testing.T, raw map[string]any) config.ServiceConfig {
 	t.Helper()
-	lookup := func(kind string) (registry.RetiredAgent, bool) {
-		decl, err := registry.RetiredAgents.Get(kind)
-		return decl, err == nil
-	}
-	cfg, err := config.NewServiceConfig(raw, config.WithRetiredAgents(lookup))
+	cfg, err := config.NewServiceConfig(raw, config.WithRetiredAgents(registry.RetiredAgentOf))
 	if err != nil {
 		t.Fatalf("NewServiceConfig() error = %v", err)
 	}

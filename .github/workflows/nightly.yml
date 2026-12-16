@@ -66,18 +66,6 @@ jobs:
             version_cmd: codex --version
             source: "npm: @openai/codex (unpinned, installs latest)"
 
-          - name: GitHub Copilot CLI
-            adapter: copilot
-            kind: agent
-            guard: SORTIE_COPILOT_TEST
-            run_filter: ^TestIntegration_ScriptedModel$
-            test_path: ./internal/agent/copilot/...
-            timeout: 900s
-            node: true
-            install: npm install -g @github/copilot
-            version_cmd: copilot --version
-            source: "npm: @github/copilot (unpinned, installs latest)"
-
           - name: Gemini - ACP
             adapter: acp-gemini
             kind: agent
@@ -524,21 +512,6 @@ jobs:
             install: npm install -g @openai/codex
             version_cmd: codex --version
             source: "npm: @openai/codex (unpinned, installs latest)"
-
-          - name: GitHub Copilot CLI (live)
-            adapter: copilot
-            kind: agent
-            guard: SORTIE_COPILOT_TEST
-            credential_env: GH_TOKEN
-            run_filter: Integration
-            skip_filter: ^TestIntegration_ScriptedModel$
-            tier: live
-            test_path: ./internal/agent/copilot/...
-            timeout: 300s
-            node: true
-            install: npm install -g @github/copilot
-            version_cmd: copilot --version
-            source: "npm: @github/copilot (unpinned, installs latest)"
 
           - name: Gemini - ACP (live)
             adapter: acp-gemini

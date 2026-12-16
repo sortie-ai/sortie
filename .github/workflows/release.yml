@@ -336,47 +336,6 @@ jobs:
       - name: Run integration tests
         run: go test -race -count=1 -v -timeout 900s -run 'Integration' ./internal/agent/claude/...
 
-  test-integration-copilot:
-    name: "Integration: Copilot"
-    needs: [lint, test-unit]
-    runs-on: ubuntu-latest
-    env:
-      SORTIE_COPILOT_TEST: "1"
-      SORTIE_COPILOT_CREDENTIAL_ENV: GH_TOKEN
-      GH_TOKEN: ${{ secrets.SORTIE_COPILOT_TOKEN }}
-    steps:
-      - name: Verify Copilot secrets
-        run: |
-          missing=()
-          [ -z "$GH_TOKEN" ] && missing+=("SORTIE_COPILOT_TOKEN")
-          if [ ${#missing[@]} -ne 0 ]; then
-            echo "::error::Missing required secrets: ${missing[*]}"
-            echo "Configure these in Settings → Secrets and variables → Actions"
-            exit 1
-          fi
-          echo "✓ All Copilot CLI secrets are present"
-
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-
-      - name: Set up Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24"
-
-      - name: Install Copilot
-        run: npm install -g @github/copilot
-
-      - name: Run integration tests
-        run: go test -race -count=1 -v -timeout 900s -run 'Integration' ./internal/agent/copilot/...
-
   test-integration-codex:
     name: "Integration: Codex"
     needs: [lint, test-unit]
@@ -655,7 +614,6 @@ jobs:
       - test-integration-gitlab
       - test-e2e-github
       - test-integration-claude
-      - test-integration-copilot
       - test-integration-codex
       - test-integration-acp-gemini
       - test-integration-acp-kiro

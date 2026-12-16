@@ -3,8 +3,6 @@ package usagesource
 import (
 	"context"
 	"encoding/json"
-	"maps"
-	"slices"
 	"strconv"
 
 	"github.com/sortie-ai/sortie/internal/agent/agentcore"
@@ -36,8 +34,7 @@ const (
 )
 
 const (
-	usageRecordType     = "session.usage_record"
-	usageCheckpointType = "session.usage_checkpoint"
+	usageRecordType = "session.usage_record"
 
 	nanoPerCredit = 1e9
 
@@ -166,57 +163,6 @@ func count(raw json.RawMessage) *int64 {
 		return nil
 	}
 	return &n
-}
-
-type checkpointLine struct {
-	Type string `json:"type"`
-	Data struct {
-		AccountingSnapshot struct {
-			ModelMetrics map[string]struct {
-				Requests struct {
-					Cost json.RawMessage `json:"cost"`
-				} `json:"requests"`
-				TotalNanoAiu json.RawMessage `json:"totalNanoAiu"`
-				Usage        struct {
-					InputTokens      json.RawMessage `json:"inputTokens"`
-					OutputTokens     json.RawMessage `json:"outputTokens"`
-					CacheReadTokens  json.RawMessage `json:"cacheReadTokens"`
-					CacheWriteTokens json.RawMessage `json:"cacheWriteTokens"`
-				} `json:"usage"`
-			} `json:"modelMetrics"`
-		} `json:"accountingSnapshot"`
-	} `json:"data"`
-}
-
-// CopilotUsageCheckpoint maps one event-stream line to the running spend reading of
-// a usage checkpoint: one entry per served model, sorted by model name, each
-// holding that model's total over the session. It reports false for a line
-// that is not valid JSON and for every type but the checkpoint. A count that
-// is absent or not a JSON integer is nil, and a checkpoint without models
-// yields a reading without entries.
-func CopilotUsageCheckpoint(line []byte) (usage.SpendReading, bool) {
-	var decoded checkpointLine
-	if err := json.Unmarshal(line, &decoded); err != nil || decoded.Type != usageCheckpointType {
-		return usage.SpendReading{}, false
-	}
-	metrics := decoded.Data.AccountingSnapshot.ModelMetrics
-	entries := make([]usage.SpendReading, 0, len(metrics))
-	for _, model := range slices.Sorted(maps.Keys(metrics)) {
-		metric := metrics[model]
-		u := metric.Usage
-		entries = append(entries, usage.SpendReading{
-			Input:      count(u.InputTokens),
-			Output:     count(u.OutputTokens),
-			CacheRead:  count(u.CacheReadTokens),
-			CacheWrite: count(u.CacheWriteTokens),
-			Model:      model,
-			Amounts: []usage.AmountReading{
-				{Unit: CopilotUnitPremiumRequests, Amount: number(metric.Requests.Cost)},
-				{Unit: CopilotUnitAICredits, Amount: credits(metric.TotalNanoAiu)},
-			},
-		})
-	}
-	return usage.SpendReading{ByModel: entries}, true
 }
 
 // CopilotScanRecords returns the journal's per-request usage readings in file order.

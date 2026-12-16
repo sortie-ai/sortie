@@ -111,6 +111,11 @@ type Declaration struct {
 	// Nil when the declaration reads its amounts off turn notifications only,
 	// and never set while Live.Spend declares none.
 	SessionUpdateAmounts func(update json.RawMessage) []usage.AmountReading
+
+	// OtherToolCall names a tool call whose protocol kind is other from the
+	// call's title and raw input. It returns the zero ToolCall for a call it
+	// does not recognize. Nil leaves every such call unnamed.
+	OtherToolCall func(title string, rawInput json.RawMessage) agentcore.ToolCall
 }
 
 // Refusal is a provider usage-limit refusal a declaration read off a

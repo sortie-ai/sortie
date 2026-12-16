@@ -1,3 +1,6 @@
+// Package copilot declares the retirement of agent kind copilot-cli, whose
+// configuration converts at load onto agent-client-protocol launching the
+// same executable's --acp entry point. It registers no adapter.
 package copilot
 
 import (
@@ -19,15 +22,16 @@ func init() {
 		Replacement:   "agent-client-protocol",
 		CredentialEnv: credentialEnv,
 		Convert:       convertRetired,
+		ReplacedBy:    map[string]string{"max_autopilot_continues": "agent.max_turns"},
 	})
 }
 
 // convertRetired maps the copilot-cli command and settings onto the
 // protocol entry point of the same executable. The command is that entry
 // point alone, because a dispatch rule holds no command; every switch the
-// settings convert into rides in the args setting. It keeps the blanket tool
-// approval the kind gave by default, withholds it exactly where the kind
-// did, and refuses a setting whose type the kind refused.
+// settings convert into rides in the args setting. It grants every tool
+// unless allowed_tools restricts them and faults on a setting of the wrong
+// type.
 func convertRetired(in registry.AgentConversionInput) (registry.AgentConversion, *registry.AgentConversionFault) {
 	settings := in.Settings
 	if settings == nil {
