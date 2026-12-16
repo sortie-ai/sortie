@@ -3,7 +3,7 @@
 ### 2.1 Goals
 
 - Poll the issue tracker on a fixed cadence and dispatch work with bounded concurrency.
-- Maintain a single authoritative orchestrator state for dispatch, retries, and reconciliation.
+- Maintain a single authoritative orchestrator state per deployment for dispatch, retries, and reconciliation.
 - Create deterministic per-issue workspaces and preserve them across runs.
 - Stop active runs when issue state changes make them ineligible.
 - Recover from transient failures with exponential backoff.
@@ -15,7 +15,7 @@
 
 ### 2.2 Non-Goals
 
-- Multi-tenant control plane or separately deployed frontend application.
+- A control plane shared by parties that do not share a trust boundary, or a separately deployed frontend application. Teams and workflows inside one deployment are scopes within one trust boundary, not tenants (Section 3.4).
 - Prescribing a specific dashboard or terminal UI implementation.
 - General-purpose workflow engine or distributed job scheduler.
 - Built-in business logic for how to edit tickets, PRs, or comments. (That logic lives in the workflow prompt and agent tooling.)

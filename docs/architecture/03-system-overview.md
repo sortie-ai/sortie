@@ -8,6 +8,7 @@
    - Returns `{config, prompt_template}`.
 
 2. `Config Layer`
+   - Reads the process-level configuration, which owns the process-wide settings (the store, the HTTP server, logging, the workflows with their scopes, and the deployment-wide caps). A deployment with one workflow and no process-level file reads these settings from that workflow's front matter.
    - Exposes typed getters for workflow config values.
    - Applies defaults and environment variable indirection.
    - Performs validation used by the orchestrator before dispatch.
@@ -21,7 +22,7 @@
 
 4. `Orchestrator`
    - Owns the poll tick.
-   - Owns the authoritative runtime state, backed by SQLite for durability.
+   - Owns the authoritative runtime state, backed by the deployment's store for durability. It is the deployment's coordinator, the only writer of that store (Section 3.4).
    - Decides which issues to dispatch, retry, stop, or release.
    - Tracks session metrics and retry queue state.
 
@@ -39,7 +40,7 @@
    - Optionally runs a bounded self-review loop after the coding turn loop completes: configurable verification commands, workspace diff generation, and structured agent feedback for iterative fix cycles. Opt-in; disabled by default.
 
 7. `Persistence Layer`
-   - SQLite database for retry queues, session metadata, workspace registry, token accounting, and run history.
+   - The deployment's store for retry queues, session metadata, workspace registry, token accounting, run history, and identity. It is an embedded SQLite file by default, or a PostgreSQL database the operator selects (Section 19).
    - Enables restart recovery without data loss.
 
 8. `Status Surface`
@@ -96,9 +97,19 @@ This section names what the system depends on outside its own process, by role. 
 - Optional workspace population tooling, for example a version-control client invoked from a hook.
 - Coding agent CLI or executable, reached through the configured agent adapter.
 - Host environment authentication for the issue tracker and the coding agent.
-- Embedded SQL storage, in-process with no external server. See ADR-0002.
+- SQL storage, embedded and in-process with no external server by default, or a PostgreSQL server the operator selects as the store. See ADR-0002 and ADR-0045.
 - Filesystem event notification, for live reload of the workflow file. Pure Go, no CGo, no external daemon. See ADR-0006.
 - Metrics exposition, for the Prometheus scrape endpoint when the HTTP server is enabled. Pure Go; it does not require an external metrics server to be present. See ADR-0008.
 - CI platform API, reached through whichever CI status provider is configured. Required only when CI feedback is configured.
 - Source-control platform API, reached through whichever SCM adapter is configured. Required only when a reaction that observes or writes to a pull request is configured.
 
+### 3.4 Deployment Model
+
+A deployment is one store and one active coordinator. The coordinator is the orchestrator process. It polls, claims, dispatches, retries, and reconciles for every workflow of the deployment, and it is the store's only writer. A single Sortie process with no remote execution configured is a deployment whose coordinator is also its only execution host. See ADR-0045.
+
+- **Scope tree.** Every record belongs to a scope. The deployment scope is the root, team scopes sit below it, and workflow scopes below those. A default team scope always exists, so a deployment that names no team behaves as one with a single team, and an API route without a scope means the default scope. Caps, spend budgets, secret references, host pools, and role bindings attach to scopes.
+- **Workflow identifier.** Each workflow has an identifier generated once when the workflow is first registered and persisted in the store. It is globally unique and never derived from the workflow file's name or path. Every issue-keyed record carries it, so workflows whose trackers number issues identically never share a row, and stores of different deployments merge by appending.
+- **Trust boundary.** The deployment boundary is the trust boundary. Everything in one deployment shares the coordinator, which holds every scope's tracker and forge credentials, one store administrator, one upgrade, and one fault domain. An organization runs one deployment and splits into several only where a group's credentials or data must stay out of another group's reach, where its upgrade schedule or fault domain must be independent, or where its network cannot reach the shared coordinator.
+- **Execution hosts.** Agent sessions run on execution hosts, which are the coordinator's own host, SSH hosts (Appendix A), and resident workers. An execution host MUST NOT open the store; every fact it produces reaches the store through the coordinator. Each dispatched session has an execution lease, a store row naming the host that holds it. A lease on a session the coordinator supervises itself has no expiry. A resident worker's lease expires unless the worker's heartbeat renews it, and an expired lease returns the issue to dispatch. A resident worker MAY open the connection to its coordinator when the coordinator cannot route into the worker's network; the coordinator never requires a route into a worker's network. That channel is internal to the deployment and is not a push to an aggregator.
+- **Standby.** On a PostgreSQL store a second coordinator MAY wait as a standby and take over when the active coordinator's writer lease expires (Section 19.4). There is never more than one active coordinator per store.
+- **Across deployments.** A hub, a separate process with its own inventory store, gives a view across deployments by pull, meaning that the hub opens the connection and starts every request and the deployment only answers. The hub reads each deployment through its public API, forwards operator actions through the same API, and never opens a deployment's store. A deployment never opens a connection to a hub or any other aggregator, and exposes a stable deployment identity on its existing surfaces. An unreachable deployment shows as stale since its last successful read.
