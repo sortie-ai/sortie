@@ -3,3 +3,5 @@ request-parameter-removed err
 response-body-one-of-removed err
 response-property-enum-value-added info
 response-body-one-of-added info
+response-property-type-compatible err
+response-property-type-specialized err
