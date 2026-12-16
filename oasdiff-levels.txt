@@ -1,0 +1,5 @@
+response-optional-property-removed err
+request-parameter-removed err
+response-body-one-of-removed err
+response-property-enum-value-added info
+response-body-one-of-added info

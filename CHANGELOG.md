@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A dispatch rule on `agent-client-protocol` can now run its own model and its own launch switches, such as tool rules, through `agent-client-protocol.model` and the new `agent-client-protocol.args`, locally and on SSH workers. ([#1711](https://github.com/sortie-ai/sortie/issues/1711))
 - `sortie validate` flags an `agent-client-protocol.args` that is not a list of text values or holds an empty one. ([#1711](https://github.com/sortie-ai/sortie/issues/1711))
 - GitLab: a workflow can now dispatch tasks, incidents, or test cases as well as issues by listing their types in `tracker.issue_types`. ([#1717](https://github.com/sortie-ai/sortie/issues/1717))
+- Stable routes of the JSON API now stay backward compatible from one release to the next, and anything due for removal is marked `deprecated` in `openapi.json` at least 60 days before it goes. A route marked `x-stability-level` is not yet stable and may change in any release. ([#1494](https://github.com/sortie-ai/sortie/issues/1494))
 
 ### Changed
 

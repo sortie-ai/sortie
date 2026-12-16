@@ -20,10 +20,13 @@ type apiRoute struct {
 	headers     []string            // request header names, in order
 	params      map[string]apiParam // keyed by query parameter or request header name
 	responses   []apiResponse
+	unstable    bool // the route is not yet stable
+	deprecated  bool
 }
 
 type apiParam struct {
 	required    bool
+	deprecated  bool
 	description string
 	schema      map[string]any
 }
