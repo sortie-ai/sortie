@@ -44,7 +44,7 @@ The deployment boundary is the trust boundary. Everything inside one deployment 
 
 ### Execution hosts
 
-Agent sessions run on **execution hosts**. The coordinator's own host is one, and SSH hosts are others, assigned from host pools that may be bound to a team scope. An execution host never opens the store. Every fact it produces (agent events, the run result, the workspace's source-control metadata) reaches the store through the coordinator.
+Agent sessions run on **execution hosts**. The coordinator's own host is one, and SSH hosts are others, assigned from host pools that may be bound to a team scope. An execution host never writes the store and never holds the writer lease. A process on an execution host that reads the store opens it as a reader. Every fact it produces (agent events, the run result, the workspace's source-control metadata) reaches the store through the coordinator.
 
 Each dispatched session has an **execution lease**, a store row that names the execution host holding the session. When the coordinator supervises the session itself, in process or over its own SSH connection, the row carries no expiry and is never renewed, because the coordinator's own liveness is the fence, so a laptop that sleeps does not lose its sessions on wake. Where a standby can take over, that fence is the writer lease described under PostgreSQL. A coordinator that cannot renew its writer lease stops every session it supervises before the lease can expire, and a standby that takes the lease treats every lease without expiry from the previous coordinator as ended. A coordinator paused past its lease, by a frozen virtual machine for example, can still overlap with its successor until it resumes, finds the lease lost, and stops its sessions. The lease generation keeps its writes out of the store, but nothing stops what its agents do on the tracker or forge in that window. A resident worker, a long-running Sortie process on an execution host, keeps its sessions alive across a coordinator restart. Its leases carry an expiry that its heartbeat renews through the coordinator, and an expired lease returns the issue to dispatch with a fresh workspace.
 
@@ -144,6 +144,6 @@ The decision holds while all of the following are true:
 
 1. Starting a second coordinator against a store that already has an active one refuses to start on SQLite and waits as a standby on PostgreSQL.
 2. `sortie stats` and the tool server open the store on either backend and perform no write.
-3. No code path on an execution host opens the store.
+3. No code path on an execution host writes the store or takes the writer lease.
 4. Two workflows whose trackers number issues identically run in one deployment without sharing a retry, park, or reaction row.
 5. A deployment never opens a connection to a hub or any other aggregator.
