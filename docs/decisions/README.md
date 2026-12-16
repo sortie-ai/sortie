@@ -51,3 +51,4 @@ This directory contains architecturally significant decisions for Sortie, docume
 | [0043](0043-keep-stable-routes-of-the-json-api-backward-compatible-within-v1.md) | Keep Stable Routes of the JSON API Backward Compatible Within `v1` | Accepted |
 | [0044](0044-let-a-dispatch-rule-set-the-model-and-launch-arguments-of-a-protocol-runtime.md) | Let a Dispatch Rule Set the Model and Launch Arguments of a Protocol Runtime | Accepted |
 | [0045](0045-run-one-coordinator-over-one-store-per-trust-boundary.md) | Run One Coordinator Over One Store per Trust Boundary | Accepted |
+| [0046](0046-let-operators-replace-notification-text-with-templates-over-a-versioned-variable-set.md) | Let Operators Replace Notification Text with Templates over a Versioned Variable Set | Accepted |

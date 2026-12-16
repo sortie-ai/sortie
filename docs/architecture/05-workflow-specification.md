@@ -661,8 +661,33 @@ Per-entry fields:
   - Each element MUST be a string naming a type in the catalog, and no type repeats. `agent.message` MUST NOT appear on `tracker_comment`.
 - `max_per_session` (integer, optional)
   - The `notify_operator` call cap for the whole agent run, shared by every tool server process of the dispatch (Section 10.4.5). It is not a per-entry default: an omitted, `null`, or `0` value contributes nothing to cap selection, which then falls back to the default of `20` only when every entry that receives `agent.message` is `0` or unset. `0` never means unlimited. A negative value is rejected at config parse time. The value has no effect on an entry that does not receive `agent.message`, and an orchestrator event never counts against it.
+- `templates` (map, optional)
+  - Operator-authored text for the entry's destination, keyed by event type. A value is a template string, or, for an event whose facts take variant shapes, a map from case name to template string (the notifier adapter family defines the syntax, the variable catalog, and the cases). An event or case with no template renders the built-in text.
+  - Accepted on `slack`, `telegram`, `discord`, and `tracker_comment`. On a `tracker_comment` entry the template replaces the public rendering and sees the public view; on the other kinds it replaces the operator rendering and sees the operator view. A `webhook` entry carries a structured payload and rejects the key.
+  - Each key MUST be an event type the entry lists in `events`, and a map form is accepted only for an event that has cases.
+- `locale` (string, optional)
+  - A BCP 47 language tag, default `en`. It selects the CLDR plural rules that `plural` applies in this entry's templates and has no other effect. A tag the plural rules do not cover is rejected.
+- `allowed_mentions` (map, optional, `discord` only)
+  - Optional `users` and `roles` lists of Discord ids. When the key is absent, no mention pings. When present, exactly those users and roles can ping and `@everyone` and `@here` never do.
 - backend-specific fields
-  - Passed through to the backend constructor untyped, with `$VAR` references resolved. The `webhook` backend requires `url`; the `slack` backend requires `webhook_url`; the `telegram` backend requires `bot_token` and `chat_id`, which is an integer or a string; the `discord` backend requires `webhook_url`. A `tracker_comment` entry carries no key other than `kind` and `events`.
+  - Passed through to the backend constructor untyped, with `$VAR` references resolved. The `webhook` backend requires `url`; the `slack` backend requires `webhook_url`; the `telegram` backend requires `bot_token` and `chat_id`, which is an integer or a string; the `discord` backend requires `webhook_url`. A `tracker_comment` entry carries no key other than `kind`, `events`, `templates`, and `locale`.
+
+An entry that words its own messages, one in English with a mention and one in Russian on the issue itself:
+
+```yaml
+notifications:
+  - kind: slack
+    webhook_url: $SORTIE_SLACK_WEBHOOK_URL
+    events: [session.failed, session.completed]
+    templates:
+      session.failed: '<!here> {{ template "sortie.default" $ }}'
+      session.completed: '{{ .issue }} done in {{ duration .elapsed_seconds }}, {{ .turns }} {{ plural .turns "one" "turn" "other" "turns" }}'
+  - kind: tracker_comment
+    events: [session.completed]
+    locale: ru
+    templates:
+      session.completed: 'Готово за {{ duration .elapsed_seconds }}, {{ .turns }} {{ plural .turns "one" "ход" "few" "хода" "many" "ходов" "other" "хода" }}.'
+```
 
 **Event catalog.** The catalog is closed and lives in the domain model. Validation accepts exactly these names.
 
@@ -731,6 +756,7 @@ Validation and resolution:
 
 - The list is structurally validated when the config is parsed: a non-sequence value, an entry that is not a map, an entry with an empty `kind`, or a negative `max_per_session` aborts config construction (Section 6.3).
 - `events` is validated at the same point. A non-sequence value, a non-string element, a name outside the catalog, a repeated name, `agent.message` on `tracker_comment`, a `tracker_comment` entry without `events`, a second `tracker_comment` entry, a `tracker_comment` entry while `tracker.kind` is empty, and a `tracker_comment` entry carrying any key other than `kind` and `events` each abort config construction.
+- `templates` and `locale` are checked by the destination check that workflow validation runs, never by config construction, because the `sortie mcp-server` sidecar runs config construction and a template mistake MUST NOT cost an agent its tools. Config construction only lets the two keys through on the kinds that accept them. `allowed_mentions` is a backend-specific field of the `discord` kind and is validated by its constructor like that kind's other fields. The destination check parses and kind-checks every template, renders it against synthetic events, and rejects the load on any error. A template mistake therefore fails startup, is rejected on reload with the previous configuration kept, and is reported by `sortie validate` under the check `config.notifications[<i>].templates.<event>`, with the line and column inside the template.
 - Workflow validation constructs every destination for orchestrator events, so an unknown `kind` or a required secret that resolves to the empty string on such an entry fails startup and rejects a reload (Section 6.2).
 - When more than one entry receives `agent.message`, the effective cap is the maximum non-zero `max_per_session` across those entries, falling back to the default when each is `0` or unset. The cap belongs to the dispatch (Section 10.4.5): a runtime that starts a new tool server process for each turn shares the same count across every turn of the run rather than restarting it.
 - A backend secret SHOULD be given as a reference to a `SORTIE_`-prefixed environment variable (`$SORTIE_NAME` or `${SORTIE_NAME}`). The `notify_operator` tool runs in a separate `sortie mcp-server` process whose environment is constructed by the agent's MCP host. The orchestrator guarantees that only its `SORTIE_`-prefixed variables are propagated into that process for `$VAR` resolution; the host MAY additionally inherit other variables from its own environment, so a reference without the prefix is not guaranteed to resolve and MAY resolve to the empty string. References are expanded against the sidecar process environment with no prefix enforcement, so the `SORTIE_` prefix is the way to guarantee a secret resolves regardless of host. When a required secret resolves to the empty string, the backend rejects it, which surfaces as a fatal sidecar startup error rather than a notification posted nowhere. The prefix is mandatory for an entry that receives `agent.message`, because the sidecar builds it; an entry that receives only orchestrator events is built only in the main process.

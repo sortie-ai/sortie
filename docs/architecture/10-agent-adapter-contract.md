@@ -372,18 +372,18 @@ The two channels do not interact. A tool call cannot write to `.sortie/status` o
 
 Outbound notifications are an adapter family, the same shape as the tracker, agent, CI, and SCM families. Two producers feed it: the `notify_operator` tool (Section 10.4.5), a thin Tier 2 wrapper that runs in the sidecar, and the orchestrator, which publishes its own events from the main process. A new channel is a new package behind the existing interface, not a tool rewrite and not a new call site in the orchestrator.
 
-The family has three layers. Message data is the normalized notification: for an orchestrator event, the typed facts the event reports, and for `agent.message`, the agent's own title and body. One renderer builds the title, the body, and every destination's text from that data. Per-kind transport encodes the destination's text in its wire format and sends it. A producer reports facts and builds no text, and a backend builds no text of its own.
+The family has three layers. Message data is the normalized notification: for an orchestrator event, the typed facts the event reports, and for `agent.message`, the agent's own title and body. One renderer builds the title, the body, and every destination's text from that data. Per-kind transport encodes the destination's text in its wire format and sends it. A producer reports facts and builds no text, and a backend builds no text of its own. An operator template replaces the destination's text inside the renderer and nowhere else (Notification templates).
 
 The family has the following parts:
 
 - **The `domain.Notifier` interface** exposes one method, `Send(ctx, Notification) error`. A single method keeps every backend interchangeable and lets any producer reuse the family. An implementation applies a per-call timeout and never logs the endpoint URL, the request body, or the response body.
 - **The normalized `domain.Notification`** has two layers. The envelope is system-owned and carries the notification id, timestamp, source, issue id and identifier, the display form of the identifier when it differs, dispatch id, session id, attempt, dispatch-frozen agent kind, and the event type. An orchestrator event may also carry a stage transition: the hop decision of a stage event, holding the source rule, the target rule, the chain identifier, the hop count, and, on `stage.not_advanced`, the reason. It is empty on every other event. The message carries `severity` and an optional `category`, and its content: the agent supplies a `title` and a `body` for `agent.message`, and for every other event the orchestrator supplies the event's typed facts, from which the renderer builds the title and the body. An orchestrator event may also carry `AgentText`, agent-authored text that each rendering places after the body, separated by a blank line, and that the webhook carries under its own key. Only `session.stopped` carries it: the agent's statement from `.sortie/status` (Section 21.1), normalized and masked of registered secrets before it enters the message. It is empty on `agent.message` and when the agent gave no reason. The value is self-contained: every field a backend needs rides in it, with no dependency on producer-only state.
 - **The event type** is a closed catalog declared in the domain layer. Configuration validation accepts exactly the names the catalog declares, so a valid name and an emitted type cannot drift apart. Each type declares its severity, and every type except `agent.message` is an orchestrator event.
-- **The renderer** is a kind-free component that registers no kind. It is the one place that builds a title, a body, or a destination's text, and every destination takes its text from it. It yields the title and the body, the operator rendering (a severity-tagged title line, the body, and the agent text), and the public rendering (the body and the agent text, never any envelope data). A rendering places a non-empty `AgentText` after the body, separated by a blank line, exactly as written. It also holds the one length cut every kind with a message limit applies: the longest prefix within the limit in UTF-16 code units that ends on a rune boundary, with no marker appended.
+- **The renderer** is a kind-free component that registers no kind. It is the one place that builds a title, a body, or a destination's text, and every destination takes its text from it. It yields the title and the body, the operator rendering (a severity-tagged title line, the body, and the agent text), and the public rendering (the body and the agent text, never any envelope data). A built-in rendering places a non-empty `AgentText` after the body, separated by a blank line, exactly as written. When the destination's entry holds a template for the event, the renderer returns the template's output in place of that rendering, built from the view the destination's role sees, and falls back to the built-in rendering when the template cannot render. It also holds the one length cut every kind with a message limit applies: the longest prefix within the limit in UTF-16 code units that ends on a rune boundary, with no marker appended.
 - **The `registry.Notifiers` registry** maps a `kind` string to a constructor. Backend packages register in `init()`; the sidecar and the main process resolve backends by `kind` at runtime. This mirrors `registry.SCMAdapters` exactly. The registry reserves the kind `tracker_comment`, and a registration under that name is refused.
-- **The backend packages** are one per `kind`. v1 ships `webhook` (posts the notification as a JSON object using generic field names), `slack` (posts a Slack-shaped body whose `text` field holds the operator rendering), `telegram` (posts to the Bot API `sendMessage` method with the body keys `chat_id`, an integer or a string, and `text`, the operator rendering cut to 4096 UTF-16 code units; the bot token rides in the endpoint path), and `discord` (posts to the operator's webhook URL with the body keys `content`, the operator rendering cut to 2000 UTF-16 code units, and `allowed_mentions`, whose empty `parse` list turns off every mention; the webhook token rides in the URL). Every HTTP kind builds its client and posts its JSON through one shared component that applies a mandatory per-call timeout and classifies transport and non-2xx errors into a category that omits the URL and payload; a classified error keeps no request URL in its chain, so a secret in the URL never reaches a log. The `webhook` body carries every envelope and message field under snake_case keys, `dispatch_id` and `session_id` included, and adds `event_type` on an orchestrator event, `agent_text` on an event that carries `AgentText`, and `stage` on a stage event. The `stage` object holds `source_rule`, `target_rule`, `chain_id`, `hop_count`, and, on `stage.not_advanced` only, `reason`; every other payload, `agent.message` included, is unchanged. The `slack`, `telegram`, and `discord` text appends a non-empty `AgentText` after the body, separated by a blank line, as written. A body without `AgentText` and an `agent.message` payload are unchanged.
+- **The backend packages** are one per `kind`. v1 ships `webhook` (posts the notification as a JSON object using generic field names), `slack` (posts a Slack-shaped body whose `text` field holds the operator rendering), `telegram` (posts to the Bot API `sendMessage` method with the body keys `chat_id`, an integer or a string, and `text`, the operator rendering cut to 4096 UTF-16 code units; the bot token rides in the endpoint path), and `discord` (posts to the operator's webhook URL with the body keys `content`, the operator rendering cut to 2000 UTF-16 code units, and `allowed_mentions`, whose empty `parse` list turns off every mention unless the entry's own `allowed_mentions` lists the users and roles that may ping, in which case the payload carries those lists and no `parse` key; the webhook token rides in the URL). Every HTTP kind builds its client and posts its JSON through one shared component that applies a mandatory per-call timeout and classifies transport and non-2xx errors into a category that omits the URL and payload; a classified error keeps no request URL in its chain, so a secret in the URL never reaches a log. The `webhook` body carries every envelope and message field under snake_case keys, `dispatch_id` and `session_id` included, and adds `event_type` on an orchestrator event, `agent_text` on an event that carries `AgentText`, and `stage` on a stage event. The `stage` object holds `source_rule`, `target_rule`, `chain_id`, `hop_count`, and, on `stage.not_advanced` only, `reason`; every other payload, `agent.message` included, is unchanged. The `slack`, `telegram`, and `discord` text appends a non-empty `AgentText` after the body, separated by a blank line, as written. A body without `AgentText` and an `agent.message` payload are unchanged.
 - **The routing component** is a kind-free package that registers no kind, so the orchestrator may import it while it still resolves every notifier kind through the registry. It turns the loaded `notifications` configuration into a routing table, selects destinations for an event, and delivers. The same table definition serves both processes, and entry selection for the tool uses the same predicate in the sidecar and the main process.
-- **The `tracker_comment` destination** is built into the routing component rather than registered as a kind, because a notifier constructor receives only its entry's configuration map and cannot be handed the tracker adapter. It wraps the tracker adapter the process already constructed and posts the event's public rendering on the issue the envelope names through `CommentIssue`: the body, followed by a blank line and the `AgentText` when the event carries one. The public rendering never includes the envelope, and each tracker adapter keeps its own conversion of the text. After each successful post, the destination records the identity of the comment it created (Section 11.5).
+- **The `tracker_comment` destination** is built into the routing component rather than registered as a kind, because a notifier constructor receives only its entry's configuration map and cannot be handed the tracker adapter. It wraps the tracker adapter the process already constructed and posts the event's public rendering on the issue the envelope names through `CommentIssue`: the body, followed by a blank line and the `AgentText` when the event carries one. The public rendering never includes the envelope, and each tracker adapter keeps its own conversion of the text. An entry template replaces the public rendering and sees the public view. After each successful post, the destination records the identity of the comment it created (Section 11.5).
 
 The backend packages obey the adapter-family boundary rules: no cross-adapter imports, no importing the orchestrator, normalization to the domain type at the boundary, and generic `notifier_*` vocabulary in the core, never `slack_*`.
 
@@ -428,7 +428,170 @@ func init() {
 }
 ```
 
-The `config` parameter receives the per-backend fields from the matching `notifications` list entry (Section 5.3.10), with `$VAR` references already resolved and the `kind`, `max_per_session`, and `events` keys removed. A constructor rejects a missing required field or a secret that resolved to the empty string. In the sidecar that surfaces as a fatal startup error rather than a notification posted nowhere; in the main process it fails workflow validation, so startup fails and a reload is rejected with the previous configuration kept (Section 6.2).
+The `config` parameter receives the per-backend fields from the matching `notifications` list entry (Section 5.3.10), with `$VAR` references already resolved and the `kind`, `max_per_session`, `events`, `templates`, and `locale` keys removed. A constructor rejects a missing required field or a secret that resolved to the empty string. In the sidecar that surfaces as a fatal startup error rather than a notification posted nowhere; in the main process it fails workflow validation, so startup fails and a reload is rejected with the previous configuration kept (Section 6.2).
+
+#### 10.4.8 Notification templates
+
+An operator replaces the text of a notification with a template over a flat, typed view of the event. The template changes only the renderer. Message data, routing, and per-kind transport stay as the notifier adapter family defines them, and a destination whose entry has no template for an event sends the built-in text exactly as before.
+
+**Attachment.** Templates sit on a `notifications` entry under `templates`, keyed by event type, with an optional `locale` (the notification entry fields in the workflow specification). A template replaces the whole text a destination sends: the operator rendering on `slack`, `telegram`, and `discord`, and the public rendering on `tracker_comment`. There is no separate title or body slot. The `webhook` kind sends structured data and takes no template. An event whose facts take variant shapes accepts, instead of a string, a map from case name to string. A string under such an event applies to every case and sees only the values common to all of them, plus `case`.
+
+**The view.**
+
+- A name is lowercase snake_case ASCII, unique per value, and independent of any Go field name. A quantity carries its unit in the name (`_seconds`, `_usd`). An instant is an RFC 3339 UTC string with a name ending in `_at`.
+- A kind is string, int, float, bool, list, or object. A list holds flat objects of scalars. An object holds scalars.
+- Every name is present on every render. An absent string is empty. An absent number is `0` and has a companion boolean. A key is never nil.
+- Every condition the built-in text tests is a declared boolean, a predicate over facts and never over wording. A value the built-in text derives is offered as a value, because the profile has no arithmetic.
+- An enumerated string has a documented closed set. A new member of a set is a compatible addition.
+- The issue title and the issue URL are not in the notification, so they are not in the view.
+
+**Common values.** Every event offers these in both views.
+
+| Name | Kind | Meaning |
+| --- | --- | --- |
+| `event` | string | The event type |
+| `severity` | string | `info`, `warning`, or `critical` |
+| `issue` | string | The display form of the issue identifier |
+| `case` | string | The facts shape, on an event whose facts take variant shapes only |
+
+**Operator-only values.** The operator view adds the object `run`, which the public view never holds.
+
+| Name | Kind | Meaning |
+| --- | --- | --- |
+| `run.session_id` | string | The session identifier, empty until one is accepted |
+| `run.dispatch_id` | string | The dispatch identifier |
+| `run.attempt` | int | The retry or continuation attempt, `0` on the first run |
+| `run.has_attempt` | bool | Whether the envelope carries an attempt |
+| `run.agent` | string | The dispatch-frozen agent kind |
+| `run.source` | string | The Sortie instance, the host name by default |
+| `run.sent_at` | string | The send time |
+
+The tracker-internal issue id and the notification id are offered to no destination. Error text is in the data of no event.
+
+**Per-event values.** Each row lists the values an event offers beyond the common ones. A case is named where the event has cases.
+
+| Event and case | Name | Kind | Meaning |
+| --- | --- | --- | --- |
+| `session.started` | none | | |
+| `session.completed` | `elapsed_seconds` | float | Run time |
+| | `turns` | int | Turns taken |
+| | `retry_scheduled` | bool | The issue is re-queued |
+| `session.stopped` | `elapsed_seconds` | float | Run time |
+| | `turns` | int | Turns taken |
+| | `stop_reason` | string | `blocked`, `needs-human-review`, or `no-change-needed` |
+| | `agent_text` | string | The agent's statement, masked, empty when the agent gave none |
+| `session.failed` | `elapsed_seconds` | float | Run time |
+| | `retry_scheduled` | bool | A retry is scheduled |
+| | `next_attempt` | int | The scheduled attempt, `0` when no retry is scheduled |
+| `escalation.ci_failure`, case `exhausted` | `ref` | string | The commit under test |
+| | `attempts` | int | CI-fix continuations run |
+| | `failing_count` | int | Failing checks |
+| | `has_failing_checks` | bool | `failing_count` is above zero |
+| | `checks` | list | Every check run, in result order, each with `name`, `conclusion` (an open set the forge reports), `details_url` (empty when none), and `failing` (bool) |
+| | `failing_check_names` | list of string | The names of the failing checks |
+| `escalation.ci_failure`, case `triage` | `ref` | string | The commit under test |
+| `escalation.review_comments`, case `exhausted` | `pr_number` | int | The pull request |
+| | `branch` | string | The pull request branch |
+| | `turns` | int | Continuation turns run |
+| `escalation.review_comments`, case `triage` | `pr_number` | int | The pull request |
+| `escalation.bot_review`, case `exhausted` | `pr_number` | int | The pull request |
+| | `turns` | int | Continuation turns run |
+| `escalation.bot_review`, case `triage` | `pr_number` | int | The pull request |
+| `escalation.merge_conflicts`, case `exhausted` | `pr_number` | int | The pull request |
+| | `attempts` | int | Conflict observations that counted against the budget |
+| | `dispatched_turns` | int | Resolution turns actually dispatched, `attempts` less one |
+| `escalation.merge_conflicts`, case `triage` | `pr_number` | int | The pull request |
+| `escalation.auto_merge` | `pr_number` | int | The pull request |
+| | `turns` | int | Merge tries made |
+| `escalation.merge_completion`, case `transition_failed` | `owner`, `repo` | string | The repository |
+| | `pr_number` | int | The pull request |
+| | `target_state` | string | The tracker state the transition targeted |
+| | `attempts` | int | Transition calls made |
+| `escalation.merge_completion`, case `missing_sha` | `owner`, `repo`, `pr_number`, `target_state` | | As above |
+| | `waited_seconds` | float | Time waited for the merge commit |
+| `auto_merge.merged` | `owner`, `repo` | string | The repository |
+| | `pr_number` | int | The pull request |
+| | `strategy` | string | `merge`, `squash`, or `rebase` |
+| | `sha` | string | The merge commit, empty when none was reported |
+| `budget.held` | `reason` | string | `money_budget`, `token_budget`, or `session_budget` |
+| | `ceiling_setting` | string | The setting that bounds `reason`, empty when none is known |
+| | `exhausted_at` | string | When the hold was recorded |
+| | `used_sessions`, `budget_sessions` | int | Sessions used and the session ceiling |
+| | `has_session_budget` | bool | `budget_sessions` is above zero |
+| | `used_tokens`, `budget_tokens` | int | Tokens used and the token ceiling |
+| | `has_token_figure` | bool | The ceiling is above zero and a token total was recorded |
+| | `used_tokens_complete` | bool | The total is exact |
+| | `used_tokens_known` | bool | The total is exact or a lower bound above zero |
+| | `used_usd`, `budget_usd` | float | Estimated cost and the cost ceiling |
+| | `has_money_figure` | bool | The ceiling is above zero and a cost was recorded |
+| | `used_usd_complete` | bool | The cost is exact |
+| | `used_usd_known` | bool | The cost is exact or a lower bound above zero |
+| | `stopped_in_flight` | int | Sessions stopped in flight |
+| | `has_stopped_in_flight` | bool | `stopped_in_flight` is above zero |
+| `stage.advanced` | `from_stage`, `to_stage` | string | The source and target stage rules |
+| | `hop_count` | int | The hop count |
+| | `chain_id` | string | The chain identifier |
+| | `stage_reason` | string | Empty |
+| `stage.not_advanced` | `from_stage`, `to_stage`, `hop_count`, `chain_id` | | As above |
+| | `stage_reason` | string | `failed` or `ceiling` |
+| `agent.message` | `title`, `body` | string | The agent's own text, operator view only |
+| | `category` | string | `decision_needed`, `progress`, `blocked`, `completed`, or `other`, empty when none |
+
+The variant-shape events are `escalation.ci_failure`, `escalation.review_comments`, `escalation.bot_review`, and `escalation.merge_conflicts`, whose cases are `exhausted` and `triage`, and `escalation.merge_completion`, whose cases are `transition_failed` and `missing_sha`. A case follows the facts type and never the wording.
+
+**The syntax profile.** A template is `text/template` source accepted only if every node is allowed.
+
+- Allowed: literal text, comments, trim markers; a field reference on the view and `$` for the root; an action that prints a string, an int, or a function result; `if`, `else if`, `else`, and `with`, testing a bool, a string (non-empty), or a list (non-empty); `range` over a list, with `else`, `break`, and `continue`, where the dot is the item and `$` stays the root; `and`, `or`, and `not` over bools inside a condition; `template "sortie.default" $`, where the argument denotes the root; the functions below, with names or string literals as arguments.
+- Banned: `eq`, `ne`, `lt`, `le`, `gt`, `ge`, `len`, `index`, `slice`, `printf`, `print`, `println`, `call`, `html`, `js`, `urlquery`; number and boolean literals and `nil`; variable declaration and assignment; the pipe operator; `define`, `block`, and any template name other than `sortie.default`; method calls and arguments to a field; and printing a float, a bool, a list, or an object.
+
+| Function | Semantics |
+| --- | --- |
+| `duration seconds` | A `_seconds` float, truncated to whole seconds and printed in Go duration notation: `0s`, `59s`, `1m0s`, `1h2m3s`. Hours do not roll into days |
+| `usd amount` | A `_usd` float, rounded to whole cents and printed with a dollar sign, comma-grouped thousands, and two decimals: `$3.20`, `$1,234.50` |
+| `join list separator` | A list of strings and a string literal. The elements in order with the separator between them, and the empty string for an empty list |
+| `plural count category form ...` | An int and pairs of a CLDR category (`zero`, `one`, `two`, `few`, `many`, `other`) and a string form. The form whose category the entry's `locale` selects for the count under the CLDR cardinal rules for whole numbers. `other` MUST be present. The pairs MUST include every category the locale selects for the integers `0` through `1000`, and a duplicate category is an error. A category the locale selects only at larger counts is accepted and not required |
+| `select value key form ... other form` | A string and pairs of a string-literal key and a form (a string literal or a string name). The form of the key equal to the value by code-point comparison, without case folding, else the `other` form. `other` MUST be last. A duplicate key is an error, and a key outside a closed value set is an error, while an open set accepts any key. The `other` form may be the value itself |
+
+Each function is total: a checked call cannot fail. Each is part of the contract.
+
+**The built-in default.** The built-in text stays code and is exposed as the opaque named template `sortie.default`, which renders the text the destination would send for the event and case with no template: the operator rendering on `slack`, `telegram`, and `discord`, and the public rendering on `tracker_comment`. It is inserted as written and never escaped. A template wraps it or replaces it.
+
+**The public view.** The view a `tracker_comment` template receives is the common values, the event's own values, and `agent_text` where the event carries it. It holds no `run`, no tracker-internal id, no notification id, and no error text, so a template that names anything else fails the check. The view builder is the one place that decides what a public template can see. The agent's statement is not appended by Sortie: a template places `agent_text` where it wants it, and a `session.stopped` template that never references it draws a warning.
+
+**Escaping, mentions, and limits.**
+
+- An action's output is always a value. On `slack` it has `&`, `<`, and `>` replaced by their entities, and the template's literal text is untouched, so `<!here>` and `<@U012AB3CD>` written in the template work and no value can inject markup. On `telegram`, `discord`, and `tracker_comment` a value is inserted as written.
+- A mention is literal text in the destination's syntax. On `discord`, an entry without `allowed_mentions` sends an empty `parse` list, so no mention pings. An entry with `allowed_mentions` sends its `users` and `roles` lists and no `parse` key, because Discord rejects `parse` beside either list, so only the listed ids ping. On `tracker_comment` a mention is plain text and the tracker decides whether it notifies anyone.
+- Template output is bounded at 16384 bytes of UTF-8, `sortie.default` included. The writer stops at the bound on a rune boundary with no marker and no error. The transport cuts of each kind apply after the bound and are unchanged.
+
+**Validation.** The check lives in the destination check that startup, hot reload, and `sortie validate` call, and not in the notifier constructor or the configuration parser that the `sortie mcp-server` sidecar shares. For each template it runs in order:
+
+```
+function check_template(entry, event, case, source):
+  parse source; reject a banned or unknown construct
+  walk the tree carrying the kind of the dot:
+    names exist in the current context
+    field steps apply only to objects
+    range ranges over lists
+    conditions test a bool, string, or list
+    and, or, not take bools
+    each function call has the right arity and argument kinds
+    each action prints a string, an int, or a function result
+  reject a template for an event the entry does not list, an unknown case,
+    a locale without plural rules, and a name outside the public view on tracker_comment
+  for each case, under the full profile (every optional value present)
+      and the bare profile (every optional value absent):
+    render against the synthetic event built from the contract table
+    reject an error or an empty result
+```
+
+An error names the entry, the event, the case, and the line and column inside the template, and lists the names on offer. A hot reload runs the same check and keeps the previous configuration on failure. `sortie validate` runs it offline, and `sortie validate --render <event>[:<case>]` prints each subscribed destination's text for the synthetic event. A warning never changes validity: a `session.stopped` template without `agent_text`, and an alias in use.
+
+**Run time.** A checked template cannot fail except through a checker bug. When a render fails or yields an empty result, the destination sends the built-in text for that rendering, never partial text and never error text, and logs one warning per template per loaded configuration. A rendered result is never used to suppress a message.
+
+**The sidecar.** The sidecar never compiles templates for orchestrator events. An `agent.message` template that fails to compile there makes the destination send the built-in text and log one warning, and is never fatal. The main process rejects the template at load.
+
+**The contract.** The view is a public contract on the footing of the JSON API. The variable names, kinds, and meanings, the closed value sets, the case names, the functions and their semantics, the accepted constructs, the name `sortie.default`, and the entry keys `templates` and `locale` are promised across releases. A reference page and a machine-readable listing, committed at each release tag and attached to the release, are generated from the one table that also drives the check, the synthetic events, and the render matrix. Additions are compatible: a variable, an event, a case, a closed-set value, a function, an accepted construct, a member of `run`. Removal, rename, a change of kind or meaning, removing a closed-set value, a case, or a function, and narrowing the profile are incompatible and go through deprecation: a rename keeps the old name as an alias that renders the same value and draws a validation warning, and a removed name stays unchanged for at least 60 days after the release that marks it deprecated. An incompatible change for a security or correctness defect in the contract itself is named in an acknowledgement file. A pull-request check compares the listing with the latest release tag. The output of `sortie.default`, the wording of validation errors, the order of values, and documentation examples are outside the promise.
 
 ### 10.5 Timeouts and Error Mapping
 
