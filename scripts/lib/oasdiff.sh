@@ -6,6 +6,7 @@
 # from changing under an unchanged document.
 readonly OASDIFF_VERSION=1.37.0
 readonly OASDIFF_SHA256_LINUX_AMD64=eac87307d31d08c36800c58a409c247f1c5db37fbb72e2544402f22a87cbca3c
+readonly OASDIFF_SHA256_LINUX_ARM64=072a425ac647ecf2808721e91293fd644cee7935d2b32e650b3158539b2c7898
 readonly OASDIFF_SHA256_DARWIN_ALL=eccf5b9f46e689f8adcd79b79d4fdbde26a28301b6a74a0b449ad6a49e187e45
 
 _oasdiff_digest() {
@@ -57,6 +58,10 @@ oasdiff_ensure() {
 	'Linux x86_64')
 		_oe_asset=linux_amd64
 		_oe_want=$OASDIFF_SHA256_LINUX_AMD64
+		;;
+	'Linux aarch64' | 'Linux arm64')
+		_oe_asset=linux_arm64
+		_oe_want=$OASDIFF_SHA256_LINUX_ARM64
 		;;
 	Darwin\ *)
 		_oe_asset=darwin_all
