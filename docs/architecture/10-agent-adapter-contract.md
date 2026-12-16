@@ -439,7 +439,7 @@ An operator replaces the text of a notification with a template over a flat, typ
 **The view.**
 
 - A name is lowercase snake_case ASCII, unique per value, and independent of any Go field name. A quantity carries its unit in the name (`_seconds`, `_usd`). An instant is an RFC 3339 UTC string with a name ending in `_at`.
-- A kind is string, int, float, bool, list, or object. A list holds flat objects of scalars. An object holds scalars.
+- A kind is string, int, float, bool, list, or object. A list holds either strings or flat objects of scalars, and the catalog declares the element kind of each list. An object holds scalars.
 - Every name is present on every render. An absent string is empty. An absent number is `0` and has a companion boolean. A key is never nil.
 - Every condition the built-in text tests is a declared boolean, a predicate over facts and never over wording. A value the built-in text derives is offered as a value, because the profile has no arithmetic.
 - An enumerated string has a documented closed set. A new member of a set is a compatible addition.

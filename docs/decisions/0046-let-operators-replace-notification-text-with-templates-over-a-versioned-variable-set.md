@@ -68,7 +68,7 @@ A template for an event the entry does not list in `events` is a load error.
 A template receives a flat, typed view, never a Go value.
 
 - **Names.** Lowercase snake_case, ASCII, one name per value, independent of Go field names. A value that is a quantity carries its unit in the name: `_seconds`, `_usd`, `_tokens`. An instant is an RFC 3339 UTC string and the name ends in `_at`.
-- **Kinds.** Every name has one kind: string, int, float, bool, list, or object. A list holds flat objects, and an object holds scalars. There is no nesting beyond one object inside the view or one object per list item.
+- **Kinds.** Every name has one kind: string, int, float, bool, list, or object. A list holds either strings or flat objects, and the catalog declares the element kind of each list. An object holds scalars. There is no nesting beyond one object inside the view or one object per list item.
 - **No absent keys.** Every name is present on every render. An absent string is the empty string. An absent number has a companion boolean and a value of zero. A key is never nil, because a nil value prints `<no value>`.
 - **Declared booleans.** Every condition the built-in text tests is a boolean the view declares, such as `retry_scheduled` or `has_failing_checks`. A boolean is a predicate over facts, never over wording, so it is as stable as the facts. A value the built-in text derives, such as the number of turns actually dispatched, is offered as a value, because the profile has no arithmetic.
 - **Closed value sets.** An enumerated string, such as a stop reason or a budget-hold reason, has a documented closed set of values. A new value is an addition.
