@@ -19,7 +19,7 @@ Several facts about the code shaped the options. The SQLite store opened one con
 1. **One vision for every user group.** A solo developer, an engineer with many repositories, a team, and an organization with single sign-on each get a supported shape, and the shape for the smaller groups is the degenerate case of the larger one.
 2. **Zero setup stays the default.** A new user runs one binary with an embedded SQLite file and no external service, exactly as before.
 3. **One authority per store.** The orchestrator serializes all state mutations through one authority. Correctness that rests on one decision point is cheaper to build and to reason about than coordination among peers.
-4. **Organizations need one login, pooled caps, and one place to act.** A pooled budget that must never overshoot is a transactional check, and only one decision point over one store gives it without a distributed allocation protocol.
+4. **Organizations need one login, pooled caps, and one place to act.** A pooled budget reads one spend figure at every dispatch, and only one decision point over one store gives that figure without a distributed allocation protocol.
 5. **Isolation where trust ends.** Parties that must not share credentials, data access, faults, or upgrade cadence must be separable without new code.
 6. **Data stays where it is produced.** Nothing pushes run data across a deployment's boundary, and a view across deployments reads by pull.
 7. **No capacity figure exists.** Nobody has measured how many sessions one Sortie process sustains, so no part of the design may depend on a throughput claim.
@@ -32,7 +32,7 @@ Several facts about the code shaped the options. The SQLite store opened one con
 
 ## Decision Outcome
 
-Chosen option: **one coordinator and one store per trust boundary, with execution on hosts**, because it gives an organization one login and transactional pooled caps from one decision point while keeping one authority per store, and because its default deployment for a solo developer, a multi-repository engineer, or a single team is the binary they already run.
+Chosen option: **one coordinator and one store per trust boundary, with execution on hosts**, because it gives an organization one login and pooled caps enforced at one decision point while keeping one authority per store, and because its default deployment for a solo developer, a multi-repository engineer, or a single team is the binary they already run.
 
 ### The deployment
 
@@ -57,7 +57,7 @@ A resident worker MAY open its connection to the coordinator (dial-out) when the
 | Run history | The deployment's store, under the workflow scope. A view across deployments reads it live through each deployment's API and keeps no copy. |
 | Retry and parked state | The deployment's store, under the workflow scope, as durable rows the active coordinator reloads at startup. Only that coordinator acts on them. |
 | Concurrency caps | Per workflow, per team scope, and per deployment, enforced by the coordinator at dispatch, plus a slot limit per execution host and per host pool. No cap spans deployments. |
-| Spend budgets | Per scope, pooled at the team or deployment scope or partitioned per workflow, computed by the coordinator from the deployment's run history before each dispatch. No budget spans deployments. |
+| Spend budgets | Per scope, pooled at the team or deployment scope or partitioned per workflow, checked by the coordinator before each dispatch against the deployment's recorded spend plus the live estimate of the sessions running now. A budget is a ceiling on new dispatch, as the instance spend ceiling already is: reaching it holds dispatch and stops no running session, so the final spend can pass it by what sessions already running spend. No budget spans deployments. |
 | Users, tokens, sessions, and role bindings | The deployment's store, never process memory or local files, so a standby coordinator serves them after takeover and a revocation takes effect everywhere at once. Role bindings name a scope. Several deployments of one organization share identity through the organization's identity provider, not through a shared user table. |
 | Workspaces, agent processes, and agent CLI credentials | The execution host. |
 
@@ -116,7 +116,7 @@ From `0019-keep-usage-data-on-the-host.md`:
 
 ### Considered Options in Detail
 
-**Sovereign instances federated by pull.** This option isolates failure, upgrade cadence, and credentials per team with no new code and keeps both earlier decisions almost word for word. It fails the organization. One login needs identity-provider verification on every instance, and a pooled budget needs a hub that moves allocations between stores through a write route on every instance, which is an eventually consistent control plane rebuilding the coordinator's job across stores, and which can still overshoot. The Jenkins pattern of a controller per team is the field example, and it gained a central plane for login, policy, and view on top. This option is kept as the shape of a single-team deployment and as the rule for splitting an organization along trust boundaries.
+**Sovereign instances federated by pull.** This option isolates failure, upgrade cadence, and credentials per team with no new code and keeps both earlier decisions almost word for word. It fails the organization. One login needs identity-provider verification on every instance, and a pooled budget needs a hub that moves allocations between stores through a write route on every instance, which is an eventually consistent control plane rebuilding the coordinator's job across stores, and whose allocations lag the spend they divide. The Jenkins pattern of a controller per team is the field example, and it gained a central plane for login, policy, and view on top. This option is kept as the shape of a single-team deployment and as the rule for splitting an organization along trust boundaries.
 
 **Active-active coordinators over a shared store.** This option gives a dead peer's issues to another peer after one lease period and spreads the blast radius of a peer loss. Grafana and Concourse run replicas against one database in this way. Its failover is not faster than a lease-row standby, since both wait for a lease of the same length, and without active dispatch it reduces to the chosen option. It rewrites the orchestrator core and restart recovery around fenced claims, imports partition and lease-loss failures into a product whose non-goals exclude a distributed job scheduler, and solves a throughput problem nobody has measured. Woodpecker supports PostgreSQL yet runs one server. This option is recorded as the deferred extension above, with its trigger.
 
@@ -125,7 +125,7 @@ From `0019-keep-usage-data-on-the-host.md`:
 ### Positive
 
 - Existing users see no change. One workflow, one SQLite file, and one process remain the default deployment.
-- An organization gets one login, transactional pooled and per-team caps, and one place to act from one coordinator.
+- An organization gets one login, pooled and per-team caps read from one store, and one place to act from one coordinator.
 - Every store keeps one writer, so dispatch correctness still rests on one decision point.
 - The PostgreSQL backend has a closed contract. The operator selects it, one writer holds it under a lease, readers never write, and an offline copy is the migration path.
 - A globally unique workflow identifier keeps issue records of different deployments from colliding, so an organization that started with several deployments can consolidate them without rekeying issue records.
