@@ -2434,11 +2434,12 @@ func checkFoldedOutcome(v *findings, run Run) {
 
 // checkExhaustedExchanges accepts more than one request beyond the script: a
 // runtime may resend a rejected request, such as once more without an
-// optional feature. A folding runtime reports no endpoint failure, so folded
-// skips only the checks that the failure reached the caller.
+// optional feature, and may then report any one of the rejections. A folding
+// runtime reports no endpoint failure, so folded skips only the checks that
+// the failure reached the caller.
 func checkExhaustedExchanges(v *findings, run Run, call Exchange, exhausted []Exchange, nonce string, failures []string, folded bool) {
 	if !folded {
-		checkEndpointFailureReported(v, run, exhausted[len(exhausted)-1].Answer.Text)
+		checkEndpointFailureReported(v, run, exhausted)
 	}
 
 	for _, ex := range exhausted {
@@ -2450,16 +2451,24 @@ func checkExhaustedExchanges(v *findings, run Run, call Exchange, exhausted []Ex
 	}
 }
 
-func checkEndpointFailureReported(v *findings, run Run, message string) {
-	if run.Err == nil || !strings.Contains(run.Err.Error(), message) {
-		v.add("RunTurn error %v does not contain the endpoint message %q", run.Err, message)
+func checkEndpointFailureReported(v *findings, run Run, exhausted []Exchange) {
+	messages := make([]string, 0, len(exhausted))
+	for _, ex := range exhausted {
+		messages = append(messages, ex.Answer.Text)
+	}
+	carriesRejection := func(s string) bool {
+		return slices.ContainsFunc(messages, func(m string) bool { return strings.Contains(s, m) })
+	}
+
+	if run.Err == nil || !carriesRejection(run.Err.Error()) {
+		v.add("RunTurn error %v does not contain the endpoint message of any exhausted request %q", run.Err, messages)
 	}
 	failed, ok := lastEventOfType(run.Events, domain.EventTurnFailed)
 	switch {
 	case !ok:
 		v.add("no %q event was delivered", domain.EventTurnFailed)
-	case !strings.Contains(failed.Message, message):
-		v.add("the last %q event message %q does not contain the endpoint message %q", domain.EventTurnFailed, failed.Message, message)
+	case !carriesRejection(failed.Message):
+		v.add("the last %q event message %q does not contain the endpoint message of any exhausted request %q", domain.EventTurnFailed, failed.Message, messages)
 	}
 }
 

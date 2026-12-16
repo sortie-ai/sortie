@@ -100,9 +100,9 @@ jobs:
             install: npm install -g @github/copilot
             version_cmd: copilot --version
             source: "npm: @github/copilot (unpinned, installs latest)"
-            clientprotocol_command: "env COPILOT_PROVIDER_TYPE=anthropic COPILOT_OFFLINE=1 COPILOT_MODEL=scripted-model copilot --acp --allow-all-tools"
-            clientprotocol_asking_command: "env COPILOT_PROVIDER_TYPE=anthropic COPILOT_OFFLINE=1 COPILOT_MODEL=scripted-model copilot --acp"
-            clientprotocol_ssh_command: "env COPILOT_PROVIDER_TYPE=anthropic COPILOT_OFFLINE=1 COPILOT_MODEL=scripted-model copilot --acp --allow-all-tools"
+            clientprotocol_command: "env COPILOT_PROVIDER_TYPE=anthropic COPILOT_OFFLINE=true COPILOT_MODEL=scripted-model copilot --acp --allow-all-tools"
+            clientprotocol_asking_command: "env COPILOT_PROVIDER_TYPE=anthropic COPILOT_OFFLINE=true COPILOT_MODEL=scripted-model copilot --acp"
+            clientprotocol_ssh_command: "env COPILOT_PROVIDER_TYPE=anthropic COPILOT_OFFLINE=true COPILOT_MODEL=scripted-model copilot --acp --allow-all-tools"
             clientprotocol_ssh_install: npm install -g @github/copilot
             clientprotocol_http_tools: "1"
             clientprotocol_model_base_url_env: COPILOT_PROVIDER_BASE_URL
@@ -124,9 +124,9 @@ jobs:
             install: npm install -g @github/copilot
             version_cmd: copilot --version
             source: "npm: @github/copilot (unpinned, installs latest)"
-            clientprotocol_command: "env COPILOT_PROVIDER_TYPE=anthropic COPILOT_OFFLINE=1 COPILOT_MODEL=claude-sonnet-4.5 copilot --acp --allow-all-tools"
-            clientprotocol_asking_command: "env COPILOT_PROVIDER_TYPE=anthropic COPILOT_OFFLINE=1 COPILOT_MODEL=claude-sonnet-4.5 copilot --acp"
-            clientprotocol_ssh_command: "env COPILOT_PROVIDER_TYPE=anthropic COPILOT_OFFLINE=1 COPILOT_MODEL=claude-sonnet-4.5 copilot --acp --allow-all-tools"
+            clientprotocol_command: "env COPILOT_PROVIDER_TYPE=anthropic COPILOT_OFFLINE=true COPILOT_MODEL=claude-sonnet-4.5 copilot --acp --allow-all-tools"
+            clientprotocol_asking_command: "env COPILOT_PROVIDER_TYPE=anthropic COPILOT_OFFLINE=true COPILOT_MODEL=claude-sonnet-4.5 copilot --acp"
+            clientprotocol_ssh_command: "env COPILOT_PROVIDER_TYPE=anthropic COPILOT_OFFLINE=true COPILOT_MODEL=claude-sonnet-4.5 copilot --acp --allow-all-tools"
             clientprotocol_ssh_install: npm install -g @github/copilot
             clientprotocol_http_tools: "1"
             clientprotocol_model_base_url_env: COPILOT_PROVIDER_BASE_URL
