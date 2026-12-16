@@ -8,7 +8,8 @@ Workspace root:
 
 Per-issue workspace path:
 
-- `<workspace.root>/<sanitized_issue_identifier>`
+- `<workspace.root>/<sanitized_issue_identifier>` in a deployment with one workflow.
+- `<workspace.root>/<workflow_identifier>/<sanitized_issue_identifier>` in a deployment with several workflows, so two workflows whose trackers number issues identically never share a workspace and one workflow's cleanup never reaches another's directory. The workflow identifier (Section 3.4) uses only characters allowed in a workspace key.
 
 Workspace persistence:
 

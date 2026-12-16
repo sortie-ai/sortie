@@ -89,7 +89,7 @@ A view across deployments is a hub, a separate process shipped in the same binar
 
 The order follows from the model. A scope must exist before anything binds to it, identity has to live at the coordinator before workers or a hub can authenticate, and the store backend is off the critical path because one coordinator needs no shared database.
 
-1. Several workflows in one coordinator. This means the process-level configuration layer, the scope tree with its default scope, the globally unique workflow identifier on every issue-keyed record, the single-writer guard on the SQLite file, an event loop per workflow so one team's slow tracker cannot stall another's dispatch, and first-load isolation so one bad workflow file does not stop the others from starting.
+1. Several workflows in one coordinator. This means the process-level configuration layer, the scope tree with its default scope, the globally unique workflow identifier on every issue-keyed record, the single-writer guard on the SQLite file, workspace paths that the workflow identifier namespaces so two workflows' issues with the same identifier never share a directory, an event loop per workflow so one team's slow tracker cannot stall another's dispatch, and first-load isolation so one bad workflow file does not stop the others from starting.
 2. Operator authentication at the coordinator, with credentials and sessions stored in the store and role bindings that name a scope from the first release, and transport protection, because a team deployment is reached over a network.
 3. Bootstrap of the first administrator, once per deployment.
 4. Service accounts with hashed tokens. Execution-host principals reuse their shape.
