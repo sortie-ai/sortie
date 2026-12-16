@@ -30,8 +30,8 @@ func init() {
 // protocol entry point of the same executable. The command is that entry
 // point alone, because a dispatch rule holds no command; every switch the
 // settings convert into rides in the args setting. It grants every tool
-// unless allowed_tools restricts them, turns no_custom_instructions into
-// its switch, and faults on a setting of the wrong type.
+// unless allowed_tools restricts them and faults on a setting of the wrong
+// type.
 func convertRetired(in registry.AgentConversionInput) (registry.AgentConversion, *registry.AgentConversionFault) {
 	settings := in.Settings
 	if settings == nil {
@@ -65,9 +65,6 @@ func convertRetired(in registry.AgentConversionInput) (registry.AgentConversion,
 	}
 	if pt.DisableBuiltinMCPs {
 		switches = append(switches, "--disable-builtin-mcps")
-	}
-	if pt.NoCustomInstructions {
-		switches = append(switches, "--no-custom-instructions")
 	}
 	if pt.Experimental {
 		switches = append(switches, "--experimental")
@@ -107,9 +104,8 @@ func convertRetired(in registry.AgentConversionInput) (registry.AgentConversion,
 // carriedKeys lists the settings keys the conversion consumed, which
 // includes a key whose value asks for nothing. no_custom_instructions and
 // mcp_config count as consumed only when they ask for nothing, so a value
-// that would change the run is reported as not carried: the runtime accepts
-// --no-custom-instructions over the protocol but withholds nothing. A key outside the list, max_autopilot_continues
-// among them, is never consumed.
+// that would change the run is reported as not carried. A key outside the
+// list, max_autopilot_continues among them, is never consumed.
 func carriedKeys(settings map[string]any) []string {
 	var carried []string
 	for _, key := range []string{"model", "effort", "agent", "allowed_tools", "denied_tools", "available_tools", "excluded_tools", "disable_builtin_mcps", "experimental"} {

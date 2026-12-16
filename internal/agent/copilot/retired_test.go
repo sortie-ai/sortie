@@ -14,8 +14,8 @@ import (
 )
 
 const (
-	topSwitchesText   = `["--model", "claude-haiku-4.5", "--reasoning-effort", "high", "--allow-all", "--deny-tool", "write", "--available-tools", "view", "--excluded-tools", "shell", "--disable-builtin-mcps", "--no-custom-instructions", "--experimental"]`
-	ruleSwitchesText  = `["--model", "gpt-5", "--reasoning-effort", "high", "--allow-all", "--deny-tool", "shell(git push)", "--available-tools", "view", "--excluded-tools", "shell", "--disable-builtin-mcps", "--no-custom-instructions", "--experimental"]`
+	topSwitchesText   = `["--model", "claude-haiku-4.5", "--reasoning-effort", "high", "--allow-all", "--deny-tool", "write", "--available-tools", "view", "--excluded-tools", "shell", "--disable-builtin-mcps", "--experimental"]`
+	ruleSwitchesText  = `["--model", "gpt-5", "--reasoning-effort", "high", "--allow-all", "--deny-tool", "shell(git push)", "--available-tools", "view", "--excluded-tools", "shell", "--disable-builtin-mcps", "--experimental"]`
 	retiredKind       = "copilot-cli"
 	protocolKind      = "agent-client-protocol"
 	convertedLaunch   = "copilot --acp"
@@ -136,7 +136,7 @@ func TestRetiredCopilotConvert(t *testing.T) {
 		{name: "list command stays a list", command: domain.AgentCommand{Argv: []string{"my copilot", "--x"}}, wantCommand: domain.AgentCommand{Argv: []string{"my copilot", "--x", "--acp"}}, wantArgs: []any{"--allow-all"}},
 		{name: "a spaced value stays one args element and out of the command", command: domain.AgentCommand{Line: "copilot-wrapper --x"}, settings: map[string]any{"denied_tools": "shell(git push)"}, wantCommand: domain.AgentCommand{Line: "copilot-wrapper --x --acp"}, wantArgs: []any{"--allow-all", "--deny-tool", "shell(git push)"}, wantCarried: []string{"denied_tools"}},
 		{name: "no_custom_instructions false asks for nothing", settings: map[string]any{"no_custom_instructions": false}, wantCommand: domain.AgentCommand{Line: acp}, wantArgs: []any{"--allow-all"}, wantDefault: "copilot", wantCarried: []string{"no_custom_instructions"}},
-		{name: "no_custom_instructions true adds the switch but is not carried", settings: map[string]any{"no_custom_instructions": true}, wantCommand: domain.AgentCommand{Line: acp}, wantArgs: []any{"--allow-all", "--no-custom-instructions"}, wantDefault: "copilot", wantCarried: nil},
+		{name: "no_custom_instructions true is not carried", settings: map[string]any{"no_custom_instructions": true}, wantCommand: domain.AgentCommand{Line: acp}, wantArgs: []any{"--allow-all"}, wantDefault: "copilot"},
 		{name: "model of the wrong type faults", settings: map[string]any{"model": 5}, wantFaultKey: "model"},
 	}
 
