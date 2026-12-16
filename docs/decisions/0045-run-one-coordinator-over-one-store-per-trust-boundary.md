@@ -73,7 +73,7 @@ Every store enforces a single writer. On SQLite the active coordinator holds an 
 
 Processes that open the store besides the coordinator are readers. When this decision was taken they were the `sortie stats` command and the tool server the agent runtime launches (`sortie mcp-server`), which served the session tools and opened the store read-only by path. Both work on either backend and never become a writer. They never take the writer lock or the lease. On SQLite they open the file read-only, and on PostgreSQL they connect with read-only access.
 
-The supported way to move a deployment from SQLite to PostgreSQL is an offline copy. The operator stops the coordinator, copies the SQLite store into an empty PostgreSQL database in one transaction that verifies row counts and checksums, and then starts the coordinator with PostgreSQL selected. Nothing writes both stores at once, and no online migration exists.
+The supported way to move a deployment from SQLite to PostgreSQL is an offline copy. The operator stops the coordinator, copies the SQLite store into an empty PostgreSQL database in one transaction that verifies row counts and checksums, and then starts the coordinator with PostgreSQL selected. Nothing writes both stores at once, and no online migration exists. On PostgreSQL, state that a SQLite deployment keeps in files beside its database, such as the last accepted price tables, lives in the store, so a standby finds it after takeover.
 
 ### Growth past one coordinator
 
