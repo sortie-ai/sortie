@@ -152,7 +152,8 @@
                         "event": {
                           "const": "change"
                         }
-                      }
+                      },
+                      "title": "change"
                     },
                     {
                       "properties": {
@@ -165,7 +166,8 @@
                         "event": {
                           "const": "heartbeat"
                         }
-                      }
+                      },
+                      "title": "heartbeat"
                     },
                     {
                       "properties": {
@@ -178,7 +180,8 @@
                         "event": {
                           "const": "agent_event"
                         }
-                      }
+                      },
+                      "title": "agent_event"
                     },
                     {
                       "properties": {
@@ -191,7 +194,8 @@
                         "event": {
                           "const": "run_ended"
                         }
-                      }
+                      },
+                      "title": "run_ended"
                     },
                     {
                       "properties": {
@@ -204,7 +208,8 @@
                         "event": {
                           "const": "reset"
                         }
-                      }
+                      },
+                      "title": "reset"
                     }
                   ],
                   "properties": {

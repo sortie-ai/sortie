@@ -569,10 +569,15 @@ func (c *contract) content(response apiResponse) (map[string]any, error) {
 			}
 			data = node.schema
 		}
-		alternatives[i] = map[string]any{"properties": map[string]any{
-			"event": map[string]any{"const": event.name},
-			"data":  map[string]any{"contentMediaType": "application/json", "contentSchema": data},
-		}}
+		// The compatibility check pairs alternatives across versions by title;
+		// untitled ones that change in the same release read as removals.
+		alternatives[i] = map[string]any{
+			"title": event.name,
+			"properties": map[string]any{
+				"event": map[string]any{"const": event.name},
+				"data":  map[string]any{"contentMediaType": "application/json", "contentSchema": data},
+			},
+		}
 	}
 	text := map[string]any{"type": "string"}
 	return map[string]any{"text/event-stream": map[string]any{"itemSchema": map[string]any{
