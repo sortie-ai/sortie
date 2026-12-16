@@ -219,7 +219,7 @@ The decision is satisfied when all of the following hold:
 2. Every construct the profile bans fails load with an error naming it, and every kind-check rule has a template that fails it.
 3. A property test renders every checked template against the full and bare synthetic events for every case and finds no error and no empty result, and a mutation that breaks the check makes it fail.
 4. A `tracker_comment` template naming `run` or any name outside the public view fails load, and the public synthetic event holds none of those values.
-5. `plural` returns the CLDR forms for `en`, `de`, `ru`, `uk`, `pl`, and `ar` on a table of counts, and a missing or surplus category fails load.
+5. `plural` returns the CLDR forms for `en`, `de`, `ru`, `uk`, `pl`, and `ar` on a table of counts, and a missing required category, a name that is not a CLDR cardinal category, or a duplicate category fails load, while a category the locale selects only above 1000, such as `many` in French, is accepted.
 6. Slack output escapes values and leaves literal text alone, `sortie.default` is inserted unescaped, and the Discord payload holds exactly the listed ids and no `parse` key when `allowed_mentions` is set.
 7. Output past the ceiling is cut on a rune boundary, and the Telegram and Discord cuts still apply after it.
 8. A hot reload with a bad template keeps the previous configuration, and the sidecar with a broken `agent.message` template starts, registers its tools, and sends the built-in text with one warning.
