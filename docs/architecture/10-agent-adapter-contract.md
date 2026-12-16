@@ -560,7 +560,7 @@ Each function is total: a checked call cannot fail. Each is part of the contract
 
 **Escaping, mentions, and limits.**
 
-- An action's output is always a value. On `slack` it has `&`, `<`, and `>` replaced by their entities, and the template's literal text is untouched, so `<!here>` and `<@U012AB3CD>` written in the template work and no value can inject markup. On `telegram`, `discord`, and `tracker_comment` a value is inserted as written.
+- An action's output is always a value. On `slack` it has `&`, `<`, and `>` replaced by their entities, and the template's literal text is untouched, so `<!here>` and `<@U012AB3CD>` written in the template work and no value can inject a mention, a link, or any other angle-bracket sequence. Slack's visual styles (`*`, `_`, `~`, and backticks) have no escape in message text, so a value can still change its own styling. On `telegram`, `discord`, and `tracker_comment` a value is inserted as written.
 - A mention is literal text in the destination's syntax. On `discord`, an entry without `allowed_mentions` sends an empty `parse` list, so no mention pings. An entry with `allowed_mentions` sends its `users` and `roles` lists and no `parse` key, because Discord rejects `parse` beside either list, so only the listed ids ping. On `tracker_comment` a mention is plain text and the tracker decides whether it notifies anyone.
 - Template output is bounded at 16384 bytes of UTF-8, `sortie.default` included. The writer stops at the bound on a rune boundary with no marker and no error. The transport cuts of each kind apply after the bound and are unchanged.
 
