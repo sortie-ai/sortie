@@ -69,11 +69,13 @@ type openAPIInfo struct {
 }
 
 type openAPIOperation struct {
-	Tags        []string       `json:"tags"`
-	Summary     string         `json:"summary"`
-	Description string         `json:"description"`
-	Parameters  []any          `json:"parameters,omitempty"`
-	Responses   map[string]any `json:"responses"`
+	Tags           []string       `json:"tags"`
+	Summary        string         `json:"summary"`
+	Description    string         `json:"description"`
+	Parameters     []any          `json:"parameters,omitempty"`
+	Responses      map[string]any `json:"responses"`
+	Deprecated     bool           `json:"deprecated,omitempty"`
+	StabilityLevel string         `json:"x-stability-level,omitempty"`
 }
 
 type openAPIServer struct {
@@ -126,6 +128,13 @@ var contractEnums = map[reflect.Type]map[string][]string{
 var contractNeverNull = map[reflect.Type][]string{
 	reflect.TypeFor[stateResponse](): {"rate_limits"},
 }
+
+// contractDeprecated lists JSON member names per Go type. Members come from
+// types, not route rows, so a member's deprecation lives beside the type's
+// other per-member tables.
+var contractDeprecated = map[reflect.Type][]string{}
+
+const notYetStableSentence = "This route is not yet stable and may change in any release."
 
 var dateTime = contractNode{"string", map[string]any{"type": "string", "format": "date-time"}}
 
@@ -499,6 +508,11 @@ func (c *contract) schemas() map[string]any {
 		properties, required := map[string]any{}, []string{}
 		for _, m := range members {
 			properties[m.name] = m.node.schema
+			if slices.Contains(contractDeprecated[c.goTypes[name]], m.name) {
+				marked := maps.Clone(m.node.schema)
+				marked["deprecated"] = true
+				properties[m.name] = marked
+			}
 			if !m.optional {
 				required = append(required, m.name)
 			}
@@ -531,6 +545,9 @@ func operationParameters(route apiRoute, path string) ([]any, error) {
 			if param.description != "" {
 				parameter["description"] = param.description
 			}
+			if param.deprecated {
+				parameter["deprecated"] = true
+			}
 			parameters = append(parameters, parameter)
 		}
 	}
@@ -552,10 +569,15 @@ func (c *contract) content(response apiResponse) (map[string]any, error) {
 			}
 			data = node.schema
 		}
-		alternatives[i] = map[string]any{"properties": map[string]any{
-			"event": map[string]any{"const": event.name},
-			"data":  map[string]any{"contentMediaType": "application/json", "contentSchema": data},
-		}}
+		// The compatibility check pairs alternatives across versions by title;
+		// untitled ones that change in the same release read as removals.
+		alternatives[i] = map[string]any{
+			"title": event.name,
+			"properties": map[string]any{
+				"event": map[string]any{"const": event.name},
+				"data":  map[string]any{"contentMediaType": "application/json", "contentSchema": data},
+			},
+		}
 	}
 	text := map[string]any{"type": "string"}
 	return map[string]any{"text/event-stream": map[string]any{"itemSchema": map[string]any{
@@ -566,7 +588,34 @@ func (c *contract) content(response apiResponse) (map[string]any, error) {
 	}}}, nil
 }
 
+func (c *contract) checkDeprecated() error {
+	byName := func(a, b reflect.Type) int { return strings.Compare(a.String(), b.String()) }
+	for _, t := range slices.SortedFunc(maps.Keys(contractDeprecated), byName) {
+		var schemaNames []string
+		for schemaName, goType := range c.goTypes {
+			if goType == t {
+				schemaNames = append(schemaNames, schemaName)
+			}
+		}
+		if len(schemaNames) == 0 {
+			return fmt.Errorf("contractDeprecated names %s, which no schema of the contract is generated from", t)
+		}
+		for _, memberName := range contractDeprecated[t] {
+			found := slices.ContainsFunc(schemaNames, func(schemaName string) bool {
+				return slices.ContainsFunc(c.members[schemaName], func(m contractMember) bool { return m.name == memberName })
+			})
+			if !found {
+				return fmt.Errorf("contractDeprecated names member %q of %s, which the contract lacks", memberName, t)
+			}
+		}
+	}
+	return nil
+}
+
 func (c *contract) openAPI(routes []apiRoute) ([]byte, error) {
+	if err := c.checkDeprecated(); err != nil {
+		return nil, err
+	}
 	paths := map[string]any{}
 	for _, route := range routes {
 		path := strings.TrimPrefix(route.pattern, route.method+" ")
@@ -585,7 +634,16 @@ func (c *contract) openAPI(routes []apiRoute) ([]byte, error) {
 			}
 			responses[strconv.Itoa(response.status)] = map[string]any{"description": http.StatusText(response.status), "content": content}
 		}
-		operation := openAPIOperation{Tags: []string{route.tag}, Summary: route.summary, Description: route.description, Parameters: parameters, Responses: responses}
+		description, stability := route.description, ""
+		if route.unstable {
+			description += "\n\n" + notYetStableSentence
+			stability = "alpha"
+		}
+		operation := openAPIOperation{
+			Tags: []string{route.tag}, Summary: route.summary, Description: description,
+			Parameters: parameters, Responses: responses,
+			Deprecated: route.deprecated, StabilityLevel: stability,
+		}
 		item, ok := paths[path].(map[string]any)
 		if !ok {
 			item = map[string]any{}

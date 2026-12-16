@@ -168,8 +168,12 @@ generate-check: ## Verify wire_gen.go matches what the generator emits, without 
 		exit 1; \
 	fi
 
+.PHONY: openapi-compat
+openapi-compat: ## Fail on an incompatible change to docs/openapi.json since the latest release tag
+	@scripts/openapi-compat.sh
+
 .PHONY: check
-check: lint lint-no-tests lint-gopls lint-shell lint-docs test test-shell generate-check ui-check lint-tools lint-tools-no-tests test-tools ## Run the CI gates; shell lint covers all tracked scripts
+check: lint lint-no-tests lint-gopls lint-shell lint-docs test test-shell generate-check openapi-compat ui-check lint-tools lint-tools-no-tests test-tools ## Run the CI gates; shell lint covers all tracked scripts
 
 .PHONY: tidy
 tidy: ## Tidy go.sum and prune stale entries from go.mod
