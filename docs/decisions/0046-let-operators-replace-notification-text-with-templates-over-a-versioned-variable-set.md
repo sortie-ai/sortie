@@ -154,7 +154,7 @@ The public view is the common values, the event's own values, and `agent_text` w
 
 The template check lives in the route layer's destination check, which startup, hot reload, and `sortie validate` already call. It covers every entry that carries `templates` or `locale`, including an entry that receives only `agent.message`, which the main process never builds for delivery. It does not live in the notifier constructor the `sortie mcp-server` sidecar shares, and it does not live in configuration construction, which the sidecar also runs. The configuration parser lets `templates` and `locale` through on every kind and reads neither, including on `tracker_comment`, which rejected every key but `kind` and `events`.
 
-At load each entry is checked in this order, and the first failure aborts the load with an error that names the entry, the event, the case, and the line inside the template, with the column for every mistake but a syntax error, because the standard parser reports a syntax error by line alone, and that lists the names on offer:
+At load each entry is checked in this order, and the first failure aborts the load with an error that names the entry, the event, and the case, gives the line inside the template for a mistake at a place in the template text, with the column for every such mistake but a syntax error, because the standard parser reports a syntax error by line alone, and that lists the names on offer:
 
 1. The entry, event, case, and `locale` rules hold. They run before any template is parsed, because the kind check resolves names against the view of one event and case.
 2. The source of each template parses, and every construct is allowed.
@@ -198,7 +198,7 @@ The design departs from those precedents in one place on purpose. Their defaults
 ### Positive
 
 - An operator words any message, including its branches, lists, and plurals, in their own language, and writes mentions in the destination's syntax.
-- A template mistake the check can see is a load error with a line, and with a column for every mistake but a syntax error. A mistake that only a rare mix of values exposes sends the built-in text. Neither is a failed delivery or a lost agent tool.
+- A template mistake the check can see is a load error, with a line, and a column except for a syntax error, when the mistake sits at a place in the template text. A mistake that only a rare mix of values exposes sends the built-in text. Neither is a failed delivery or a lost agent tool.
 - No value Sortie derives from its own state and supplies to a public comment holds run identity or error text, whatever a template says, and the agent's statement is published as the built-in comment publishes it, and the rule lives in the view builder and in the built-in public rendering.
 - A rename of a Go field never reaches an operator, and the contract grows by addition under a mechanical comparison.
 - Every existing configuration sends the text it sent before.
