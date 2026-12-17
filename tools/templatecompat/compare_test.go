@@ -115,6 +115,19 @@ func TestCompare(t *testing.T) {
 	}
 }
 
+func TestCompareNewCaseSkipsValueOldCasesOfferWithDifferentKinds(t *testing.T) {
+	t.Parallel()
+
+	old := baseListing()
+	old.Events[1].Cases[1].Values = []render.ListingValue{{Name: "text", Kind: "int"}}
+	current := baseListing()
+	current.Events[1].Cases = append(old.Events[1].Cases, render.ListingCase{Case: "c"})
+
+	if got := compare(old, current); len(got) != 0 {
+		t.Errorf("compare() = %q, want no differences", got)
+	}
+}
+
 func TestFindings(t *testing.T) {
 	t.Parallel()
 

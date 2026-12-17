@@ -186,7 +186,7 @@ func offeredByEveryOldCase(old render.ListingEvent) []render.ListingValue {
 	for _, v := range old.Cases[0].Values {
 		inEvery := true
 		for _, c := range old.Cases[1:] {
-			if _, ok := findValue(c.Values, v.Name); !ok {
+			if kept, ok := findValue(c.Values, v.Name); !ok || kept.Kind != v.Kind {
 				inEvery = false
 				break
 			}
