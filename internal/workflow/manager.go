@@ -151,8 +151,11 @@ func NewManager(path string, logger *slog.Logger, opts ...ManagerOption) (*Manag
 		o(m)
 	}
 
-	digest := m.contentDigest()
-	cfg, tmpl, index, rates, err := m.loadPipeline()
+	wf, err := Load(m.path)
+	if err != nil {
+		return nil, err
+	}
+	cfg, tmpl, index, rates, err := m.loadPipeline(wf)
 	if err != nil {
 		return nil, err
 	}
@@ -169,7 +172,7 @@ func NewManager(path string, logger *slog.Logger, opts ...ManagerOption) (*Manag
 	m.currentRates = rates
 	m.mu.Lock()
 	m.recordLoadLocked(nil)
-	m.countPromotionLocked(digest)
+	m.countPromotionLocked(wf.digest)
 	m.mu.Unlock()
 	return m, nil
 }
@@ -260,13 +263,6 @@ func (m *Manager) LoadGeneration() uint64 {
 	return m.loadGeneration
 }
 
-// contentDigest returns the digest of the workflow file as it is now. An
-// unreadable file yields the digest of nothing, and its load fails anyway.
-func (m *Manager) contentDigest() [sha256.Size]byte {
-	raw, _ := os.ReadFile(m.path) //nolint:gosec // G304: path is the user-configured workflow file location
-	return sha256.Sum256(raw)
-}
-
 // countPromotionLocked advances the load generation when digest differs from
 // the one last promoted. The caller MUST hold m.mu for writing.
 func (m *Manager) countPromotionLocked(digest [sha256.Size]byte) {
@@ -353,8 +349,12 @@ func (m *Manager) load() (rejected bool, err error) {
 	m.promoteMu.Lock()
 	defer m.promoteMu.Unlock()
 
-	digest := m.contentDigest()
-	cfg, tmpl, index, rates, err := m.loadPipeline()
+	wf, err := Load(m.path)
+	if err != nil {
+		m.recordFailure(err)
+		return false, err
+	}
+	cfg, tmpl, index, rates, err := m.loadPipeline(wf)
 	if err != nil {
 		m.recordFailure(err)
 		return false, err
@@ -374,7 +374,7 @@ func (m *Manager) load() (rejected bool, err error) {
 	m.currentRates = rates
 	m.lastLoadErr = nil
 	m.recordLoadLocked(nil)
-	m.countPromotionLocked(digest)
+	m.countPromotionLocked(wf.digest)
 	m.mu.Unlock()
 
 	if m.downloader != nil {
@@ -538,12 +538,7 @@ func (m *Manager) reload() {
 // absolute path (empty key holds the body template), and the price rates.
 // On any error the caller retains the previous values and surfaces the
 // error via [Manager.LastLoadError].
-func (m *Manager) loadPipeline() (config.ServiceConfig, *prompt.Template, map[string]*prompt.Template, *pricing.Rates, error) {
-	wf, err := Load(m.path)
-	if err != nil {
-		return config.ServiceConfig{}, nil, nil, nil, err
-	}
-
+func (m *Manager) loadPipeline(wf Workflow) (config.ServiceConfig, *prompt.Template, map[string]*prompt.Template, *pricing.Rates, error) {
 	cfg, err := config.NewServiceConfig(wf.Config,
 		config.WithRetiredAgents(m.retiredAgents),
 		config.WithLiteralSettings(m.literalSettings))
