@@ -46,6 +46,14 @@ func TestCompare(t *testing.T) {
 		{name: "shrunk closed set", mutate: func(l *render.Listing) { l.Common[0].Values = []string{"info"} }, want: "error"},
 		{name: "newly closed set", mutate: func(l *render.Listing) { l.Common[1].Values = []string{"x"} }, want: "common.note"},
 		{name: "newly possibly empty", mutate: func(l *render.Listing) { l.Common[1].MayBeEmpty = true }, want: "common.note"},
+		{name: "newly operator-only", mutate: func(l *render.Listing) { l.Common[1].OperatorOnly = true }, want: "common.note"},
+		{
+			name: "new case changing the kind of a value every old case offered",
+			mutate: func(l *render.Listing) {
+				l.Events[1].Cases = append(l.Events[1].Cases, render.ListingCase{Case: "c", Values: []render.ListingValue{{Name: "text", Kind: "int"}}})
+			},
+			want: "agent.message:c.text",
+		},
 		{
 			name: "new case lacking a value every old case offered",
 			mutate: func(l *render.Listing) {
@@ -78,6 +86,10 @@ func TestCompare(t *testing.T) {
 		{name: "grown closed set", mutate: func(l *render.Listing) { l.Common[0].Values = append(l.Common[0].Values, "warn") }},
 		{name: "added event", mutate: func(l *render.Listing) {
 			l.Events = append(l.Events, render.ListingEvent{Event: "run.started"})
+		}},
+		{name: "event gained cases that keep its values", mutate: func(l *render.Listing) {
+			l.Events[0].Cases = []render.ListingCase{{Case: "x", Values: l.Events[0].Values}}
+			l.Events[0].Values = nil
 		}},
 	}
 

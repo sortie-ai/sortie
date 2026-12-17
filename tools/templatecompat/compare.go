@@ -101,6 +101,9 @@ func compareValue(path string, old, current render.ListingValue) []string {
 	if current.MayBeEmpty && !old.MayBeEmpty {
 		out = append(out, fmt.Sprintf("made %s possibly empty", path))
 	}
+	if current.OperatorOnly && !old.OperatorOnly {
+		out = append(out, fmt.Sprintf("made %s operator-only", path))
+	}
 	return append(out, compareValues(path, old.Members, current.Members)...)
 }
 
@@ -152,7 +155,7 @@ func compareEvent(old, current render.ListingEvent) []string {
 		}
 		out = append(out, compareValues(path, oc.Values, current.Cases[i].Values)...)
 	}
-	if len(old.Cases) == 0 {
+	if len(old.Cases) == 0 && len(current.Cases) == 0 {
 		out = append(out, compareValues(event, old.Values, current.Values)...)
 	}
 	offered := offeredByEveryOldCase(old)
@@ -160,10 +163,14 @@ func compareEvent(old, current render.ListingEvent) []string {
 		if slices.ContainsFunc(old.Cases, func(oc render.ListingCase) bool { return oc.Case == c.Case }) {
 			continue
 		}
+		path := event + ":" + c.Case
 		for _, v := range offered {
-			if _, ok := findValue(c.Values, v.Name); !ok {
-				out = append(out, fmt.Sprintf("added case %s:%s without %s", event, c.Case, v.Name))
+			kept, ok := findValue(c.Values, v.Name)
+			if !ok {
+				out = append(out, fmt.Sprintf("added case %s without %s", path, v.Name))
+				continue
 			}
+			out = append(out, compareValue(path+"."+v.Name, v, kept)...)
 		}
 	}
 	return out
