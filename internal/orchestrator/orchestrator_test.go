@@ -88,6 +88,8 @@ func (s *stubWorkflowManager) WorkflowAbsPath() string {
 
 func (s *stubWorkflowManager) LoadStatus() workflow.LoadStatus { return workflow.LoadStatus{} }
 
+func (s *stubWorkflowManager) LoadGeneration() uint64 { return 0 }
+
 func (s *stubWorkflowManager) Rates() *pricing.Rates { return nil }
 
 func (s *stubWorkflowManager) setConfig(cfg config.ServiceConfig) {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -1004,7 +1005,7 @@ func TestEmitDiagsJSONFallback(t *testing.T) {
 		{Severity: "error", Check: "tracker.kind", Message: "tracker kind is required"},
 	}
 	var stderr bytes.Buffer
-	emitDiags(errWriter{err: fmt.Errorf("disk full")}, &stderr, "json", diags, nil)
+	emitDiags(errWriter{err: fmt.Errorf("disk full")}, &stderr, "json", diags, nil, nil)
 
 	got := stderr.String()
 	if !strings.Contains(got, "tracker.kind") {
@@ -4422,6 +4423,227 @@ Do {{ .issue.title }}.
 			hasDiag := slices.ContainsFunc(out.Errors, func(d validateDiag) bool { return d.Check == "config.notifications[0]" })
 			if hasDiag != tt.wantDiag || out.Valid == tt.wantDiag {
 				t.Errorf("validateOutput (Valid, config.notifications[0] diagnostic) = (%v, %v), want (%v, %v)", out.Valid, hasDiag, !tt.wantDiag, tt.wantDiag)
+			}
+		})
+	}
+}
+
+const (
+	slackFailedTemplate = `  - kind: slack
+    webhook_url: "https://hooks.slack.com/services/T000/B000/xxxx"
+    events: [session.failed, session.stopped, escalation.ci_failure]
+    templates:
+      session.failed: "failed:{{ .severity }}:{{ duration .elapsed_seconds }}"
+`
+	trackerCommentFailedTemplate = `  - kind: tracker_comment
+    events: [session.failed]
+    templates:
+      session.failed: "failed:{{ .severity }}:{{ duration .elapsed_seconds }}"
+`
+)
+
+func runValidateNotifications(t *testing.T, entries string, args ...string) (code int, stdout, stderr string) {
+	t.Helper()
+	wfPath := writeCustomWorkflowFile(t, t.TempDir(), []byte(`---
+tracker:
+  kind: file
+  active_states:
+    - To Do
+  terminal_states:
+    - Done
+agent:
+  kind: mock
+notifications:
+`+entries+`---
+Do {{ .issue.title }}.
+`))
+
+	var out, errOut bytes.Buffer
+	code = run(context.Background(), append([]string{"validate"}, append(args, wfPath)...), &out, &errOut)
+	return code, out.String(), errOut.String()
+}
+
+func TestValidateNotificationTemplates(t *testing.T) {
+	t.Parallel()
+
+	type renderWant struct {
+		destination string
+		kind        string
+		profile     string
+		text        *regexp.Regexp
+	}
+	failedText := regexp.MustCompile(`^failed:(info|warning|critical):[1-9][0-9hms]*$`)
+	bareText := regexp.MustCompile(`^failed:(info|warning|critical):0s$`)
+
+	tests := []struct {
+		name        string
+		entries     string
+		render      string
+		wantCode    int
+		wantErrors  []string
+		wantMessage *regexp.Regexp
+		wantWarning string
+		wantRenders []renderWant
+	}{
+		{
+			name:        "unknown name names the entry, event, position, and names on offer",
+			entries:     strings.Replace(slackFailedTemplate, ".severity", ".sesion_id", 1),
+			wantCode:    1,
+			wantErrors:  []string{"config.notifications[0].templates[session.failed]"},
+			wantMessage: regexp.MustCompile(`line \d+, column \d+.*sesion_id.*elapsed_seconds`),
+		},
+		{
+			name:       "error on the second entry names that entry",
+			entries:    slackFailedTemplate + strings.Replace(trackerCommentFailedTemplate, ".severity", ".run", 1),
+			wantCode:   1,
+			wantErrors: []string{"config.notifications[1].templates[session.failed]"},
+		},
+		{
+			name:        "error renders nothing",
+			entries:     slackFailedTemplate + "reactions:\n  label_commands:\n    provider: not-a-real-adapter\n",
+			render:      "session.failed",
+			wantCode:    1,
+			wantErrors:  []string{"scm_adapter"},
+			wantRenders: []renderWant{},
+		},
+		{
+			name:        "session.stopped template without agent_text warns and stays valid",
+			entries:     strings.Replace(slackFailedTemplate, `      session.failed:`, "      session.stopped: \"stopped {{ .stop_reason }}\"\n      session.failed:", 1),
+			wantWarning: "notifications[0].templates[session.stopped].agent_text",
+		},
+		{
+			name:     "session.failed render covers every destination, full then bare",
+			entries:  slackFailedTemplate + trackerCommentFailedTemplate,
+			render:   "session.failed",
+			wantCode: 0,
+			wantRenders: []renderWant{
+				{destination: "notifications[0]", kind: "slack", profile: "full", text: failedText},
+				{destination: "notifications[0]", kind: "slack", profile: "bare", text: bareText},
+				{destination: "notifications[1]", kind: "tracker_comment", profile: "full", text: failedText},
+				{destination: "notifications[1]", kind: "tracker_comment", profile: "bare", text: bareText},
+			},
+		},
+		{
+			name:        "unknown event is an args error",
+			entries:     slackFailedTemplate,
+			render:      "session.nope",
+			wantCode:    1,
+			wantErrors:  []string{"args"},
+			wantRenders: []renderWant{},
+		},
+		{
+			name:        "unknown case is an args error",
+			entries:     slackFailedTemplate,
+			render:      "escalation.ci_failure:nope",
+			wantCode:    1,
+			wantErrors:  []string{"args"},
+			wantRenders: []renderWant{},
+		},
+		{
+			name:        "case on an event without cases is an args error",
+			entries:     slackFailedTemplate,
+			render:      "session.failed:exhausted",
+			wantCode:    1,
+			wantErrors:  []string{"args"},
+			wantRenders: []renderWant{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			args := []string{"--format", "json"}
+			if tt.render != "" {
+				args = append(args, "--render", tt.render)
+			}
+
+			code, stdout, stderr := runValidateNotifications(t, tt.entries, args...)
+
+			if code != tt.wantCode {
+				t.Fatalf("run(validate %v) = %d, want %d; stdout: %s stderr: %s", args, code, tt.wantCode, stdout, stderr)
+			}
+			var out validateOutput
+			if err := json.Unmarshal([]byte(stdout), &out); err != nil {
+				t.Fatalf("json.Unmarshal(%q): %v", stdout, err)
+			}
+			if gotErrors := diagChecks(out.Errors); !slices.Equal(gotErrors, tt.wantErrors) {
+				t.Errorf("validate %v error checks = %v, want %v", args, gotErrors, tt.wantErrors)
+			}
+			if tt.wantMessage != nil && !tt.wantMessage.MatchString(out.Errors[0].Message) {
+				t.Errorf("validate %v error message = %q, want it to match %q", args, out.Errors[0].Message, tt.wantMessage)
+			}
+			if tt.wantWarning != "" && !slices.Contains(diagChecks(out.Warnings), tt.wantWarning) {
+				t.Errorf("validate %v warning checks = %v, want %q", args, diagChecks(out.Warnings), tt.wantWarning)
+			}
+			if tt.render == "" {
+				if out.Renders != nil {
+					t.Errorf("validate %v renders = %v, want absent without --render", args, out.Renders)
+				}
+				return
+			}
+			if out.Renders == nil || len(out.Renders) != len(tt.wantRenders) {
+				t.Fatalf("validate %v renders = %+v, want %d entries", args, out.Renders, len(tt.wantRenders))
+			}
+			for i, want := range tt.wantRenders {
+				got := out.Renders[i]
+				if got.Destination != want.destination || got.Kind != want.kind || got.Profile != want.profile || got.Event != tt.render || got.Case != "" || !want.text.MatchString(got.Text) {
+					t.Errorf("validate %v renders[%d] = %+v, want destination %q kind %q profile %q event %q no case text matching %q", args, i, got, want.destination, want.kind, want.profile, tt.render, want.text)
+				}
+			}
+		})
+	}
+}
+
+func TestValidateRenderTextFormat(t *testing.T) {
+	t.Parallel()
+
+	const slackHead = `  - kind: slack
+    webhook_url: "https://hooks.slack.com/services/T000/B000/xxxx"
+    events: [session.failed, escalation.ci_failure]
+    templates:
+`
+	tests := []struct {
+		name       string
+		entries    string
+		render     string
+		wantStdout string
+	}{
+		{
+			name:       "event without cases omits the case",
+			entries:    slackHead + "      session.failed: sent\n",
+			render:     "session.failed",
+			wantStdout: "notifications[0].templates[session.failed] slack full\nsent\n\nnotifications[0].templates[session.failed] slack bare\nsent\n\n",
+		},
+		{
+			name:    "plain string on an event with cases renders every case",
+			entries: slackHead + "      escalation.ci_failure: sent\n",
+			render:  "escalation.ci_failure",
+			wantStdout: "notifications[0].templates[escalation.ci_failure][exhausted] slack full\nsent\n\n" +
+				"notifications[0].templates[escalation.ci_failure][exhausted] slack bare\nsent\n\n" +
+				"notifications[0].templates[escalation.ci_failure][triage] slack full\nsent\n\n" +
+				"notifications[0].templates[escalation.ci_failure][triage] slack bare\nsent\n\n",
+		},
+		{
+			name:    "named case renders that case only",
+			entries: slackHead + "      escalation.ci_failure: sent\n",
+			render:  "escalation.ci_failure:triage",
+			wantStdout: "notifications[0].templates[escalation.ci_failure][triage] slack full\nsent\n\n" +
+				"notifications[0].templates[escalation.ci_failure][triage] slack bare\nsent\n\n",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			code, stdout, stderr := runValidateNotifications(t, tt.entries, "--render", tt.render)
+
+			if code != 0 {
+				t.Fatalf("run(validate --render %s) = %d, want 0; stderr: %s", tt.render, code, stderr)
+			}
+			if stdout != tt.wantStdout {
+				t.Errorf("run(validate --render %s) stdout = %q, want %q", tt.render, stdout, tt.wantStdout)
 			}
 		})
 	}

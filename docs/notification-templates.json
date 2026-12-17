@@ -1,0 +1,691 @@
+{
+  "view_version": 1,
+  "cldr_version": "32",
+  "entry_keys": [
+    "locale",
+    "templates"
+  ],
+  "named_templates": [
+    "sortie.default"
+  ],
+  "constructs": [
+    "and",
+    "break",
+    "comment",
+    "continue",
+    "else",
+    "field",
+    "if",
+    "not",
+    "or",
+    "range",
+    "root",
+    "template",
+    "text",
+    "trim",
+    "with"
+  ],
+  "functions": [
+    {
+      "name": "duration",
+      "signature": "duration <float seconds>"
+    },
+    {
+      "name": "usd",
+      "signature": "usd <float usd>"
+    },
+    {
+      "name": "join",
+      "signature": "join <list of string> <string literal>"
+    },
+    {
+      "name": "plural",
+      "signature": "plural <int> (<category literal> <form>)..."
+    },
+    {
+      "name": "select",
+      "signature": "select <string> (<key literal> <form>)... \"other\" <form>"
+    }
+  ],
+  "common": [
+    {
+      "name": "event",
+      "kind": "string",
+      "description": "The event type"
+    },
+    {
+      "name": "severity",
+      "kind": "string",
+      "values": [
+        "info",
+        "warning",
+        "critical"
+      ],
+      "description": "The severity of the event"
+    },
+    {
+      "name": "issue",
+      "kind": "string",
+      "description": "The display form of the issue identifier"
+    }
+  ],
+  "operator_only": [
+    {
+      "name": "run",
+      "kind": "object",
+      "members": [
+        {
+          "name": "session_id",
+          "kind": "string",
+          "may_be_empty": true,
+          "description": "The session identifier, empty until one is accepted"
+        },
+        {
+          "name": "dispatch_id",
+          "kind": "string",
+          "may_be_empty": true,
+          "description": "The dispatch identifier, empty on an event no dispatch produced"
+        },
+        {
+          "name": "attempt",
+          "kind": "int",
+          "description": "The retry or continuation attempt, 0 on the first run"
+        },
+        {
+          "name": "has_attempt",
+          "kind": "bool",
+          "description": "Whether the notification carries an attempt"
+        },
+        {
+          "name": "agent",
+          "kind": "string",
+          "may_be_empty": true,
+          "description": "The dispatch-frozen agent kind, empty when none is resolved"
+        },
+        {
+          "name": "source",
+          "kind": "string",
+          "may_be_empty": true,
+          "description": "The Sortie instance, the host name by default, empty when the host name is unknown"
+        },
+        {
+          "name": "sent_at",
+          "kind": "string",
+          "description": "The send time"
+        },
+        {
+          "name": "chain_id",
+          "kind": "string",
+          "may_be_empty": true,
+          "description": "The stage chain identifier, empty except on a stage event"
+        }
+      ],
+      "description": "The run that produced the event"
+    }
+  ],
+  "events": [
+    {
+      "event": "session.started"
+    },
+    {
+      "event": "session.completed",
+      "values": [
+        {
+          "name": "elapsed_seconds",
+          "kind": "float",
+          "unit": "seconds",
+          "description": "Run time"
+        },
+        {
+          "name": "turns",
+          "kind": "int",
+          "description": "Turns taken"
+        },
+        {
+          "name": "retry_scheduled",
+          "kind": "bool",
+          "description": "The issue is re-queued"
+        }
+      ]
+    },
+    {
+      "event": "session.stopped",
+      "values": [
+        {
+          "name": "elapsed_seconds",
+          "kind": "float",
+          "unit": "seconds",
+          "description": "Run time"
+        },
+        {
+          "name": "turns",
+          "kind": "int",
+          "description": "Turns taken"
+        },
+        {
+          "name": "stop_reason",
+          "kind": "string",
+          "values": [
+            "blocked",
+            "needs-human-review",
+            "no-change-needed"
+          ],
+          "description": "The soft stop the agent signaled"
+        },
+        {
+          "name": "agent_text",
+          "kind": "string",
+          "may_be_empty": true,
+          "description": "The agent's statement, masked of registered secrets, empty when the agent gave none"
+        }
+      ]
+    },
+    {
+      "event": "session.failed",
+      "values": [
+        {
+          "name": "elapsed_seconds",
+          "kind": "float",
+          "unit": "seconds",
+          "description": "Run time"
+        },
+        {
+          "name": "retry_scheduled",
+          "kind": "bool",
+          "description": "The issue is re-queued"
+        },
+        {
+          "name": "next_attempt",
+          "kind": "int",
+          "description": "The scheduled attempt, 0 when no retry is scheduled"
+        }
+      ]
+    },
+    {
+      "event": "escalation.ci_failure",
+      "cases": [
+        {
+          "case": "exhausted",
+          "values": [
+            {
+              "name": "ref",
+              "kind": "string",
+              "description": "The commit under test"
+            },
+            {
+              "name": "attempts",
+              "kind": "int",
+              "description": "CI-fix continuations run"
+            },
+            {
+              "name": "failing_count",
+              "kind": "int",
+              "description": "Failing checks"
+            },
+            {
+              "name": "has_failing_checks",
+              "kind": "bool",
+              "description": "failing_count is above zero"
+            },
+            {
+              "name": "checks",
+              "kind": "list",
+              "element": "object",
+              "members": [
+                {
+                  "name": "name",
+                  "kind": "string",
+                  "description": "The check name"
+                },
+                {
+                  "name": "conclusion",
+                  "kind": "string",
+                  "description": "The conclusion the forge reports, an open set"
+                },
+                {
+                  "name": "details_url",
+                  "kind": "string",
+                  "may_be_empty": true,
+                  "description": "The details link, empty when none"
+                },
+                {
+                  "name": "failing",
+                  "kind": "bool",
+                  "description": "Whether the check failed"
+                }
+              ],
+              "description": "Every check run, in result order"
+            },
+            {
+              "name": "failing_check_names",
+              "kind": "list",
+              "element": "string",
+              "description": "The names of the failing checks"
+            }
+          ]
+        },
+        {
+          "case": "triage",
+          "values": [
+            {
+              "name": "ref",
+              "kind": "string",
+              "description": "The commit under test"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "event": "escalation.review_comments",
+      "cases": [
+        {
+          "case": "exhausted",
+          "values": [
+            {
+              "name": "pr_number",
+              "kind": "int",
+              "description": "The pull request"
+            },
+            {
+              "name": "branch",
+              "kind": "string",
+              "description": "The pull request branch"
+            },
+            {
+              "name": "turns",
+              "kind": "int",
+              "description": "Turns taken"
+            }
+          ]
+        },
+        {
+          "case": "triage",
+          "values": [
+            {
+              "name": "pr_number",
+              "kind": "int",
+              "description": "The pull request"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "event": "escalation.bot_review",
+      "cases": [
+        {
+          "case": "exhausted",
+          "values": [
+            {
+              "name": "pr_number",
+              "kind": "int",
+              "description": "The pull request"
+            },
+            {
+              "name": "turns",
+              "kind": "int",
+              "description": "Turns taken"
+            }
+          ]
+        },
+        {
+          "case": "triage",
+          "values": [
+            {
+              "name": "pr_number",
+              "kind": "int",
+              "description": "The pull request"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "event": "escalation.merge_conflicts",
+      "cases": [
+        {
+          "case": "exhausted",
+          "values": [
+            {
+              "name": "pr_number",
+              "kind": "int",
+              "description": "The pull request"
+            },
+            {
+              "name": "attempts",
+              "kind": "int",
+              "description": "Conflict observations that counted against the budget"
+            },
+            {
+              "name": "dispatched_turns",
+              "kind": "int",
+              "description": "Resolution turns actually dispatched, attempts less one"
+            }
+          ]
+        },
+        {
+          "case": "triage",
+          "values": [
+            {
+              "name": "pr_number",
+              "kind": "int",
+              "description": "The pull request"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "event": "escalation.auto_merge",
+      "values": [
+        {
+          "name": "pr_number",
+          "kind": "int",
+          "description": "The pull request"
+        },
+        {
+          "name": "turns",
+          "kind": "int",
+          "description": "Merge tries made"
+        }
+      ]
+    },
+    {
+      "event": "escalation.merge_completion",
+      "cases": [
+        {
+          "case": "transition_failed",
+          "values": [
+            {
+              "name": "owner",
+              "kind": "string",
+              "description": "The repository owner"
+            },
+            {
+              "name": "repo",
+              "kind": "string",
+              "description": "The repository name"
+            },
+            {
+              "name": "pr_number",
+              "kind": "int",
+              "description": "The pull request"
+            },
+            {
+              "name": "target_state",
+              "kind": "string",
+              "description": "The tracker state the transition targeted"
+            },
+            {
+              "name": "attempts",
+              "kind": "int",
+              "description": "Transition calls made"
+            }
+          ]
+        },
+        {
+          "case": "missing_sha",
+          "values": [
+            {
+              "name": "owner",
+              "kind": "string",
+              "description": "The repository owner"
+            },
+            {
+              "name": "repo",
+              "kind": "string",
+              "description": "The repository name"
+            },
+            {
+              "name": "pr_number",
+              "kind": "int",
+              "description": "The pull request"
+            },
+            {
+              "name": "target_state",
+              "kind": "string",
+              "description": "The tracker state the transition targeted"
+            },
+            {
+              "name": "waited_seconds",
+              "kind": "float",
+              "unit": "seconds",
+              "description": "Time waited for the merge commit"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "event": "auto_merge.merged",
+      "values": [
+        {
+          "name": "owner",
+          "kind": "string",
+          "description": "The repository owner"
+        },
+        {
+          "name": "repo",
+          "kind": "string",
+          "description": "The repository name"
+        },
+        {
+          "name": "pr_number",
+          "kind": "int",
+          "description": "The pull request"
+        },
+        {
+          "name": "strategy",
+          "kind": "string",
+          "values": [
+            "merge",
+            "squash",
+            "rebase"
+          ],
+          "description": "The merge strategy"
+        },
+        {
+          "name": "sha",
+          "kind": "string",
+          "may_be_empty": true,
+          "description": "The merge commit, empty when none was reported"
+        }
+      ]
+    },
+    {
+      "event": "budget.held",
+      "values": [
+        {
+          "name": "reason",
+          "kind": "string",
+          "values": [
+            "money_budget",
+            "token_budget",
+            "session_budget"
+          ],
+          "description": "What bounded the issue"
+        },
+        {
+          "name": "ceiling_setting",
+          "kind": "string",
+          "may_be_empty": true,
+          "description": "The setting that bounds reason, empty when none is known"
+        },
+        {
+          "name": "exhausted_at",
+          "kind": "string",
+          "description": "When the hold was recorded"
+        },
+        {
+          "name": "used_sessions",
+          "kind": "int",
+          "description": "Sessions used"
+        },
+        {
+          "name": "budget_sessions",
+          "kind": "int",
+          "description": "The session ceiling"
+        },
+        {
+          "name": "has_session_budget",
+          "kind": "bool",
+          "description": "budget_sessions is above zero"
+        },
+        {
+          "name": "used_tokens",
+          "kind": "int",
+          "description": "Tokens used"
+        },
+        {
+          "name": "budget_tokens",
+          "kind": "int",
+          "description": "The token ceiling"
+        },
+        {
+          "name": "has_token_figure",
+          "kind": "bool",
+          "description": "The token ceiling is above zero and a token total was recorded"
+        },
+        {
+          "name": "used_tokens_complete",
+          "kind": "bool",
+          "description": "The token total is exact"
+        },
+        {
+          "name": "used_tokens_known",
+          "kind": "bool",
+          "description": "The token total is exact or a lower bound above zero"
+        },
+        {
+          "name": "used_usd",
+          "kind": "float",
+          "unit": "usd",
+          "description": "Estimated cost"
+        },
+        {
+          "name": "budget_usd",
+          "kind": "float",
+          "unit": "usd",
+          "description": "The cost ceiling"
+        },
+        {
+          "name": "has_money_figure",
+          "kind": "bool",
+          "description": "The cost ceiling is above zero and a cost was recorded"
+        },
+        {
+          "name": "used_usd_complete",
+          "kind": "bool",
+          "description": "The cost is exact"
+        },
+        {
+          "name": "used_usd_known",
+          "kind": "bool",
+          "description": "The cost is exact or a lower bound above zero"
+        },
+        {
+          "name": "stopped_in_flight",
+          "kind": "int",
+          "description": "Sessions stopped in flight"
+        },
+        {
+          "name": "has_stopped_in_flight",
+          "kind": "bool",
+          "description": "stopped_in_flight is above zero"
+        }
+      ]
+    },
+    {
+      "event": "stage.advanced",
+      "values": [
+        {
+          "name": "from_stage",
+          "kind": "string",
+          "description": "The source stage rule"
+        },
+        {
+          "name": "to_stage",
+          "kind": "string",
+          "description": "The target stage rule"
+        },
+        {
+          "name": "hop_count",
+          "kind": "int",
+          "description": "The hop count"
+        },
+        {
+          "name": "stage_reason",
+          "kind": "string",
+          "values": [
+            "failed",
+            "ceiling"
+          ],
+          "may_be_empty": true,
+          "description": "Why the issue was not advanced, empty on an advanced stage"
+        }
+      ]
+    },
+    {
+      "event": "stage.not_advanced",
+      "values": [
+        {
+          "name": "from_stage",
+          "kind": "string",
+          "description": "The source stage rule"
+        },
+        {
+          "name": "to_stage",
+          "kind": "string",
+          "description": "The target stage rule"
+        },
+        {
+          "name": "hop_count",
+          "kind": "int",
+          "description": "The hop count"
+        },
+        {
+          "name": "stage_reason",
+          "kind": "string",
+          "values": [
+            "failed",
+            "ceiling"
+          ],
+          "may_be_empty": true,
+          "description": "Why the issue was not advanced, empty on an advanced stage"
+        }
+      ]
+    },
+    {
+      "event": "agent.message",
+      "values": [
+        {
+          "name": "title",
+          "kind": "string",
+          "operator_only": true,
+          "description": "The agent's title"
+        },
+        {
+          "name": "body",
+          "kind": "string",
+          "operator_only": true,
+          "description": "The agent's body"
+        },
+        {
+          "name": "category",
+          "kind": "string",
+          "values": [
+            "decision_needed",
+            "progress",
+            "blocked",
+            "completed",
+            "other"
+          ],
+          "may_be_empty": true,
+          "operator_only": true,
+          "description": "The agent's category, empty when none"
+        }
+      ]
+    }
+  ]
+}

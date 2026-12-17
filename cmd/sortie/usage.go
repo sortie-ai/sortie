@@ -63,7 +63,11 @@ Usage:
   sortie validate [flags] [workflow-path]
 
 Flags:
-  --format FORMAT   Output format: text, json (default: text)
+  --format FORMAT        Output format: text, json (default: text)
+  --render EVENT[:CASE]  Print what each notification template sends for the
+                         event, under full and bare sample values. A case
+                         narrows an event whose facts take variant shapes.
+                         Prints nothing when validation reports an error.
 
 Global flags:
   -h, --help        Print this help message and quit
@@ -71,6 +75,7 @@ Global flags:
 Examples:
   sortie validate WORKFLOW.md
   sortie validate --format json WORKFLOW.md
+  sortie validate --render session.failed WORKFLOW.md
 `)
 }
 

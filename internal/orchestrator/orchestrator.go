@@ -32,6 +32,7 @@ type WorkflowManager interface {
 	Reload() error
 	WorkflowAbsPath() string
 	LoadStatus() workflow.LoadStatus
+	LoadGeneration() uint64
 }
 
 // OrchestratorStore is the persistence interface required by the event

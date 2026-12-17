@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sortie-ai/sortie/internal/config"
 	"github.com/sortie-ai/sortie/internal/registry"
 	"github.com/sortie-ai/sortie/internal/workflow"
 )
@@ -32,36 +34,84 @@ Do {{ .issue.title }}.
 `)
 }
 
+func slackTemplateWorkflow(template string) []byte {
+	return []byte(`---
+tracker:
+  kind: file
+  active_states:
+    - To Do
+  terminal_states:
+    - Done
+agent:
+  kind: mock
+notifications:
+  - kind: slack
+    webhook_url: "https://hooks.slack.com/services/T000/B000/xxxx"
+    events: [session.failed]
+    templates:
+      session.failed: "` + template + `"
+---
+Do {{ .issue.title }}.
+`)
+}
+
 func TestWorkflowValidate_RejectedReloadKeepsPreviousConfiguration(t *testing.T) {
 	t.Parallel()
 
-	path := filepath.Join(t.TempDir(), "WORKFLOW.md")
-	if err := os.WriteFile(path, notificationsWorkflow("https://example.com/hook"), 0o644); err != nil {
-		t.Fatalf("WriteFile: %v", err)
+	tests := []struct {
+		name      string
+		initial   []byte
+		reloaded  []byte
+		wantField string
+	}{
+		{
+			name:      "unconstructible destination",
+			initial:   notificationsWorkflow("https://example.com/hook"),
+			reloaded:  notificationsWorkflow(""),
+			wantField: "notifications[0]",
+		},
+		{
+			name:      "template naming an unknown value",
+			initial:   slackTemplateWorkflow("failed {{ .issue }}"),
+			reloaded:  slackTemplateWorkflow("failed {{ .sesion_id }}"),
+			wantField: "notifications[0].templates[session.failed]",
+		},
 	}
-	mgr, err := workflow.NewManager(path, slog.New(slog.DiscardHandler),
-		workflow.WithValidateFunc(workflowValidate),
-		workflow.WithAgentKindProbe(registry.Agents.Has),
-		workflow.WithRetiredAgents(registry.RetiredAgentOf),
-		workflow.WithAdvisoryFunc(workflowAdvisories))
-	if err != nil {
-		t.Fatalf("NewManager: %v", err)
-	}
-	before := mgr.Config().Notifications
 
-	if err := os.WriteFile(path, notificationsWorkflow(""), 0o644); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	reloadErr := mgr.Reload()
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	if reloadErr == nil {
-		t.Fatal("Reload() error = nil, want the unconstructible destination rejected")
-	}
-	if mgr.LastLoadError() == nil {
-		t.Error("LastLoadError() = nil, want the rejected reload recorded")
-	}
-	if after := mgr.Config().Notifications; !reflect.DeepEqual(after, before) {
-		t.Errorf("Notifications after a rejected reload = %+v, want the previous %+v", after, before)
+			path := filepath.Join(t.TempDir(), "WORKFLOW.md")
+			if err := os.WriteFile(path, tt.initial, 0o644); err != nil {
+				t.Fatalf("WriteFile: %v", err)
+			}
+			mgr, err := workflow.NewManager(path, slog.New(slog.DiscardHandler),
+				workflow.WithValidateFunc(workflowValidate),
+				workflow.WithAgentKindProbe(registry.Agents.Has),
+				workflow.WithRetiredAgents(registry.RetiredAgentOf),
+				workflow.WithAdvisoryFunc(workflowAdvisories))
+			if err != nil {
+				t.Fatalf("NewManager: %v", err)
+			}
+			before := mgr.Config().Notifications
+
+			if err := os.WriteFile(path, tt.reloaded, 0o644); err != nil {
+				t.Fatalf("WriteFile: %v", err)
+			}
+			reloadErr := mgr.Reload()
+
+			if reloadErr == nil {
+				t.Fatal("Reload() error = nil, want the rejected destination or template to fail the load")
+			}
+			configErr, ok := errors.AsType[*config.ConfigError](mgr.LastLoadError())
+			if !ok || configErr.Field != tt.wantField {
+				t.Errorf("LastLoadError() = %v, want a *config.ConfigError for field %q", mgr.LastLoadError(), tt.wantField)
+			}
+			if after := mgr.Config().Notifications; !reflect.DeepEqual(after, before) {
+				t.Errorf("Notifications after a rejected reload = %+v, want the previous %+v", after, before)
+			}
+		})
 	}
 }
 

@@ -1589,6 +1589,8 @@ The value is a sequence, not a single object. A second channel is a second list 
 | `kind` | string | Yes | _(none)_ | Destination discriminator. v1 backends are `webhook`, `slack`, `telegram`, and `discord`. The reserved value `tracker_comment` selects the built-in destination that comments on the issue. |
 | `events` | list of strings | On `tracker_comment`; otherwise optional | `[agent.message]` for every backend kind | The event types the entry receives, written explicitly. Each name must come from the catalog below, none may repeat, and there is no wildcard. An entry of a backend kind that omits the key receives `agent.message` only, as before the key existed, and draws a deprecation warning that suggests `events: [agent.message]`. A `tracker_comment` entry must write the key; `[]` means only the comments that deprecated settings enable. |
 | `max_per_session` | int | No | `20` | Notification cap for the whole agent run. `0` selects the default (`20`); it never means unlimited. A negative value is rejected. It counts only `agent.message` calls and has no effect on an entry that does not receive that event. |
+| `templates` | map | No | _(none)_ | Text the destination sends in place of Sortie's own, keyed by event type. Accepted on `slack`, `telegram`, `discord`, and `tracker_comment`, and rejected on `webhook`. Each key must be an event the entry receives. An event without a template sends Sortie's text. See [Notification templates](#notification-templates). |
+| `locale` | string | No | `en` | A language tag such as `de` or `ru`. It selects the plural rules the `plural` function applies in this entry's templates and has no other effect. It is accepted on the same kinds as `templates`, and a value that is not a language tag is rejected. |
 
 Per-backend fields depend on `kind` and are passed through to the backend untyped:
 
@@ -1599,11 +1601,12 @@ Per-backend fields depend on `kind` and are passed through to the backend untype
 | `telegram` | `bot_token` | The bot's token, given as a `SORTIE_`-prefixed reference. Required. Sortie never logs it. |
 | `telegram` | `chat_id` | The target chat. A numeric id written as a number or as a string, or a public channel's or supergroup's `@username`. Required. |
 | `discord` | `webhook_url` | The Discord channel webhook URL, given as a `SORTIE_`-prefixed reference. Required. Sortie never logs it. |
-| `tracker_comment` | _(none)_ | Takes only `kind` and `events`. Any other key is rejected. |
+| `discord` | `allowed_mentions` | Optional map with a `users` list and a `roles` list of at most 100 ids each. An id is digits, written as a string or as an integer. Without the key no message pings anyone. With it, only the listed users and roles can ping. A value that is not a map, a key other than `users` and `roles`, a list over the limit, or an id that is not digits is rejected when the workflow loads and by `sortie validate`. |
+| `tracker_comment` | _(none)_ | Takes only `kind`, `events`, `templates`, and `locale`. Any other key is rejected. |
 
 A `telegram` entry sends each message as plain text through the Bot API `sendMessage` method. The text has the same content as a Slack message and is cut to Telegram's 4096-character limit, never rejected. A failed send is logged with a category, and nothing is retried. For this kind, `unauthorized (HTTP 403)` means the bot is not a member or an admin of the chat, not that the token is bad; a bad token is `unauthorized (HTTP 401)`. `unexpected response (HTTP 400)` is usually a wrong `chat_id` or a group that was upgraded to a supergroup, which changes its id. `rate limited (HTTP 429)` is a burst past about 20 messages per minute to one group.
 
-A `discord` entry posts each message to the webhook as the message content. The text has the same content as a Slack message and is cut to Discord's 2000-character limit, never rejected. Sortie turns off mention parsing, so a message never pings a user, a role, `@everyone`, or `@here`, whatever the issue or the agent wrote. A failed send is logged with a category, and nothing is retried.
+A `discord` entry posts each message to the webhook as the message content. The text has the same content as a Slack message and is cut to Discord's 2000-character limit, never rejected. Unless the entry sets `allowed_mentions`, Sortie turns off mention parsing, so a message never pings a user, a role, `@everyone`, or `@here`, whatever the issue or the agent wrote. When the entry lists ids under `allowed_mentions`, only those users and roles can ping, and `@everyone` and `@here` still never do ([Notification templates](#notification-templates)). A failed send is logged with a category, and nothing is retried.
 
 #### Event catalog
 
@@ -1626,7 +1629,7 @@ A run cancelled by Sortie produces no session event. Sortie never counts its own
 
 #### The `tracker_comment` destination
 
-A `tracker_comment` entry posts each event it receives as a comment on the event's issue, using the same text Sortie has always posted for that moment. Sortie's own text never carries error text, the agent's session identifier, or the agent kind, because a tracker issue can be read by people outside your deployment. The `webhook` destination receives the full notification. The one addition is the agent's reason on a stop, which follows Sortie's text in the same comment ([The agent's reason on a stop](#the-agents-reason-on-a-stop)).
+A `tracker_comment` entry posts each event it receives as a comment on the event's issue, using the same text Sortie has always posted for that moment, unless the entry has a template for the event ([Notification templates](#notification-templates)). Sortie's own text never carries error text, the agent's session identifier, or the agent kind, because a tracker issue can be read by people outside your deployment. The `webhook` destination receives the full notification. The one addition is the agent's reason on a stop, which follows Sortie's text in the same comment ([The agent's reason on a stop](#the-agents-reason-on-a-stop)).
 
 - At most one entry has this kind, and it requires a configured `tracker.kind`.
 - It requires `events`, and `agent.message` is rejected there: messages from the agent never reach the issue.
@@ -1650,7 +1653,122 @@ Before a reason leaves Sortie, Sortie removes control characters, replaces bytes
 | `discord` | The same text as Slack, cut to Discord's 2000-character limit. |
 | `webhook` | The reason in the `agent_text` key, apart from `body`. |
 
+A destination whose entry has a template for `session.stopped` ([Notification templates](#notification-templates)) shows the reason only where the template prints `agent_text` or includes `sortie.default`, because Sortie does not append the reason to a template's text. `sortie validate` warns about a `session.stopped` template that does neither, and the warning leaves the verdict and the exit status as they were.
+
 A status with no reason, or a reason that is empty after this cleanup, changes nothing: the comment and the notifications are exactly what Sortie sent before the reason existed.
+
+#### Notification templates
+
+A `templates` map on a `slack`, `telegram`, `discord`, or `tracker_comment` entry replaces the text the destination sends for an event, so a message can use your wording, your language, and your destination's mention syntax. An event without a template sends Sortie's own text, and an entry with no `templates` key sends exactly what it sent before the key existed. The `webhook` kind sends structured data, takes no template, and rejects the key.
+
+```yaml
+notifications:
+  - kind: slack
+    webhook_url: $SORTIE_SLACK_WEBHOOK_URL
+    events: [session.failed, session.completed]
+    templates:
+      session.failed: '<!here> {{ template "sortie.default" $ }}'
+      session.completed: '{{ .issue }} done in {{ duration .elapsed_seconds }}, {{ .turns }} {{ plural .turns "one" "turn" "other" "turns" }}'
+  - kind: tracker_comment
+    events: [session.completed]
+    locale: ru
+    templates:
+      session.completed: 'Готово за {{ duration .elapsed_seconds }}, {{ .turns }} {{ plural .turns "one" "ход" "few" "хода" "many" "ходов" "other" "хода" }}.'
+```
+
+**Keys and cases.** A key is an event type from the [catalog](#event-catalog), and the entry must receive it: list it in `events`, or leave `events` out for an entry that receives `agent.message` by default. A template replaces the whole text of the message. There is no separate title or body, so the title line and the severity tag are yours to write or drop. On `slack`, `telegram`, and `discord` it replaces the operator text, and on `tracker_comment` it replaces the public comment text. An event whose data takes variant shapes accepts a map from a case name to a template in place of a string:
+
+| Event | Cases |
+| ----- | ----- |
+| `escalation.ci_failure`, `escalation.review_comments`, `escalation.bot_review`, `escalation.merge_conflicts` | `exhausted`, `triage` |
+| `escalation.merge_completion` | `transition_failed`, `missing_sha` |
+
+```yaml
+templates:
+  escalation.ci_failure:
+    exhausted: '{{ .issue }}: CI still fails on {{ .ref }} after {{ .attempts }} {{ plural .attempts "one" "try" "other" "tries" }}'
+    triage: '{{ .issue }}: CI failed on {{ .ref }}'
+```
+
+A case that has no template sends Sortie's text. A plain string under such an event applies to every case, and it sees only the values all cases share, plus `case`.
+
+**Values.** A template prints values from a view of the event, never the raw event data. Every event offers `event` (the event type), `severity` (`info`, `warning`, or `critical`), and `issue` (the issue identifier as Sortie shows it), and each event adds its own, such as `elapsed_seconds`, `turns`, or `retry_scheduled` on `session.completed`. The agent's statement on a stop is `agent_text`, on `session.stopped` only. An `agent.message` template sees the agent's `title`, `body`, and `category`. On `slack`, `telegram`, and `discord` the object `run` adds `run.session_id`, `run.dispatch_id`, `run.attempt`, `run.has_attempt`, `run.agent`, `run.source`, `run.sent_at`, and `run.chain_id`. Every name is present on every message: a value with nothing to say is an empty string or `0`, never missing. The full list of events, values, and their closed sets is in the [notification templates reference](notification-templates.md).
+
+**What the syntax allows.** A template is Go `text/template` source with these constructs and no others:
+
+- Literal text, comments, and trim markers.
+- A value such as `.issue`, `.run.agent`, or `$.issue`, where `$` is the whole view.
+- `if`, `else if`, `else`, and `with`, testing a true-or-false value, a string for non-empty, or a list for non-empty.
+- `range` over a list, with `else`, `break`, and `continue`. The dot is the item inside it, and `$` stays the whole view.
+- `and`, `or`, and `not` over true-or-false values, inside a condition only, with parentheses allowed only around them.
+- `template "sortie.default" $`.
+- The functions below.
+
+Sortie refuses comparisons (`eq`, `ne`, `lt`, `le`, `gt`, `ge`), `len`, `index`, `slice`, `printf`, `print`, `println`, `call`, `html`, `js`, and `urlquery`, number and boolean literals, `nil`, variables, the pipe operator, `define`, `block`, any other template name, method calls, and printing a number with a decimal part, a true-or-false value, a list, or an object. A template cannot compare two values, so "mention only after three tries" is not expressible. An action prints a string, a whole number, or the result of a function.
+
+| Function | What it prints | Example |
+| -------- | -------------- | ------- |
+| `duration` | A `_seconds` value as hours, minutes, and seconds, truncated to whole seconds. Hours never roll into days. | `{{ duration .elapsed_seconds }}` prints `1h2m3s` |
+| `usd` | A `_usd` value rounded to cents, with a dollar sign and grouped thousands. | `{{ usd .used_usd }}` prints `$1,234.50` |
+| `join` | A list of strings with a separator between the items, and nothing for an empty list. | `{{ join .failing_check_names ", " }}` prints `lint, unit` |
+| `plural` | The form for a whole number under the plural rules of the entry's `locale`. Pairs of a category (`zero`, `one`, `two`, `few`, `many`, `other`) and a form follow the number, and `other` is required. | `{{ plural .turns "one" "turn" "other" "turns" }}` |
+| `select` | The form whose key equals a string value, and the form of the final `other` pair when none does. | `{{ select .stop_reason "blocked" "Blocked" "other" .stop_reason }}` |
+
+A `plural` call must carry every category the locale uses for the numbers 0 through 1000, so a Russian entry needs `one`, `few`, `many`, and `other`, and the check names what is missing. A category the locale never uses in that range is allowed and not required. A count whose category has no form prints the `other` form. A form is a string in quotes or a string value, and a `select` value is always a string value, never a literal.
+
+**`sortie.default`.** The name `sortie.default` stands for the text the destination would send for the event with no template: the operator text on `slack`, `telegram`, and `discord`, and the public text on `tracker_comment`. A template wraps it, as in `<!here> {{ template "sortie.default" $ }}`, or replaces it. It is inserted as written and never escaped. Sortie may reword its own text in a later release, so a template that wraps it follows that change, and a template that replaces it does not.
+
+**`locale`.** A language tag such as `en`, `de`, `ru`, `uk`, `pl`, or `ar`, default `en`. It selects the plural rules and nothing else, and Sortie's own text stays in English. An entry that translates some events and not others sends English for the rest.
+
+**Tracker comments are public.** A `tracker_comment` template sees the common values, the event's own values, and `agent_text`. It does not see `run`, so a comment cannot print a session identifier, a dispatch identifier, the agent kind, or a host name, and `sortie validate` rejects a template that names them. Error text is in no event, so no template prints it. Text you write between actions, and the agent's own statement when you print `agent_text`, appear in the comment as written.
+
+**Slack escaping.** On `slack`, Sortie replaces `&`, `<`, and `>` in each value a template prints with their entities, and leaves your literal text alone, so `<!here>` and `<@U012AB3CD>` written in the template work, while a value can never open or close an angle-bracket sequence. This covers every action except `template "sortie.default" $`. A bare URL in a value still becomes a link, a value you put inside your own brackets, as in `<{{ .body }}>`, becomes the content of that sequence, and Slack's own styling characters (`*`, `_`, `~`, and backticks) in a value can still style it. Sortie sets no `link_names`, so a bare `@here` in a value notifies no one.
+
+**Mentions.** A mention is literal text in the destination's own syntax. On `discord`, write `<@123456789012345678>` for a user and `<@&987654321098765432>` for a role, and list the same ids under `allowed_mentions`, because with the key absent no mention pings:
+
+```yaml
+- kind: discord
+  webhook_url: $SORTIE_DISCORD_WEBHOOK_URL
+  events: [session.failed]
+  allowed_mentions:
+    users: ["123456789012345678"]
+    roles: ["987654321098765432"]
+  templates:
+    session.failed: '<@123456789012345678> <@&987654321098765432> {{ template "sortie.default" $ }}'
+```
+
+Only the listed ids can ping, and `@everyone` and `@here` never do. Sortie does not escape values on `discord`, so a listed id pings wherever it appears, including inside the agent's own text. On `telegram` and `tracker_comment` a mention is plain text, and whether the tracker notifies the person is the tracker's behavior.
+
+**Size.** A template's output is cut at 16,384 bytes, on a character boundary, with no marker. The destination's own cut applies afterward: 4096 UTF-16 code units on `telegram` and 2000 on `discord`. `slack` and `tracker_comment` have no cut of their own.
+
+**Environment variables.** `$VAR` references are not resolved inside `templates` or `locale`. A template is text, and an unset reference would resolve to an empty string and silently delete part of it. Write the value in the template, or put it in the destination's own fields.
+
+**The check.** Sortie checks every template when it starts, on every reload, and in `sortie validate`. It checks the entry, event, case, and `locale` first, then parses each template, checks every name and function call against the values the event offers, and renders the template against sample events with every value filled, every value empty or zero, and every closed-set value replaced by one Sortie does not know yet. A template that fails, or that renders only white space, fails the load. At startup that stops Sortie, on a reload the previous configuration stays in force and the failure is reported as the load error, and `sortie validate` prints the error and exits 1. An error names the entry, the event, and the case when there is one, and it lists the names on offer. A mistake at a place in the template text also gets its line, and its column unless it is a syntax error:
+
+```text
+error: config.notifications[0].templates[session.failed]: line 1, column 17, unknown name "sesion_id"; names on offer are event, severity, issue, elapsed_seconds, retry_scheduled, next_attempt, and run
+```
+
+A template under a case reads `templates[escalation.ci_failure][exhausted]`. The wording of an error can change between releases. A `session.stopped` template that prints neither `agent_text` nor `sortie.default` draws a warning that it never shows the agent's statement. Warnings never change the verdict or the exit status.
+
+**Previewing.** `sortie validate --render EVENT[:CASE]` prints what each template for that event sends, once with every value filled and once with every value empty or zero, with `sortie.default` shown as the placeholder `[sortie.default]`. The values are samples, not data from a run. Errors and warnings go to stderr, and rendering never changes the verdict or the exit status. Nothing is printed when the workflow has an error.
+
+```text
+$ sortie validate --render session.completed WORKFLOW.md
+notifications[0].templates[session.completed] slack full
+PROJ-123 done in 1h2m3s, 3 turns
+
+notifications[0].templates[session.completed] slack bare
+PROJ-123 done in 0s, 0 turns
+```
+
+With `--format json`, the report gains a `renders` list holding the destination, kind, event, case, profile, and text of each rendering. For an event with cases the header names the case, and `EVENT:CASE` narrows the output to one case.
+
+**When a template fails at run time.** A checked template cannot fail unless Sortie itself has a defect, and a rare mix of values can still render empty. In either case the destination sends Sortie's own text for that message, never partial text and never an error, and the log gets one warning per template, "notification template fell back to built-in text", naming the destination and the event. The warning repeats after WORKFLOW.md changes and loads successfully, even when the notifications entries are unchanged. A rejected edit and a re-read of an unchanged file do not repeat it. A template never fails a delivery. The `notify_operator` tool server reads `WORKFLOW.md` on its own when it starts and checks only the `agent.message` template of each entry. A broken one there sends Sortie's text with one warning and never costs the agent its tools, and the main process rejects the same template at load.
+
+**Compatibility.** The value names, their types and meanings, the closed sets, the case names, the functions, the accepted constructs, the name `sortie.default`, and the keys `templates` and `locale` are a contract that grows by addition, so a template that works today runs unchanged on later releases. A name is removed only after it is marked deprecated, and it stays unchanged for at least 60 days after the release that marks it. A template that uses a deprecated name draws a warning in `sortie validate`. Only a fix for a security or correctness defect in the contract itself skips that notice, and the release notes announce it as a breaking change. The text of `sortie.default`, the wording of errors, the order of values on the reference page, and the examples are outside the promise. Every GitHub release carries the listing of its contract as `notification-templates.json`, for example at `https://github.com/sortie-ai/sortie/releases/latest/download/notification-templates.json`.
+
+The [notification templates reference](notification-templates.md) lists every event, case, value, function, and closed set.
 
 #### Moving from the deprecated settings
 

@@ -1,4 +1,4 @@
-// Package slack implements [domain.Notifier] for a Slack incoming
+// Package slack implements [domain.TextNotifier] for a Slack incoming
 // webhook. A Slack incoming webhook is itself an HTTP POST of JSON, so
 // this backend differs from the generic webhook backend only in its wire
 // format: it posts a Slack-shaped object with a text field.
@@ -7,6 +7,7 @@ package slack
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/sortie-ai/sortie/internal/domain"
 	"github.com/sortie-ai/sortie/internal/notify/notifyhttp"
@@ -15,10 +16,17 @@ import (
 	"github.com/sortie-ai/sortie/internal/typeutil"
 )
 
-var _ domain.Notifier = (*notifier)(nil)
+var _ domain.TextNotifier = (*notifier)(nil)
+
+// slackEscaper escapes the three characters Slack requires escaped so a
+// value cannot form a mention or link.
+var slackEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 
 func init() {
-	registry.Notifiers.Register("slack", newNotifier)
+	registry.Notifiers.RegisterWithMeta("slack", newNotifier, registry.NotifierMeta{
+		SendsText:   true,
+		EscapeValue: slackEscaper.Replace,
+	})
 }
 
 // notifier posts notifications to a configured Slack incoming webhook.
@@ -43,9 +51,13 @@ type slackPayload struct {
 	Text string `json:"text"`
 }
 
-// Send posts a Slack-shaped body and returns nil on any 2xx response.
-// A non-2xx response or a transport failure yields a classified error
-// that omits the URL, request body, and response body.
 func (n *notifier) Send(ctx context.Context, notification domain.Notification) error {
-	return n.client.PostJSON(ctx, slackPayload{Text: render.Notification(notification).Operator})
+	return n.SendText(ctx, notification, render.Notification(notification).Operator)
+}
+
+// SendText posts text as the message. A non-2xx response or a transport
+// failure yields a classified error that omits the URL, request body, and
+// response body.
+func (n *notifier) SendText(ctx context.Context, _ domain.Notification, text string) error {
+	return n.client.PostJSON(ctx, slackPayload{Text: text})
 }

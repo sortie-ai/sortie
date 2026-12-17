@@ -15,6 +15,15 @@ type Notifier interface {
 	Send(ctx context.Context, n Notification) error
 }
 
+// TextNotifier is a [Notifier] that can deliver caller-built text.
+type TextNotifier interface {
+	Notifier
+
+	// SendText behaves as [Notifier.Send] with text as the whole message;
+	// the notifier applies only its transport's length cut.
+	SendText(ctx context.Context, n Notification, text string) error
+}
+
 // Notification is the normalized payload every notifier backend consumes.
 type Notification struct {
 	Envelope NotificationEnvelope

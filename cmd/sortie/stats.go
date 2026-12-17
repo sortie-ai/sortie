@@ -672,18 +672,18 @@ func runStats(ctx context.Context, args []string, stdout io.Writer, stderr io.Wr
 
 	wf, err := workflow.Load(path)
 	if err != nil {
-		emitDiags(stdout, stderr, "text", mapManagerError(err), nil)
+		emitDiags(stdout, stderr, "text", mapManagerError(err), nil, nil)
 		return 1
 	}
 	cfg, err := config.NewServiceConfig(wf.Config, config.WithLiteralSettings(registry.LiteralSettingsOf))
 	if err != nil {
-		emitDiags(stdout, stderr, "text", mapManagerError(err), nil)
+		emitDiags(stdout, stderr, "text", mapManagerError(err), nil, nil)
 		return 1
 	}
 
 	dispatch, err := config.BuildDispatchConfig(wf.Config, filepath.Dir(path), func(string) bool { return true }, cfg.Agent.Kind)
 	if err != nil {
-		emitDiags(stdout, stderr, "text", mapManagerError(err), nil)
+		emitDiags(stdout, stderr, "text", mapManagerError(err), nil, nil)
 		return 1
 	}
 

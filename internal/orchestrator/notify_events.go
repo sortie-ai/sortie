@@ -206,7 +206,15 @@ func (o *Orchestrator) routeInputs(cfg config.ServiceConfig) route.Inputs {
 		Entries:            cfg.Notifications.Backends,
 		Comments:           cfg.Tracker.Comments,
 		CommentEscalations: escalations,
+		LoadGeneration:     o.loadGeneration(),
 	}
+}
+
+func (o *Orchestrator) loadGeneration() uint64 {
+	if o.workflowManager == nil {
+		return 0
+	}
+	return o.workflowManager.LoadGeneration()
 }
 
 // updateRouter installs the routing table for cfg. A failure keeps the

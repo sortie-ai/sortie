@@ -6,6 +6,7 @@
 package workflow
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"strings"
@@ -35,6 +36,8 @@ type Workflow struct {
 	// the file has no front matter block. Used by the prompt renderer
 	// to rewrite template error line numbers to file-relative positions.
 	FrontMatterLines int
+
+	digest [sha256.Size]byte
 }
 
 // Load reads the workflow file at path and returns the parsed [Workflow].
@@ -45,7 +48,12 @@ func Load(path string) (Workflow, error) {
 	if err != nil {
 		return Workflow{}, &WorkflowError{Kind: ErrMissingFile, Path: path, Err: err}
 	}
+	wf, err := parse(path, raw)
+	wf.digest = sha256.Sum256(raw)
+	return wf, err
+}
 
+func parse(path string, raw []byte) (Workflow, error) {
 	content := strings.TrimPrefix(string(raw), utf8BOM)
 	content = strings.ReplaceAll(content, "\r\n", "\n")
 

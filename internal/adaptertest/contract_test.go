@@ -7008,7 +7008,7 @@ func init() {
 import "github.com/sortie-ai/sortie/internal/registry"
 
 func init() {
-	registry.Notifiers.RegisterWithMeta("fixture", newFixtureNotifier, struct{}{})
+	registry.Notifiers.RegisterWithMeta("fixture", newFixtureNotifier, registry.NotifierMeta{})
 }
 `,
 			want: true,

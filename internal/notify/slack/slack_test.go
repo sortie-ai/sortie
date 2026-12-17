@@ -10,7 +10,10 @@ import (
 	"testing"
 
 	"github.com/sortie-ai/sortie/internal/domain"
+	"github.com/sortie-ai/sortie/internal/registry"
 )
+
+const operatorHeader = "[INFO] PROJ-1: session.started\nSortie session started."
 
 func captureServer(t *testing.T) (server *httptest.Server, body func() []byte) {
 	t.Helper()
@@ -178,5 +181,90 @@ func TestSlack_Send_ContextCancellationReturnsError(t *testing.T) {
 	err = n.Send(ctx, makeNotification())
 	if err == nil {
 		t.Fatal("Send(cancelled ctx) = nil, want error")
+	}
+}
+
+func TestSlack_SendText(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		viaSendText bool
+		text        string
+		wantText    string
+	}{
+		{name: "Send posts the operator rendering", wantText: operatorHeader},
+		{name: "SendText with the operator text posts what Send posts", viaSendText: true, text: operatorHeader, wantText: operatorHeader},
+		{name: "SendText posts text as given without escaping", viaSendText: true, text: "a & b <!here> <@U1> &amp; c", wantText: "a & b <!here> <@U1> &amp; c"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			srv, getBody := captureServer(t)
+			n, err := newNotifier(map[string]any{"webhook_url": srv.URL})
+			if err != nil {
+				t.Fatalf("newNotifier: %v", err)
+			}
+			textNotifier, ok := n.(domain.TextNotifier)
+			if !ok {
+				t.Fatalf("newNotifier = %T, want a domain.TextNotifier", n)
+			}
+			notification := domain.Notification{
+				Envelope: domain.NotificationEnvelope{Identifier: "PROJ-1", EventType: domain.EventTypeSessionStarted},
+				Message:  domain.NotificationMessage{Severity: "info", Facts: domain.SessionStartedFacts{}},
+			}
+
+			var sendErr error
+			if tt.viaSendText {
+				sendErr = textNotifier.SendText(context.Background(), notification, tt.text)
+			} else {
+				sendErr = textNotifier.Send(context.Background(), notification)
+			}
+
+			if sendErr != nil {
+				t.Fatalf("send: %v", sendErr)
+			}
+			var got map[string]string
+			if err := json.Unmarshal(getBody(), &got); err != nil {
+				t.Fatalf("unmarshal request body %q: %v", getBody(), err)
+			}
+			if len(got) != 1 || got["text"] != tt.wantText {
+				t.Errorf("send body = %v, want only text %q", got, tt.wantText)
+			}
+		})
+	}
+}
+
+func TestRegisteredMeta_EscapeValue(t *testing.T) {
+	t.Parallel()
+
+	meta, ok := registry.Notifiers.Meta("slack")
+	if !ok || !meta.SendsText || meta.EscapeValue == nil {
+		t.Fatalf("Notifiers.Meta(slack) = %+v, %t, want SendsText and an EscapeValue", meta, ok)
+	}
+
+	tests := []struct {
+		name  string
+		value string
+		want  string
+	}{
+		{"ampersand and angle brackets", "a & b <c> d", "a &amp; b &lt;c&gt; d"},
+		{"a mention is neutralized", "<!channel> <@U123>", "&lt;!channel&gt; &lt;@U123&gt;"},
+		{"an entity is escaped once more, never unescaped", "&lt;&amp;", "&amp;lt;&amp;amp;"},
+		{"other characters are left alone", `"it's" *bold* _x_ @here #chan`, `"it's" *bold* _x_ @here #chan`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := meta.EscapeValue(tt.value)
+
+			if got != tt.want {
+				t.Errorf("EscapeValue(%q) = %q, want %q", tt.value, got, tt.want)
+			}
+		})
 	}
 }

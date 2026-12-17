@@ -724,7 +724,7 @@ func testAlwaysReserveSlot(int) (notify.SlotClaim, bool, error) { return noopSlo
 func TestBuildNotifyTool_EmptyBackends_ReturnsNilNil(t *testing.T) {
 	t.Parallel()
 
-	tool, err := buildNotifyTool(nil, notify.NotificationEnvelopeContext{}, testNotifySessionIDFunc, testAlwaysReserveSlot)
+	tool, err := buildNotifyTool(nil, notify.NotificationEnvelopeContext{}, testNotifySessionIDFunc, testAlwaysReserveSlot, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("buildNotifyTool(nil) error = %v, want nil", err)
 	}
@@ -736,7 +736,7 @@ func TestBuildNotifyTool_EmptyBackends_ReturnsNilNil(t *testing.T) {
 func TestBuildNotifyTool_EmptySlice_ReturnsNilNil(t *testing.T) {
 	t.Parallel()
 
-	tool, err := buildNotifyTool([]config.NotificationBackend{}, notify.NotificationEnvelopeContext{}, testNotifySessionIDFunc, testAlwaysReserveSlot)
+	tool, err := buildNotifyTool([]config.NotificationBackend{}, notify.NotificationEnvelopeContext{}, testNotifySessionIDFunc, testAlwaysReserveSlot, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("buildNotifyTool(empty) error = %v, want nil", err)
 	}
@@ -763,7 +763,7 @@ func TestBuildNotifyTool_ValidWebhookBackend_ReturnsNonNilTool(t *testing.T) {
 		},
 	}
 
-	tool, err := buildNotifyTool(backends, notify.NotificationEnvelopeContext{}, testNotifySessionIDFunc, testAlwaysReserveSlot)
+	tool, err := buildNotifyTool(backends, notify.NotificationEnvelopeContext{}, testNotifySessionIDFunc, testAlwaysReserveSlot, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("buildNotifyTool(webhook) error = %v, want nil", err)
 	}
@@ -795,7 +795,7 @@ func TestBuildNotifyTool_PropagatesSessionID(t *testing.T) {
 	env := notify.NotificationEnvelopeContext{DispatchID: "dispatch-reaches-tool"}
 	sessionID := func() string { return "session-reaches-tool" }
 
-	tool, err := buildNotifyTool(backends, env, sessionID, testAlwaysReserveSlot)
+	tool, err := buildNotifyTool(backends, env, sessionID, testAlwaysReserveSlot, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("buildNotifyTool: %v", err)
 	}
@@ -845,7 +845,7 @@ func TestBuildNotifyTool_ValidSlackBackend_ReturnsNonNilTool(t *testing.T) {
 		},
 	}
 
-	tool, err := buildNotifyTool(backends, notify.NotificationEnvelopeContext{}, testNotifySessionIDFunc, testAlwaysReserveSlot)
+	tool, err := buildNotifyTool(backends, notify.NotificationEnvelopeContext{}, testNotifySessionIDFunc, testAlwaysReserveSlot, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("buildNotifyTool(slack) error = %v, want nil", err)
 	}
@@ -865,7 +865,7 @@ func TestBuildNotifyTool_UnknownKind_ReturnsError(t *testing.T) {
 		},
 	}
 
-	tool, err := buildNotifyTool(backends, notify.NotificationEnvelopeContext{}, testNotifySessionIDFunc, testAlwaysReserveSlot)
+	tool, err := buildNotifyTool(backends, notify.NotificationEnvelopeContext{}, testNotifySessionIDFunc, testAlwaysReserveSlot, slog.New(slog.DiscardHandler))
 	if err == nil {
 		t.Fatal("buildNotifyTool(unknown kind) error = nil, want non-nil error")
 	}
@@ -902,7 +902,7 @@ func TestBuildNotifyTool_EmptyRequiredSecret_ReturnsError(t *testing.T) {
 				{Kind: tt.kind, Events: agentMessageEvents, Config: tt.config},
 			}
 
-			tool, err := buildNotifyTool(backends, notify.NotificationEnvelopeContext{}, testNotifySessionIDFunc, testAlwaysReserveSlot)
+			tool, err := buildNotifyTool(backends, notify.NotificationEnvelopeContext{}, testNotifySessionIDFunc, testAlwaysReserveSlot, slog.New(slog.DiscardHandler))
 			if err == nil {
 				t.Fatalf("buildNotifyTool(%q, empty secret) error = nil, want fatal constructor error", tt.kind)
 			}
@@ -928,7 +928,7 @@ func TestBuildNotifyTool_PartialFailureIsTotal(t *testing.T) {
 		{Kind: "unknown-kind-for-partial-test", Events: agentMessageEvents, Config: map[string]any{"url": srv.URL}},
 	}
 
-	tool, err := buildNotifyTool(backends, notify.NotificationEnvelopeContext{}, testNotifySessionIDFunc, testAlwaysReserveSlot)
+	tool, err := buildNotifyTool(backends, notify.NotificationEnvelopeContext{}, testNotifySessionIDFunc, testAlwaysReserveSlot, slog.New(slog.DiscardHandler))
 	if err == nil {
 		t.Fatal("buildNotifyTool(partial failure) = nil error, want non-nil (no partial registration)")
 	}
@@ -1223,7 +1223,7 @@ func TestBuildNotifyTool_SelectsOnlyAgentMessageSubscribers(t *testing.T) {
 				return noopSlotClaim{}, true, nil
 			}
 
-			tool, err := buildNotifyTool(tt.backends, notify.NotificationEnvelopeContext{}, testNotifySessionIDFunc, reserve)
+			tool, err := buildNotifyTool(tt.backends, notify.NotificationEnvelopeContext{}, testNotifySessionIDFunc, reserve, slog.New(slog.DiscardHandler))
 			if err != nil {
 				t.Fatalf("buildNotifyTool(%s) error = %v, want nil", tt.name, err)
 			}
