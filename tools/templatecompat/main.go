@@ -131,10 +131,11 @@ func latestReleaseTag(ctx context.Context, root string) (string, error) {
 // listingAtTag returns the listing's content at tag and whether the tag
 // holds one.
 func listingAtTag(ctx context.Context, root, tag string) ([]byte, bool, error) {
-	out, err := git(ctx, root, "show", tag+":"+listingPath)
-	if _, ok := errors.AsType[*exec.ExitError](err); ok {
-		return nil, false, nil
+	entry, err := git(ctx, root, "ls-tree", "--name-only", tag, "--", listingPath)
+	if err != nil || len(bytes.TrimSpace(entry)) == 0 {
+		return nil, false, err
 	}
+	out, err := git(ctx, root, "show", tag+":"+listingPath)
 	return out, err == nil, err
 }
 
