@@ -99,6 +99,9 @@ func mentionsFrom(config map[string]any) (allowedMentions, error) {
 	if err != nil {
 		return allowedMentions{}, err
 	}
+	if users == nil && roles == nil {
+		return allowedMentions{Parse: []string{}}, nil
+	}
 	return allowedMentions{Users: users, Roles: roles}, nil
 }
 

@@ -116,6 +116,12 @@ func TestNotifier_Send(t *testing.T) {
 			wantMentions: `{"users":["555555555555555555"]}`,
 		},
 		{
+			name:         "a map with no lists keeps parse empty",
+			extra:        map[string]any{"allowed_mentions": map[string]any{}},
+			wantContent:  operatorHeader,
+			wantMentions: `{"parse":[]}`,
+		},
+		{
 			name:         "a list written empty goes out as an empty list",
 			extra:        map[string]any{"allowed_mentions": map[string]any{"users": []any{}}},
 			wantContent:  operatorHeader,
