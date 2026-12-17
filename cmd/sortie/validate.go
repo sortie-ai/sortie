@@ -195,7 +195,7 @@ func runValidate(_ context.Context, args []string, stdout io.Writer, stderr io.W
 	}
 
 	if renderRequested {
-		renders = renderTemplates(cfg.Notifications.Backends, request)
+		renders = renderTemplates(mgr.Config().Notifications.Backends, request)
 	}
 
 	// Success path: emit warnings (if any) with valid=true.
