@@ -989,6 +989,129 @@
         "input_cost_per_token": 0.000008,
         "output_cost_per_token": 0.000024
     },
+    "anthropic_google_cloud/claude-fable-5": {
+        "litellm_provider": "anthropic_google_cloud",
+        "input_cost_per_token": 0.00001,
+        "output_cost_per_token": 0.00005,
+        "cache_read_input_token_cost": 0.000001,
+        "cache_creation_input_token_cost": 0.0000125
+    },
+    "anthropic_google_cloud/claude-fable-5-1": {
+        "litellm_provider": "anthropic_google_cloud",
+        "input_cost_per_token": 0.00001,
+        "output_cost_per_token": 0.00005,
+        "cache_read_input_token_cost": 2.5e-7,
+        "cache_creation_input_token_cost": 0.0000125
+    },
+    "anthropic_google_cloud/claude-fable-5-2": {
+        "litellm_provider": "anthropic_google_cloud",
+        "input_cost_per_token": 0.000008,
+        "output_cost_per_token": 0.00004,
+        "cache_read_input_token_cost": 2e-7,
+        "cache_creation_input_token_cost": 0.00001
+    },
+    "anthropic_google_cloud/claude-fable-latest": {},
+    "anthropic_google_cloud/claude-haiku-4-5-20251001": {
+        "litellm_provider": "anthropic_google_cloud",
+        "input_cost_per_token": 0.000001,
+        "output_cost_per_token": 0.000005,
+        "cache_read_input_token_cost": 1e-7,
+        "cache_creation_input_token_cost": 0.00000125
+    },
+    "anthropic_google_cloud/claude-haiku-5-5": {
+        "litellm_provider": "anthropic_google_cloud",
+        "input_cost_per_token": 1e-7,
+        "output_cost_per_token": 5e-7,
+        "cache_read_input_token_cost": 1e-8,
+        "cache_creation_input_token_cost": 1.25e-7
+    },
+    "anthropic_google_cloud/claude-haiku-latest": {},
+    "anthropic_google_cloud/claude-mythos-5": {
+        "litellm_provider": "anthropic_google_cloud",
+        "input_cost_per_token": 0.00001,
+        "output_cost_per_token": 0.00005,
+        "cache_read_input_token_cost": 0.000001,
+        "cache_creation_input_token_cost": 0.0000125
+    },
+    "anthropic_google_cloud/claude-mythos-5-1": {
+        "litellm_provider": "anthropic_google_cloud",
+        "input_cost_per_token": 0.00001,
+        "output_cost_per_token": 0.00005,
+        "cache_read_input_token_cost": 2.5e-7,
+        "cache_creation_input_token_cost": 0.0000125
+    },
+    "anthropic_google_cloud/claude-mythos-5-2": {
+        "litellm_provider": "anthropic_google_cloud",
+        "input_cost_per_token": 0.000008,
+        "output_cost_per_token": 0.00004,
+        "cache_read_input_token_cost": 2e-7,
+        "cache_creation_input_token_cost": 0.00001
+    },
+    "anthropic_google_cloud/claude-opus-4-5-20251101": {
+        "litellm_provider": "anthropic_google_cloud",
+        "input_cost_per_token": 0.000005,
+        "output_cost_per_token": 0.000025,
+        "cache_read_input_token_cost": 5e-7,
+        "cache_creation_input_token_cost": 0.00000625
+    },
+    "anthropic_google_cloud/claude-opus-4-6": {
+        "litellm_provider": "anthropic_google_cloud",
+        "input_cost_per_token": 0.000005,
+        "output_cost_per_token": 0.000025,
+        "cache_read_input_token_cost": 5e-7,
+        "cache_creation_input_token_cost": 0.00000625
+    },
+    "anthropic_google_cloud/claude-opus-4-7": {
+        "litellm_provider": "anthropic_google_cloud",
+        "input_cost_per_token": 0.000005,
+        "output_cost_per_token": 0.000025,
+        "cache_read_input_token_cost": 5e-7,
+        "cache_creation_input_token_cost": 0.00000625
+    },
+    "anthropic_google_cloud/claude-opus-4-8": {
+        "litellm_provider": "anthropic_google_cloud",
+        "input_cost_per_token": 0.000005,
+        "output_cost_per_token": 0.000025,
+        "cache_read_input_token_cost": 5e-7,
+        "cache_creation_input_token_cost": 0.00000625
+    },
+    "anthropic_google_cloud/claude-opus-5": {
+        "litellm_provider": "anthropic_google_cloud",
+        "input_cost_per_token": 0.000005,
+        "output_cost_per_token": 0.000025,
+        "cache_read_input_token_cost": 5e-7,
+        "cache_creation_input_token_cost": 0.00000625
+    },
+    "anthropic_google_cloud/claude-opus-5-5": {
+        "litellm_provider": "anthropic_google_cloud",
+        "input_cost_per_token": 0.000004,
+        "output_cost_per_token": 0.00002,
+        "cache_read_input_token_cost": 2e-7,
+        "cache_creation_input_token_cost": 0.000005
+    },
+    "anthropic_google_cloud/claude-opus-latest": {},
+    "anthropic_google_cloud/claude-sonnet-4-6": {
+        "litellm_provider": "anthropic_google_cloud",
+        "input_cost_per_token": 0.000003,
+        "output_cost_per_token": 0.000015,
+        "cache_read_input_token_cost": 3e-7,
+        "cache_creation_input_token_cost": 0.00000375
+    },
+    "anthropic_google_cloud/claude-sonnet-5": {
+        "litellm_provider": "anthropic_google_cloud",
+        "input_cost_per_token": 0.000002,
+        "output_cost_per_token": 0.00001,
+        "cache_read_input_token_cost": 2e-7,
+        "cache_creation_input_token_cost": 0.0000025
+    },
+    "anthropic_google_cloud/claude-sonnet-5-5": {
+        "litellm_provider": "anthropic_google_cloud",
+        "input_cost_per_token": 0.000002,
+        "output_cost_per_token": 0.00001,
+        "cache_read_input_token_cost": 1e-7,
+        "cache_creation_input_token_cost": 0.0000025
+    },
+    "anthropic_google_cloud/claude-sonnet-latest": {},
     "anyscale/HuggingFaceH4/zephyr-7b-beta": {
         "litellm_provider": "anyscale",
         "input_cost_per_token": 1.5e-7,
@@ -1334,6 +1457,13 @@
         "cache_read_input_token_cost": 1.2e-7,
         "cache_creation_input_token_cost": 0.000003
     },
+    "azure/apac/gpt-6.3-astra": {
+        "litellm_provider": "azure",
+        "input_cost_per_token": 0.0000088,
+        "output_cost_per_token": 0.000044,
+        "cache_read_input_token_cost": 4.4e-7,
+        "cache_creation_input_token_cost": 0.000011
+    },
     "azure/chat-latest": {
         "litellm_provider": "azure",
         "input_cost_per_token": 0.000005,
@@ -1667,6 +1797,13 @@
         "output_cost_per_token": 0.000012,
         "cache_read_input_token_cost": 1.2e-7,
         "cache_creation_input_token_cost": 0.000003
+    },
+    "azure/eu/gpt-6.3-astra": {
+        "litellm_provider": "azure",
+        "input_cost_per_token": 0.0000088,
+        "output_cost_per_token": 0.000044,
+        "cache_read_input_token_cost": 4.4e-7,
+        "cache_creation_input_token_cost": 0.000011
     },
     "azure/eu/o1": {
         "litellm_provider": "azure",
@@ -2306,6 +2443,13 @@
         "output_cost_per_token": 0.00001,
         "cache_read_input_token_cost": 1e-7,
         "cache_creation_input_token_cost": 0.0000025
+    },
+    "azure/gpt-6.3-astra": {
+        "litellm_provider": "azure",
+        "input_cost_per_token": 0.000008,
+        "output_cost_per_token": 0.00004,
+        "cache_read_input_token_cost": 4e-7,
+        "cache_creation_input_token_cost": 0.00001
     },
     "azure/gpt-astra-latest": {},
     "azure/gpt-audio": {
@@ -3121,6 +3265,13 @@
         "cache_read_input_token_cost": 1.1e-7,
         "cache_creation_input_token_cost": 0.00000275
     },
+    "azure/us/gpt-6.3-astra": {
+        "litellm_provider": "azure",
+        "input_cost_per_token": 0.0000088,
+        "output_cost_per_token": 0.000044,
+        "cache_read_input_token_cost": 4.4e-7,
+        "cache_creation_input_token_cost": 0.000011
+    },
     "azure/us/gpt-chat-latest": {
         "litellm_provider": "azure",
         "input_cost_per_token": 0.0000055,
@@ -3372,6 +3523,12 @@
         "input_cost_per_token": 0.000003,
         "output_cost_per_token": 0.000015,
         "cache_read_input_token_cost": 3e-7
+    },
+    "azure_ai/FW-Kimi-K3.1-Pro": {
+        "litellm_provider": "azure_ai",
+        "input_cost_per_token": 0.0000025,
+        "output_cost_per_token": 0.0000125,
+        "cache_read_input_token_cost": 2.5e-7
     },
     "azure_ai/FW-MiniMax-M2.5": {
         "litellm_provider": "azure_ai",
@@ -4225,6 +4382,18 @@
         "input_cost_per_token": 6e-7,
         "output_cost_per_token": 0.0000024,
         "cache_read_input_token_cost": 1.4e-8
+    },
+    "baseten/deepseek-ai/DeepSeek-V4.1-Flash-1214": {
+        "litellm_provider": "baseten",
+        "input_cost_per_token": 2.5e-7,
+        "output_cost_per_token": 0.000001,
+        "cache_read_input_token_cost": 5e-9
+    },
+    "baseten/deepseek-ai/DeepSeek-V4.1-Flash-1214-Fast": {
+        "litellm_provider": "baseten",
+        "input_cost_per_token": 5e-7,
+        "output_cost_per_token": 0.000002,
+        "cache_read_input_token_cost": 1e-8
     },
     "baseten/deepseek-ai/DeepSeek-V4.1-Flash-Fast": {
         "litellm_provider": "baseten",
@@ -9444,6 +9613,13 @@
         "cache_read_input_token_cost": 1.1e-7,
         "cache_creation_input_token_cost": 0.00000275
     },
+    "bedrock_mantle/openai.gpt-6.3-astra": {
+        "litellm_provider": "bedrock_mantle",
+        "input_cost_per_token": 0.0000088,
+        "output_cost_per_token": 0.000044,
+        "cache_read_input_token_cost": 4.4e-7,
+        "cache_creation_input_token_cost": 0.000011
+    },
     "bedrock_mantle/openai.gpt-daybreak-blue-5.6-sol": {
         "litellm_provider": "bedrock_mantle",
         "input_cost_per_token": 0.0000044,
@@ -10687,6 +10863,9 @@
     "cohere/parse-v5.0": {
         "litellm_provider": "cohere"
     },
+    "cohere/parse-v5.1": {
+        "litellm_provider": "cohere"
+    },
     "command-a-03-2025": {
         "litellm_provider": "cohere_chat",
         "input_cost_per_token": 0.0000025,
@@ -10792,6 +10971,12 @@
         "input_cost_per_token": 0.000003,
         "output_cost_per_token": 0.000003
     },
+    "crusoe/Qwen/Qwen3.8-27B": {
+        "litellm_provider": "crusoe",
+        "input_cost_per_token": 2.5e-7,
+        "output_cost_per_token": 0.000002,
+        "cache_read_input_token_cost": 1.5e-7
+    },
     "crusoe/deepseek-ai/DeepSeek-R1-0528": {
         "litellm_provider": "crusoe",
         "input_cost_per_token": 0.000003,
@@ -10802,10 +10987,28 @@
         "input_cost_per_token": 0.0000015,
         "output_cost_per_token": 0.0000015
     },
+    "crusoe/deepseek-ai/DeepSeek-V4.1-Flash": {
+        "litellm_provider": "crusoe",
+        "input_cost_per_token": 2.9e-7,
+        "output_cost_per_token": 0.0000012,
+        "cache_read_input_token_cost": 7e-9
+    },
+    "crusoe/deepseek-ai/DeepSeek-V4.1-Flash-1214": {
+        "litellm_provider": "crusoe",
+        "input_cost_per_token": 2.9e-7,
+        "output_cost_per_token": 0.0000012,
+        "cache_read_input_token_cost": 7e-9
+    },
     "crusoe/google/gemma-3-12b-it": {
         "litellm_provider": "crusoe",
         "input_cost_per_token": 1e-7,
         "output_cost_per_token": 1e-7
+    },
+    "crusoe/google/gemma-4-31b-it": {
+        "litellm_provider": "crusoe",
+        "input_cost_per_token": 1.4e-7,
+        "output_cost_per_token": 4e-7,
+        "cache_read_input_token_cost": 1.4e-7
     },
     "crusoe/meta-llama/Llama-3.3-70B-Instruct": {
         "litellm_provider": "crusoe",
@@ -10817,10 +11020,47 @@
         "input_cost_per_token": 0.0000025,
         "output_cost_per_token": 0.0000025
     },
+    "crusoe/nvidia/NVIDIA-Nemotron-3.5-Super-VL": {
+        "litellm_provider": "crusoe",
+        "input_cost_per_token": 1e-7,
+        "output_cost_per_token": 4e-7,
+        "cache_read_input_token_cost": 8e-8
+    },
+    "crusoe/nvidia/Nemotron-3-Nano-Omni-Reasoning-30B-A3B": {
+        "litellm_provider": "crusoe",
+        "input_cost_per_token": 3e-7,
+        "output_cost_per_token": 0.00000183,
+        "cache_read_input_token_cost": 3e-7
+    },
+    "crusoe/nvidia/Nemotron-3.5-Lightning-30B-A3B": {
+        "litellm_provider": "crusoe",
+        "input_cost_per_token": 5e-8,
+        "output_cost_per_token": 2e-7,
+        "cache_read_input_token_cost": 3e-8
+    },
     "crusoe/openai/gpt-oss-120b": {
         "litellm_provider": "crusoe",
-        "input_cost_per_token": 8e-7,
-        "output_cost_per_token": 8e-7
+        "input_cost_per_token": 5e-8,
+        "output_cost_per_token": 2.5e-7,
+        "cache_read_input_token_cost": 5e-8
+    },
+    "crusoe/zai-org/GLM-5.3": {
+        "litellm_provider": "crusoe",
+        "input_cost_per_token": 0.0000014,
+        "output_cost_per_token": 0.0000044,
+        "cache_read_input_token_cost": 2.6e-7
+    },
+    "crusoe/zai-org/GLM-5.3-Flash": {
+        "litellm_provider": "crusoe",
+        "input_cost_per_token": 1.5e-7,
+        "output_cost_per_token": 5e-7,
+        "cache_read_input_token_cost": 3e-8
+    },
+    "crusoe/zai-org/GLM-5.4": {
+        "litellm_provider": "crusoe",
+        "input_cost_per_token": 0.0000014,
+        "output_cost_per_token": 0.0000044,
+        "cache_read_input_token_cost": 2.6e-7
     },
     "darkbloom/gemma-4-26b": {
         "litellm_provider": "darkbloom",
@@ -11361,6 +11601,20 @@
         "cache_read_input_token_cost": 7e-9,
         "cache_creation_input_token_cost": 3.0002e-7
     },
+    "databricks/databricks-deepseek-v4-1-flash-1017-fast": {
+        "litellm_provider": "databricks",
+        "input_cost_per_token": 5.9997e-7,
+        "output_cost_per_token": 0.00000240002,
+        "cache_read_input_token_cost": 1.4e-8,
+        "cache_creation_input_token_cost": 5.9997e-7
+    },
+    "databricks/databricks-deepseek-v4-1-flash-1214": {
+        "litellm_provider": "databricks",
+        "input_cost_per_token": 3e-7,
+        "output_cost_per_token": 0.0000012,
+        "cache_read_input_token_cost": 6e-9,
+        "cache_creation_input_token_cost": 3e-7
+    },
     "databricks/databricks-deepseek-v4-flash-0731": {
         "litellm_provider": "databricks",
         "input_cost_per_token": 1.4e-7,
@@ -11888,12 +12142,26 @@
         "cache_read_input_token_cost": 1.0003e-7,
         "cache_creation_input_token_cost": 0.00000249998
     },
+    "databricks/system.ai.gpt-6-3-astra": {
+        "litellm_provider": "databricks",
+        "input_cost_per_token": 0.000008,
+        "output_cost_per_token": 0.00004,
+        "cache_read_input_token_cost": 4e-7,
+        "cache_creation_input_token_cost": 0.000008
+    },
     "databricks/system.ai.kimi-k3": {
         "litellm_provider": "databricks",
         "input_cost_per_token": 0.00000299999,
         "output_cost_per_token": 0.00001500002,
         "cache_read_input_token_cost": 3.0002e-7,
         "cache_creation_input_token_cost": 0.00000299999
+    },
+    "databricks/system.ai.typesafeai-jev-1-16-0": {
+        "litellm_provider": "databricks",
+        "input_cost_per_token": 2.1e-8,
+        "output_cost_per_token": 0,
+        "cache_read_input_token_cost": 2.1e-8,
+        "cache_creation_input_token_cost": 2.1e-8
     },
     "dataforseo/search": {
         "litellm_provider": "dataforseo"
@@ -13057,41 +13325,53 @@
         "output_cost_per_token": 8e-7,
         "cache_read_input_token_cost": 2e-8
     },
+    "empiriolabs/deepseek-v4-1-flash-1214": {
+        "litellm_provider": "empiriolabs",
+        "input_cost_per_token": 1.125e-7,
+        "output_cost_per_token": 4.5e-7,
+        "cache_read_input_token_cost": 2.25e-9
+    },
     "empiriolabs/deepseek-v4-flash-0731": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 4.24e-7,
-        "output_cost_per_token": 0.000001272
+        "input_cost_per_token": 4.4e-7,
+        "output_cost_per_token": 0.00000132,
+        "cache_read_input_token_cost": 4.4e-8
     },
     "empiriolabs/deepseek-v4-flash-0731:variant1": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 4.4e-7,
-        "output_cost_per_token": 0.00000132
+        "input_cost_per_token": 4.8e-7,
+        "output_cost_per_token": 0.00000144,
+        "cache_read_input_token_cost": 4.8e-8
     },
     "empiriolabs/deepseek-v4-pro": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 0.00000165,
-        "output_cost_per_token": 0.0000033
+        "input_cost_per_token": 0.00000174,
+        "output_cost_per_token": 0.00000348,
+        "cache_read_input_token_cost": 1.65e-7
     },
     "empiriolabs/deepseek-v4-pro-0813": {
         "litellm_provider": "empiriolabs",
         "input_cost_per_token": 0.00000132,
-        "output_cost_per_token": 0.00000396
+        "output_cost_per_token": 0.00000396,
+        "cache_read_input_token_cost": 1.32e-7
     },
     "empiriolabs/deepseek-v4-pro:variant1": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 0.0000024,
-        "output_cost_per_token": 0.0000048
+        "input_cost_per_token": 0.00000255,
+        "output_cost_per_token": 0.0000051,
+        "cache_read_input_token_cost": 2.4e-7
     },
     "empiriolabs/deepseek-v4-pro:variant2": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 0.00000165,
-        "output_cost_per_token": 0.000003301,
-        "cache_read_input_token_cost": 1.38e-7
+        "input_cost_per_token": 0.0000017,
+        "output_cost_per_token": 0.0000034,
+        "cache_read_input_token_cost": 1.5e-7
     },
     "empiriolabs/deepseek-v4-pro:variant3": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 0.0000024,
-        "output_cost_per_token": 0.0000048
+        "input_cost_per_token": 0.00000255,
+        "output_cost_per_token": 0.0000051,
+        "cache_read_input_token_cost": 2.4e-7
     },
     "empiriolabs/fugu-max": {
         "litellm_provider": "empiriolabs",
@@ -13101,9 +13381,9 @@
     },
     "empiriolabs/fugu-ultra-v1-0": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 0.0000075,
-        "output_cost_per_token": 0.000045,
-        "cache_read_input_token_cost": 0.0000015
+        "input_cost_per_token": 0.000005,
+        "output_cost_per_token": 0.00003,
+        "cache_read_input_token_cost": 5e-7
     },
     "empiriolabs/fugu-ultra-v1-1": {
         "litellm_provider": "empiriolabs",
@@ -13137,9 +13417,9 @@
     },
     "empiriolabs/glm-5-1": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 8.25e-7,
-        "output_cost_per_token": 0.000003301,
-        "cache_read_input_token_cost": 1.65e-7
+        "input_cost_per_token": 9.9e-7,
+        "output_cost_per_token": 0.0000038,
+        "cache_read_input_token_cost": 2e-7
     },
     "empiriolabs/glm-5-2": {
         "litellm_provider": "empiriolabs",
@@ -13148,84 +13428,86 @@
     },
     "empiriolabs/glm-5-2:variant1": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 0.0000011,
-        "output_cost_per_token": 0.000003851,
-        "cache_read_input_token_cost": 2.75e-7
+        "input_cost_per_token": 0.0000012,
+        "output_cost_per_token": 0.0000041,
+        "cache_read_input_token_cost": 2.9e-7
     },
     "empiriolabs/glm-5-2:variant2": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 0.0000014,
-        "output_cost_per_token": 0.0000044
+        "input_cost_per_token": 0.0000015,
+        "output_cost_per_token": 0.0000047,
+        "cache_read_input_token_cost": 3.1e-7
     },
     "empiriolabs/glm-5-3": {
         "litellm_provider": "empiriolabs",
         "input_cost_per_token": 0.0000014,
-        "output_cost_per_token": 0.0000044
+        "output_cost_per_token": 0.0000044,
+        "cache_read_input_token_cost": 2.6e-7
     },
     "empiriolabs/glm-5-3-flash": {
         "litellm_provider": "empiriolabs",
         "input_cost_per_token": 7.5e-8,
         "output_cost_per_token": 2.5e-7
     },
+    "empiriolabs/glm-5-4": {
+        "litellm_provider": "empiriolabs",
+        "input_cost_per_token": 0.0000014,
+        "output_cost_per_token": 0.0000044,
+        "cache_read_input_token_cost": 3e-7
+    },
     "empiriolabs/kimi-k2-6": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 8.939e-7,
-        "output_cost_per_token": 0.0000037131,
-        "cache_read_input_token_cost": 1.788e-7
+        "input_cost_per_token": 9.5e-7,
+        "output_cost_per_token": 0.000004,
+        "cache_read_input_token_cost": 1.9e-7
     },
     "empiriolabs/kimi-k2-7-code": {
         "litellm_provider": "empiriolabs",
         "input_cost_per_token": 9.5e-7,
-        "output_cost_per_token": 0.000004
+        "output_cost_per_token": 0.000004,
+        "cache_read_input_token_cost": 2.2e-7
     },
     "empiriolabs/kimi-k2-7-code-highspeed": {
         "litellm_provider": "empiriolabs",
         "input_cost_per_token": 0.0000019,
-        "output_cost_per_token": 0.000008
+        "output_cost_per_token": 0.000008,
+        "cache_read_input_token_cost": 4.4e-7
     },
     "empiriolabs/kimi-k2-7-code:variant1": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 8.939e-7,
-        "output_cost_per_token": 0.0000037131,
-        "cache_read_input_token_cost": 1.788e-7
+        "input_cost_per_token": 9.3e-7,
+        "output_cost_per_token": 0.0000039,
+        "cache_read_input_token_cost": 1.9e-7
     },
     "empiriolabs/kimi-k3": {
         "litellm_provider": "empiriolabs",
         "input_cost_per_token": 0.000003,
-        "output_cost_per_token": 0.000015
+        "output_cost_per_token": 0.000015,
+        "cache_read_input_token_cost": 3.2e-7
     },
     "empiriolabs/kimi-k3-1-pro": {
         "litellm_provider": "empiriolabs",
         "input_cost_per_token": 0.000002,
         "output_cost_per_token": 0.00001,
-        "cache_read_input_token_cost": 0.0000018
+        "cache_read_input_token_cost": 1.84e-7
     },
     "empiriolabs/mimo-v2-6-flash": {
         "litellm_provider": "empiriolabs",
         "input_cost_per_token": 1.4e-7,
-        "output_cost_per_token": 2.8e-7
+        "output_cost_per_token": 2.8e-7,
+        "cache_read_input_token_cost": 3e-9
     },
     "empiriolabs/mimo-v2-6-pro": {
         "litellm_provider": "empiriolabs",
         "input_cost_per_token": 4.35e-7,
-        "output_cost_per_token": 8.7e-7
+        "output_cost_per_token": 8.7e-7,
+        "cache_read_input_token_cost": 4e-9
     },
     "empiriolabs/mimo-v2-6-pro-ultraspeed": {
         "litellm_provider": "empiriolabs",
         "input_cost_per_token": 0.00000435,
-        "output_cost_per_token": 0.0000087
-    },
-    "empiriolabs/minimax-m2-7": {
-        "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 1.5e-7,
-        "output_cost_per_token": 6e-7,
-        "cache_read_input_token_cost": 3e-8
-    },
-    "empiriolabs/minimax-m2-7-highspeed": {
-        "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 3e-7,
-        "output_cost_per_token": 0.0000012,
-        "cache_read_input_token_cost": 3e-8
+        "output_cost_per_token": 0.0000087,
+        "cache_read_input_token_cost": 4e-8
     },
     "empiriolabs/minimax-m3": {
         "litellm_provider": "empiriolabs",
@@ -13245,10 +13527,28 @@
         "output_cost_per_token": 0.00000135,
         "cache_read_input_token_cost": 6.75e-8
     },
+    "empiriolabs/minimax-m4": {
+        "litellm_provider": "empiriolabs",
+        "input_cost_per_token": 6e-7,
+        "output_cost_per_token": 0.000002325,
+        "cache_read_input_token_cost": 3.75e-8
+    },
+    "empiriolabs/minimax-m4-highspeed": {
+        "litellm_provider": "empiriolabs",
+        "input_cost_per_token": 0.000002,
+        "output_cost_per_token": 0.00000775,
+        "cache_read_input_token_cost": 1.25e-7
+    },
     "empiriolabs/mistral-small-4": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 1.5e-7,
-        "output_cost_per_token": 6e-7
+        "input_cost_per_token": 1.88e-7,
+        "output_cost_per_token": 7.5e-7
+    },
+    "empiriolabs/muse-ember-1-1": {
+        "litellm_provider": "empiriolabs",
+        "input_cost_per_token": 9e-8,
+        "output_cost_per_token": 4.4e-7,
+        "cache_read_input_token_cost": 3e-9
     },
     "empiriolabs/muse-glimmer-30b": {
         "litellm_provider": "empiriolabs",
@@ -13278,24 +13578,25 @@
         "litellm_provider": "empiriolabs",
         "input_cost_per_token": 6.9e-8,
         "output_cost_per_token": 2.8e-7,
-        "cache_read_input_token_cost": 3.86e-8
+        "cache_read_input_token_cost": 1.8e-8
     },
     "empiriolabs/nova-lite-2": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 3.8e-7,
-        "output_cost_per_token": 0.00000316,
-        "cache_read_input_token_cost": 2.128e-7
+        "input_cost_per_token": 3.6e-7,
+        "output_cost_per_token": 0.000003,
+        "cache_read_input_token_cost": 1e-7
     },
     "empiriolabs/nova-micro-1-0": {
         "litellm_provider": "empiriolabs",
         "input_cost_per_token": 4e-8,
         "output_cost_per_token": 1.6e-7,
-        "cache_read_input_token_cost": 2.24e-8
+        "cache_read_input_token_cost": 1.1e-8
     },
     "empiriolabs/nova-pro-1-0": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 0.0000024,
-        "output_cost_per_token": 0.0000096
+        "input_cost_per_token": 9e-7,
+        "output_cost_per_token": 0.0000036,
+        "cache_read_input_token_cost": 2.5e-7
     },
     "empiriolabs/perplexity-advanced-deep-research": {
         "litellm_provider": "empiriolabs",
@@ -13327,15 +13628,20 @@
         "input_cost_per_token": 0.0000048,
         "output_cost_per_token": 0.000019
     },
+    "empiriolabs/qwen-audio-3-1-understanding": {
+        "litellm_provider": "empiriolabs",
+        "input_cost_per_token": 0.00000106,
+        "output_cost_per_token": 4.8e-7
+    },
     "empiriolabs/qwen3-5-122b-a10b": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 1.15e-7,
-        "output_cost_per_token": 9.17e-7
+        "input_cost_per_token": 1.7e-7,
+        "output_cost_per_token": 0.00000135
     },
     "empiriolabs/qwen3-5-27b": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 8.6e-8,
-        "output_cost_per_token": 6.88e-7
+        "input_cost_per_token": 1.3e-7,
+        "output_cost_per_token": 0.000001
     },
     "empiriolabs/qwen3-5-35b-a3b": {
         "litellm_provider": "empiriolabs",
@@ -13344,8 +13650,8 @@
     },
     "empiriolabs/qwen3-5-397b-a17b": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 1.72e-7,
-        "output_cost_per_token": 0.000001032
+        "input_cost_per_token": 2.5e-7,
+        "output_cost_per_token": 0.0000015
     },
     "empiriolabs/qwen3-5-4b": {
         "litellm_provider": "empiriolabs",
@@ -13366,18 +13672,18 @@
     },
     "empiriolabs/qwen3-5-flash:variant1": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 2.9e-8,
-        "output_cost_per_token": 2.87e-7
+        "input_cost_per_token": 3.3e-8,
+        "output_cost_per_token": 3.2e-7
     },
     "empiriolabs/qwen3-5-omni-flash": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 8e-7,
-        "output_cost_per_token": 0.0000044
+        "input_cost_per_token": 4e-7,
+        "output_cost_per_token": 0.0000022
     },
     "empiriolabs/qwen3-5-omni-plus": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 0.0000028,
-        "output_cost_per_token": 0.0000166
+        "input_cost_per_token": 0.0000014,
+        "output_cost_per_token": 0.0000083
     },
     "empiriolabs/qwen3-5-plus": {
         "litellm_provider": "empiriolabs",
@@ -13386,13 +13692,13 @@
     },
     "empiriolabs/qwen3-5-plus:variant1": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 1.15e-7,
-        "output_cost_per_token": 6.88e-7
+        "input_cost_per_token": 1.3e-7,
+        "output_cost_per_token": 7.8e-7
     },
     "empiriolabs/qwen3-6-27b": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 4.12564e-7,
-        "output_cost_per_token": 0.000002475384
+        "input_cost_per_token": 5e-7,
+        "output_cost_per_token": 0.000003
     },
     "empiriolabs/qwen3-6-35b-a3b": {
         "litellm_provider": "empiriolabs",
@@ -13407,8 +13713,8 @@
     },
     "empiriolabs/qwen3-6-flash:variant1": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 1.65e-7,
-        "output_cost_per_token": 9.9e-7
+        "input_cost_per_token": 1.85e-7,
+        "output_cost_per_token": 0.0000011
     },
     "empiriolabs/qwen3-6-plus": {
         "litellm_provider": "empiriolabs",
@@ -13417,8 +13723,8 @@
     },
     "empiriolabs/qwen3-6-plus:variant1": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 2.76e-7,
-        "output_cost_per_token": 0.000001651
+        "input_cost_per_token": 3.1e-7,
+        "output_cost_per_token": 0.00000185
     },
     "empiriolabs/qwen3-7-flash": {
         "litellm_provider": "empiriolabs",
@@ -13428,30 +13734,33 @@
     },
     "empiriolabs/qwen3-7-flash:variant1": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 2.8e-8,
-        "output_cost_per_token": 1.1e-7,
+        "input_cost_per_token": 2.9e-8,
+        "output_cost_per_token": 1.2e-7,
         "cache_read_input_token_cost": 6e-9
     },
     "empiriolabs/qwen3-7-max": {
         "litellm_provider": "empiriolabs",
         "input_cost_per_token": 0.0000025,
-        "output_cost_per_token": 0.0000075
+        "output_cost_per_token": 0.0000075,
+        "cache_read_input_token_cost": 5.5e-7
     },
     "empiriolabs/qwen3-7-max:variant1": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 0.00000165,
-        "output_cost_per_token": 0.000004951
+        "input_cost_per_token": 0.00000185,
+        "output_cost_per_token": 0.0000055,
+        "cache_read_input_token_cost": 3.8e-7
     },
     "empiriolabs/qwen3-7-plus": {
         "litellm_provider": "empiriolabs",
         "input_cost_per_token": 4e-7,
-        "output_cost_per_token": 0.0000016
+        "output_cost_per_token": 0.0000016,
+        "cache_read_input_token_cost": 9e-8
     },
     "empiriolabs/qwen3-7-plus:variant1": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 2.76e-7,
-        "output_cost_per_token": 0.000001101,
-        "cache_read_input_token_cost": 5.6e-8
+        "input_cost_per_token": 3.1e-7,
+        "output_cost_per_token": 0.00000125,
+        "cache_read_input_token_cost": 6.5e-8
     },
     "empiriolabs/qwen3-8-27b": {
         "litellm_provider": "empiriolabs",
@@ -13461,57 +13770,79 @@
     },
     "empiriolabs/qwen3-8-flash": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 1.6e-7,
-        "output_cost_per_token": 4.7e-7
+        "input_cost_per_token": 1.5e-7,
+        "output_cost_per_token": 4.7e-7,
+        "cache_read_input_token_cost": 1.6e-8
     },
     "empiriolabs/qwen3-8-max": {
         "litellm_provider": "empiriolabs",
         "input_cost_per_token": 0.000002,
-        "output_cost_per_token": 0.000006
+        "output_cost_per_token": 0.000006,
+        "cache_read_input_token_cost": 2.5e-7
     },
     "empiriolabs/qwen3-8-max-0902": {
         "litellm_provider": "empiriolabs",
         "input_cost_per_token": 0.000002,
-        "output_cost_per_token": 0.000006
+        "output_cost_per_token": 0.000006,
+        "cache_read_input_token_cost": 2.5e-7
     },
     "empiriolabs/qwen3-8-max:variant1": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 0.00000165,
-        "output_cost_per_token": 0.000004951
+        "input_cost_per_token": 0.0000018,
+        "output_cost_per_token": 0.0000054,
+        "cache_read_input_token_cost": 2.3e-7
     },
     "empiriolabs/qwen3-8-omni-flash": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 3e-7,
-        "output_cost_per_token": 9.4e-7
+        "input_cost_per_token": 1.5e-7,
+        "output_cost_per_token": 4.7e-7,
+        "cache_read_input_token_cost": 1.6e-8
+    },
+    "empiriolabs/qwen4-35b-a3b": {
+        "litellm_provider": "empiriolabs",
+        "input_cost_per_token": 5.7e-8,
+        "output_cost_per_token": 3.39e-7,
+        "cache_read_input_token_cost": 2.8e-9
+    },
+    "empiriolabs/qwen4-max": {
+        "litellm_provider": "empiriolabs",
+        "input_cost_per_token": 0.0000015,
+        "output_cost_per_token": 0.0000045,
+        "cache_read_input_token_cost": 7.5e-8
     },
     "empiriolabs/seed-2-0-code": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 4e-7,
-        "output_cost_per_token": 0.0000024
+        "input_cost_per_token": 5.5e-7,
+        "output_cost_per_token": 0.0000033,
+        "cache_read_input_token_cost": 1.1e-7
     },
     "empiriolabs/seed-2-0-lite": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 3.1e-7,
-        "output_cost_per_token": 0.0000025
+        "input_cost_per_token": 2.7e-7,
+        "output_cost_per_token": 0.00000215,
+        "cache_read_input_token_cost": 5.4e-8
     },
     "empiriolabs/seed-2-0-mini": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 1.2e-7,
-        "output_cost_per_token": 5e-7
+        "input_cost_per_token": 1.1e-7,
+        "output_cost_per_token": 4.4e-7,
+        "cache_read_input_token_cost": 2.2e-8
     },
     "empiriolabs/seed-2-0-pro": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 6.3e-7,
-        "output_cost_per_token": 0.00000379
+        "input_cost_per_token": 5.5e-7,
+        "output_cost_per_token": 0.0000033,
+        "cache_read_input_token_cost": 1.1e-7
     },
     "empiriolabs/seed-2-1-turbo": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 6.3e-7,
-        "output_cost_per_token": 0.00000313
+        "input_cost_per_token": 5.5e-7,
+        "output_cost_per_token": 0.00000275,
+        "cache_read_input_token_cost": 1.1e-7
     },
     "empiriolabs/skylark-embedding-vision": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 2.5e-7
+        "input_cost_per_token": 1.6e-7
     },
     "empiriolabs/step-3-5-flash": {
         "litellm_provider": "empiriolabs",
@@ -13530,6 +13861,12 @@
         "input_cost_per_token": 2e-7,
         "output_cost_per_token": 0.00000115,
         "cache_read_input_token_cost": 4e-8
+    },
+    "empiriolabs/step-5": {
+        "litellm_provider": "empiriolabs",
+        "input_cost_per_token": 0.000001,
+        "output_cost_per_token": 0.0000027,
+        "cache_read_input_token_cost": 1e-7
     },
     "empiriolabs/step-5-preview": {
         "litellm_provider": "empiriolabs",
@@ -13551,15 +13888,15 @@
     },
     "empiriolabs/text-embedding-v4": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 7e-8
+        "input_cost_per_token": 8.8e-8
     },
     "empiriolabs/tongyi-embedding-vision-flash": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 9e-8
+        "input_cost_per_token": 1.13e-7
     },
     "empiriolabs/tongyi-embedding-vision-plus": {
         "litellm_provider": "empiriolabs",
-        "input_cost_per_token": 9e-8
+        "input_cost_per_token": 1.13e-7
     },
     "eu.amazon.nova-2-lite-v1:0": {
         "litellm_provider": "bedrock_converse",
@@ -16266,6 +16603,12 @@
     "fal_ai/kandinsky/video-sr/v2": {
         "litellm_provider": "fal_ai"
     },
+    "fal_ai/kling/v4.5-preview/image-to-video": {
+        "litellm_provider": "fal_ai"
+    },
+    "fal_ai/kling/v4.5-preview/text-to-video": {
+        "litellm_provider": "fal_ai"
+    },
     "fal_ai/kling/v4/flash/image-to-video": {
         "litellm_provider": "fal_ai"
     },
@@ -16710,10 +17053,25 @@
     "fal_ai/meshy/v7.1/text-to-3d": {
         "litellm_provider": "fal_ai"
     },
+    "fal_ai/meta/muse-image-2": {
+        "litellm_provider": "fal_ai"
+    },
+    "fal_ai/meta/muse-image-2/edit": {
+        "litellm_provider": "fal_ai"
+    },
     "fal_ai/meta/muse-image/edit": {
         "litellm_provider": "fal_ai"
     },
     "fal_ai/meta/muse-image/text-to-image": {
+        "litellm_provider": "fal_ai"
+    },
+    "fal_ai/meta/muse-video-2/image-to-video": {
+        "litellm_provider": "fal_ai"
+    },
+    "fal_ai/meta/muse-video-2/reference-to-video": {
+        "litellm_provider": "fal_ai"
+    },
+    "fal_ai/meta/muse-video-2/text-to-video": {
         "litellm_provider": "fal_ai"
     },
     "fal_ai/microsoft/mai-image-2.7/edit": {
@@ -16860,6 +17218,12 @@
     "fal_ai/pixverse/v6/max/text-to-video": {
         "litellm_provider": "fal_ai"
     },
+    "fal_ai/pixverse/v7/image-to-video": {
+        "litellm_provider": "fal_ai"
+    },
+    "fal_ai/pixverse/v7/text-to-video": {
+        "litellm_provider": "fal_ai"
+    },
     "fal_ai/recraft/remove-background": {
         "litellm_provider": "fal_ai"
     },
@@ -16951,6 +17315,15 @@
         "litellm_provider": "fal_ai"
     },
     "fal_ai/tripo3d/h3.1/text-to-3d": {
+        "litellm_provider": "fal_ai"
+    },
+    "fal_ai/tripo3d/h3.5/image-to-3d": {
+        "litellm_provider": "fal_ai"
+    },
+    "fal_ai/tripo3d/h3.5/multiview-to-3d": {
+        "litellm_provider": "fal_ai"
+    },
+    "fal_ai/tripo3d/h3.5/text-to-3d": {
         "litellm_provider": "fal_ai"
     },
     "fal_ai/tripo3d/p1/image-to-3d": {
@@ -17473,6 +17846,12 @@
         "output_cost_per_token": 0.0000018,
         "cache_read_input_token_cost": 9e-9
     },
+    "fireworks_ai/accounts/fireworks/models/deepseek-v4p1-flash-1214": {
+        "litellm_provider": "fireworks_ai",
+        "input_cost_per_token": 1.5e-7,
+        "output_cost_per_token": 6e-7,
+        "cache_read_input_token_cost": 3e-9
+    },
     "fireworks_ai/accounts/fireworks/models/devstral-small-2505": {
         "litellm_provider": "fireworks_ai",
         "input_cost_per_token": 9e-7,
@@ -17976,6 +18355,12 @@
         "input_cost_per_token": 1.5e-7,
         "output_cost_per_token": 6e-7,
         "cache_read_input_token_cost": 1.5e-8
+    },
+    "fireworks_ai/accounts/fireworks/models/minimax-m4": {
+        "litellm_provider": "fireworks_ai",
+        "input_cost_per_token": 8e-7,
+        "output_cost_per_token": 0.0000031,
+        "cache_read_input_token_cost": 5e-8
     },
     "fireworks_ai/accounts/fireworks/models/ministral-3-14b-instruct-2512": {
         "litellm_provider": "fireworks_ai",
@@ -18718,6 +19103,36 @@
         "input_cost_per_token": 2.25e-7,
         "output_cost_per_token": 9e-7,
         "cache_read_input_token_cost": 4.5e-9
+    },
+    "fireworks_ai/accounts/fireworks/routers/deepseek-v4p1-flash-1214-flex": {
+        "litellm_provider": "fireworks_ai",
+        "input_cost_per_token": 7.5e-8,
+        "output_cost_per_token": 3e-7,
+        "cache_read_input_token_cost": 1.5e-9
+    },
+    "fireworks_ai/accounts/fireworks/routers/deepseek-v4p1-flash-1214-spot": {
+        "litellm_provider": "fireworks_ai",
+        "input_cost_per_token": 7.5e-8,
+        "output_cost_per_token": 3e-7,
+        "cache_read_input_token_cost": 1.5e-9
+    },
+    "fireworks_ai/accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast": {
+        "litellm_provider": "fireworks_ai",
+        "input_cost_per_token": 3.75e-7,
+        "output_cost_per_token": 0.0000015,
+        "cache_read_input_token_cost": 7.5e-9
+    },
+    "fireworks_ai/accounts/fireworks/routers/deepseek-v4p1-flash-1214-us": {
+        "litellm_provider": "fireworks_ai",
+        "input_cost_per_token": 1.875e-7,
+        "output_cost_per_token": 7.5e-7,
+        "cache_read_input_token_cost": 3.75e-9
+    },
+    "fireworks_ai/accounts/fireworks/routers/deepseek-v4p1-flash-1214-us-spot": {
+        "litellm_provider": "fireworks_ai",
+        "input_cost_per_token": 9.375e-8,
+        "output_cost_per_token": 3.75e-7,
+        "cache_read_input_token_cost": 1.875e-9
     },
     "fireworks_ai/accounts/fireworks/routers/deepseek-v4p1-flash-spot": {
         "litellm_provider": "fireworks_ai",
@@ -19809,6 +20224,11 @@
         "input_cost_per_token": 1e-7,
         "output_cost_per_token": 0
     },
+    "gemini/gemini-decision-2": {
+        "litellm_provider": "gemini",
+        "input_cost_per_token": 1e-7,
+        "output_cost_per_token": 0
+    },
     "gemini/gemini-embedding-001": {
         "litellm_provider": "gemini",
         "input_cost_per_token": 1.5e-7,
@@ -19856,10 +20276,22 @@
         "input_cost_per_token": 3.5e-7,
         "output_cost_per_token": 0.00000105
     },
+    "gemini/gemini-live-1": {
+        "litellm_provider": "gemini",
+        "input_cost_per_token": 7.5e-7,
+        "output_cost_per_token": 0.0000045,
+        "cache_read_input_token_cost": 3.75e-8
+    },
     "gemini/gemini-live-2.5-flash-preview-native-audio-09-2025": {
         "litellm_provider": "gemini",
         "input_cost_per_token": 5e-7,
         "output_cost_per_token": 0.000002
+    },
+    "gemini/gemini-live-duplex-1": {
+        "litellm_provider": "gemini",
+        "input_cost_per_token": 0.0000015,
+        "output_cost_per_token": 0.0000075,
+        "cache_read_input_token_cost": 7.5e-8
     },
     "gemini/gemini-nano-banana-2.1": {
         "litellm_provider": "gemini",
@@ -19959,6 +20391,11 @@
         "output_cost_per_token": 0
     },
     "gemini/lyria-3.5-pro-preview": {
+        "litellm_provider": "gemini",
+        "input_cost_per_token": 0,
+        "output_cost_per_token": 0
+    },
+    "gemini/lyria-4": {
         "litellm_provider": "gemini",
         "input_cost_per_token": 0,
         "output_cost_per_token": 0
@@ -20296,6 +20733,13 @@
         "cache_read_input_token_cost": 1e-7,
         "cache_creation_input_token_cost": 0.0000025
     },
+    "github_copilot/gpt-6.3-astra": {
+        "litellm_provider": "github_copilot",
+        "input_cost_per_token": 0.000008,
+        "output_cost_per_token": 0.00004,
+        "cache_read_input_token_cost": 4e-7,
+        "cache_creation_input_token_cost": 0.00001
+    },
     "github_copilot/gpt-astra-latest": {},
     "github_copilot/gpt-luna-latest": {},
     "github_copilot/gpt-sol-latest": {},
@@ -20324,6 +20768,13 @@
         "input_cost_per_token": 0.000003,
         "output_cost_per_token": 0.000015,
         "cache_read_input_token_cost": 3e-7
+    },
+    "github_copilot/kimi-k3.1-pro": {
+        "litellm_provider": "github_copilot",
+        "input_cost_per_token": 0.000002,
+        "output_cost_per_token": 0.00001,
+        "cache_read_input_token_cost": 2e-7,
+        "cache_creation_input_token_cost": 0.000002
     },
     "github_copilot/kimi-latest": {},
     "github_copilot/mai-code-1.1-flash": {
@@ -21906,6 +22357,13 @@
         "cache_read_input_token_cost": 1e-8,
         "cache_creation_input_token_cost": 1.25e-7
     },
+    "gpt-6-luna-healthcare": {
+        "litellm_provider": "openai",
+        "input_cost_per_token": 1e-7,
+        "output_cost_per_token": 5e-7,
+        "cache_read_input_token_cost": 1e-8,
+        "cache_creation_input_token_cost": 1.25e-7
+    },
     "gpt-6-rosalind": {
         "litellm_provider": "openai",
         "input_cost_per_token": 0.00001,
@@ -21934,6 +22392,13 @@
         "cache_read_input_token_cost": 1e-7
     },
     "gpt-6.1-terra": {
+        "litellm_provider": "openai",
+        "input_cost_per_token": 0.000001,
+        "output_cost_per_token": 0.000005,
+        "cache_read_input_token_cost": 5e-8,
+        "cache_creation_input_token_cost": 0.00000125
+    },
+    "gpt-6.1-terra-healthcare": {
         "litellm_provider": "openai",
         "input_cost_per_token": 0.000001,
         "output_cost_per_token": 0.000005,
@@ -21976,6 +22441,13 @@
         "cache_creation_input_token_cost": 0.0000025
     },
     "gpt-6.3-astra": {
+        "litellm_provider": "openai",
+        "input_cost_per_token": 0.000008,
+        "output_cost_per_token": 0.00004,
+        "cache_read_input_token_cost": 4e-7,
+        "cache_creation_input_token_cost": 0.00001
+    },
+    "gpt-6.3-astra-healthcare": {
         "litellm_provider": "openai",
         "input_cost_per_token": 0.000008,
         "output_cost_per_token": 0.00004,
@@ -22515,6 +22987,13 @@
         "input_cost_per_token": 0.000001,
         "output_cost_per_token": 0.0000027,
         "cache_read_input_token_cost": 1e-7
+    },
+    "in.anthropic.claude-haiku-5-5": {
+        "litellm_provider": "bedrock_converse",
+        "input_cost_per_token": 1.1e-7,
+        "output_cost_per_token": 5.5e-7,
+        "cache_read_input_token_cost": 1.1e-8,
+        "cache_creation_input_token_cost": 1.375e-7
     },
     "in.anthropic.claude-opus-5": {
         "litellm_provider": "bedrock_converse",
@@ -23792,6 +24271,12 @@
         "output_cost_per_token": 0.0000013,
         "cache_read_input_token_cost": 3.3e-8
     },
+    "lyceum/deepseek/deepseek-v4.1-flash-1214": {
+        "litellm_provider": "lyceum",
+        "input_cost_per_token": 3.3e-7,
+        "output_cost_per_token": 0.0000013,
+        "cache_read_input_token_cost": 3.3e-8
+    },
     "lyceum/minimax/minimax-m3.1-flash": {
         "litellm_provider": "lyceum",
         "input_cost_per_token": 3e-7,
@@ -23983,11 +24468,14 @@
     },
     "meta/muse-ember-1.1": {
         "litellm_provider": "meta",
-        "input_cost_per_token": 0,
-        "output_cost_per_token": 0,
-        "cache_read_input_token_cost": 0
+        "input_cost_per_token": 7e-8,
+        "output_cost_per_token": 3.5e-7,
+        "cache_read_input_token_cost": 2e-9
     },
     "meta/muse-image-1.0": {
+        "litellm_provider": "meta"
+    },
+    "meta/muse-image-2.0": {
         "litellm_provider": "meta"
     },
     "meta/muse-spark-1.1": {
@@ -26286,6 +26774,9 @@
         "litellm_provider": "nvidia_nim"
     },
     "nvidia_nim/poolside/laguna-xs-2.1": {
+        "litellm_provider": "nvidia_nim"
+    },
+    "nvidia_nim/qwen/qwen4-35b-a3b": {
         "litellm_provider": "nvidia_nim"
     },
     "nvidia_nim/ranking/nvidia/llama-3.2-nv-rerankqa-1b-v2": {
@@ -29428,6 +29919,11 @@
         "input_cost_per_token": 0.000004,
         "output_cost_per_token": 0.00002
     },
+    "replicate/google/gemini-transcribe-1": {
+        "litellm_provider": "replicate",
+        "input_cost_per_token": 0.00000125,
+        "output_cost_per_token": 0.0000075
+    },
     "replicate/google/nano-banana": {
         "litellm_provider": "replicate"
     },
@@ -29579,6 +30075,9 @@
         "litellm_provider": "replicate"
     },
     "replicate/kwaivgi/kling-v2.5-turbo-pro": {
+        "litellm_provider": "replicate"
+    },
+    "replicate/kwaivgi/kling-v4.5-preview": {
         "litellm_provider": "replicate"
     },
     "replicate/lightricks/audio-to-video": {
@@ -29887,6 +30386,9 @@
         "litellm_provider": "replicate"
     },
     "replicate/pixverse/lipsync": {
+        "litellm_provider": "replicate"
+    },
+    "replicate/pixverse/pixverse-v7": {
         "litellm_provider": "replicate"
     },
     "replicate/playht/play-dialog": {
@@ -30367,10 +30869,16 @@
     "runwayml/kling_4": {
         "litellm_provider": "runwayml"
     },
+    "runwayml/kling_4_5": {
+        "litellm_provider": "runwayml"
+    },
     "runwayml/kling_4_flash": {
         "litellm_provider": "runwayml"
     },
     "runwayml/muse_image": {
+        "litellm_provider": "runwayml"
+    },
+    "runwayml/pixverse_v7": {
         "litellm_provider": "runwayml"
     },
     "runwayml/seedance-latest": {},
@@ -30461,6 +30969,18 @@
         "output_cost_per_token": 3e-7,
         "cache_read_input_token_cost": 6e-9
     },
+    "sail/deepseek-ai/DeepSeek-V4.1-Flash-1017": {
+        "litellm_provider": "sail",
+        "input_cost_per_token": 9e-8,
+        "output_cost_per_token": 3e-7,
+        "cache_read_input_token_cost": 6e-9
+    },
+    "sail/deepseek-ai/DeepSeek-V4.1-Flash-1214": {
+        "litellm_provider": "sail",
+        "input_cost_per_token": 9e-8,
+        "output_cost_per_token": 3e-7,
+        "cache_read_input_token_cost": 6e-9
+    },
     "sail/google/gemma-4-12B-it": {
         "litellm_provider": "sail",
         "input_cost_per_token": 3e-7,
@@ -30481,9 +31001,9 @@
     },
     "sail/moonshotai/Kimi-K3": {
         "litellm_provider": "sail",
-        "input_cost_per_token": 0.0000025,
-        "output_cost_per_token": 0.0000125,
-        "cache_read_input_token_cost": 2.5e-7
+        "input_cost_per_token": 0.0000015,
+        "output_cost_per_token": 0.00001,
+        "cache_read_input_token_cost": 2e-7
     },
     "sail/nvidia/Gemma-4-31B-IT-NVFP4": {
         "litellm_provider": "sail",
@@ -30506,7 +31026,7 @@
     "sail/zai-org/GLM-5.3-Flash": {
         "litellm_provider": "sail",
         "input_cost_per_token": 1.1e-7,
-        "output_cost_per_token": 3.5e-7,
+        "output_cost_per_token": 5e-7,
         "cache_read_input_token_cost": 2e-8
     },
     "sambanova/DeepSeek-R1": {
@@ -32072,6 +32592,18 @@
         "output_cost_per_token": 8e-7,
         "cache_read_input_token_cost": 4e-9
     },
+    "together_ai/deepseek-ai/DeepSeek-V4.1-Flash-1214": {
+        "litellm_provider": "together_ai",
+        "input_cost_per_token": 2.4e-7,
+        "output_cost_per_token": 9.6e-7,
+        "cache_read_input_token_cost": 4.8e-9
+    },
+    "together_ai/deepseek-ai/DeepSeek-V4.1-Flash-1214-spot": {
+        "litellm_provider": "together_ai",
+        "input_cost_per_token": 6e-8,
+        "output_cost_per_token": 2.4e-7,
+        "cache_read_input_token_cost": 1.2e-9
+    },
     "together_ai/deepseek-pro-latest": {},
     "together_ai/elorian-labs/glimpse-1.0": {
         "litellm_provider": "together_ai",
@@ -32406,6 +32938,11 @@
         "input_cost_per_token": 4.2e-8,
         "output_cost_per_token": 0
     },
+    "typesafe/jev-1.16.0": {
+        "litellm_provider": "typesafe",
+        "input_cost_per_token": 2.1e-8,
+        "output_cost_per_token": 0
+    },
     "typesafe/jev-latest": {
         "litellm_provider": "typesafe",
         "input_cost_per_token": 4.2e-8,
@@ -32413,7 +32950,7 @@
     },
     "typesafe/jev-preview": {
         "litellm_provider": "typesafe",
-        "input_cost_per_token": 4.2e-8,
+        "input_cost_per_token": 2.1e-8,
         "output_cost_per_token": 0
     },
     "us-gov.anthropic.claude-fable-5-1": {
@@ -33611,6 +34148,11 @@
         "input_cost_per_token": 4.2e-8,
         "output_cost_per_token": 0
     },
+    "vercel_ai_gateway/typesafe-ai/jev-1.16.0": {
+        "litellm_provider": "vercel_ai_gateway",
+        "input_cost_per_token": 2.1e-8,
+        "output_cost_per_token": 0
+    },
     "vercel_ai_gateway/vercel/v0-1.0-md": {
         "litellm_provider": "vercel_ai_gateway",
         "input_cost_per_token": 0.000003,
@@ -34245,6 +34787,11 @@
         "output_cost_per_token": 0.000015,
         "cache_read_input_token_cost": 1.5e-7
     },
+    "vertex_ai/gemini-decision-2": {
+        "litellm_provider": "vertex_ai",
+        "input_cost_per_token": 1e-7,
+        "output_cost_per_token": 0
+    },
     "vertex_ai/gemini-embedding-2": {
         "litellm_provider": "vertex_ai",
         "input_cost_per_token": 2e-7,
@@ -34292,6 +34839,16 @@
         "litellm_provider": "vertex_ai",
         "input_cost_per_token": 0.000001,
         "output_cost_per_token": 0.000005
+    },
+    "vertex_ai/gemini-transcribe-1": {
+        "litellm_provider": "vertex_ai",
+        "input_cost_per_token": 0.00000125,
+        "output_cost_per_token": 0.0000075
+    },
+    "vertex_ai/gemini-transcribe-live-1": {
+        "litellm_provider": "vertex_ai",
+        "input_cost_per_token": 0.0000025,
+        "output_cost_per_token": 0.000015
     },
     "vertex_ai/gemma-4-26b-a4b-it": {
         "litellm_provider": "vertex_ai",
@@ -34409,6 +34966,12 @@
         "input_cost_per_token": 1e-7,
         "output_cost_per_token": 5e-7,
         "cache_read_input_token_cost": 4e-9
+    },
+    "vertex_ai/meta/muse-ember-1.1": {
+        "litellm_provider": "vertex_ai",
+        "input_cost_per_token": 7e-8,
+        "output_cost_per_token": 3.5e-7,
+        "cache_read_input_token_cost": 2e-9
     },
     "vertex_ai/meta/muse-spark-1.3": {
         "litellm_provider": "vertex_ai",
@@ -35902,6 +36465,12 @@
         "litellm_provider": "zoom_ai"
     },
     "zoom_ai/auto": {
+        "litellm_provider": "zoom_ai"
+    },
+    "zoom_ai/voice-agent": {
+        "litellm_provider": "zoom_ai"
+    },
+    "zoom_ai/voice-agent-byol": {
         "litellm_provider": "zoom_ai"
     },
     "zoom_ai/whisper": {
