@@ -70,3 +70,31 @@ func TestTrackerComment_SendSucceedsWhenRecordFails(t *testing.T) {
 		t.Errorf("CommentIssue calls = %d, want 1", got)
 	}
 }
+
+func TestTrackerComment_SendAndSendTextPostTheSameComment(t *testing.T) {
+	t.Parallel()
+
+	n := notificationOf(domain.EventSessionStopped)
+	n.Message.Facts = domain.SessionStoppedFacts{Turns: 3, Reason: "operator"}
+	n.Message.AgentText = "halfway through the refactor"
+	post := func(templates map[string]any) string {
+		tracker := &commentRecorder{}
+		router := route.NewRouter(tracker, nil, nil, nil)
+		mustUpdate(t, router, route.Inputs{Entries: []config.NotificationBackend{
+			withTemplates(entry(domain.TrackerCommentKind, domain.EventSessionStopped), templates),
+		}})
+		router.Route(n).Deliver(context.Background())
+		got := tracker.recorded()
+		if len(got) != 1 {
+			t.Fatalf("tracker comments = %+v, want one", got)
+		}
+		return got[0].text
+	}
+
+	viaSend := post(nil)
+	viaSendText := post(map[string]any{"session.stopped": `{{ template "sortie.default" $ }}`})
+
+	if viaSend != viaSendText {
+		t.Errorf("Send comment = %q, SendText comment of the public text = %q, want equal", viaSend, viaSendText)
+	}
+}

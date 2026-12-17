@@ -9,8 +9,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
+	"strings"
 
 	"github.com/sortie-ai/sortie/internal/config"
+	"github.com/sortie-ai/sortie/internal/domain"
+	"github.com/sortie-ai/sortie/internal/notify/render"
+	"github.com/sortie-ai/sortie/internal/notify/route"
 	"github.com/sortie-ai/sortie/internal/orchestrator"
 	"github.com/sortie-ai/sortie/internal/prompt"
 	"github.com/sortie-ai/sortie/internal/registry"
@@ -21,6 +26,23 @@ type validateOutput struct {
 	Valid    bool           `json:"valid"`
 	Errors   []validateDiag `json:"errors"`
 	Warnings []validateDiag `json:"warnings"`
+
+	// Renders is present, possibly empty, exactly when --render was given.
+	Renders []validateRender `json:"renders,omitzero"`
+}
+
+type validateRender struct {
+	Destination string `json:"destination"`
+	Kind        string `json:"kind"`
+	Event       string `json:"event"`
+	Case        string `json:"case"`
+	Profile     string `json:"profile"`
+	Text        string `json:"text"`
+}
+
+type renderRequest struct {
+	event    domain.EventType
+	caseName string
 }
 
 type validateDiag struct {
@@ -38,13 +60,14 @@ func runValidate(_ context.Context, args []string, stdout io.Writer, stderr io.W
 	fs := flag.NewFlagSet("sortie validate", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	format := fs.String("format", "text", `Output format: "text" or "json"`)
+	renderSpec := fs.String("render", "", "Print what each template sends for EVENT[:CASE]")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			printValidateHelp(stdout)
 			return 0
 		}
-		emitDiags(stdout, stderr, *format, []validateDiag{{Severity: "error", Check: "args", Message: err.Error()}}, nil)
+		emitDiags(stdout, stderr, *format, []validateDiag{{Severity: "error", Check: "args", Message: err.Error()}}, nil, nil)
 		return 1
 	}
 
@@ -53,22 +76,37 @@ func runValidate(_ context.Context, args []string, stdout io.Writer, stderr io.W
 		return 1
 	}
 
+	renderRequested := false
+	fs.Visit(func(f *flag.Flag) { renderRequested = renderRequested || f.Name == "render" })
+
+	var renders []validateRender
+	var request renderRequest
+	if renderRequested {
+		renders = []validateRender{}
+		parsed, err := parseRenderRequest(*renderSpec)
+		if err != nil {
+			emitDiags(stdout, stderr, *format, []validateDiag{{Severity: "error", Check: "args", Message: err.Error()}}, nil, renders)
+			return 1
+		}
+		request = parsed
+	}
+
 	path, err := resolveWorkflowPath(fs.Args())
 	if err != nil {
-		emitDiags(stdout, stderr, *format, []validateDiag{{Severity: "error", Check: "args", Message: err.Error()}}, nil)
+		emitDiags(stdout, stderr, *format, []validateDiag{{Severity: "error", Check: "args", Message: err.Error()}}, nil, renders)
 		return 1
 	}
 
 	// Load raw workflow for schema analysis (owned by this goroutine).
 	wf, err := workflow.Load(path)
 	if err != nil {
-		emitDiags(stdout, stderr, *format, mapManagerError(err), nil)
+		emitDiags(stdout, stderr, *format, mapManagerError(err), nil, renders)
 		return 1
 	}
 
 	cfg, err := config.NewServiceConfig(wf.Config, config.WithLiteralSettings(registry.LiteralSettingsOf))
 	if err != nil {
-		emitDiags(stdout, stderr, *format, mapManagerError(err), nil)
+		emitDiags(stdout, stderr, *format, mapManagerError(err), nil, renders)
 		return 1
 	}
 
@@ -95,7 +133,7 @@ func runValidate(_ context.Context, args []string, stdout io.Writer, stderr io.W
 		workflow.WithLiteralSettings(registry.LiteralSettingsOf),
 		workflow.WithAdvisoryFunc(workflowAdvisories))
 	if err != nil {
-		emitDiags(stdout, stderr, *format, mapManagerError(err), warningDiags)
+		emitDiags(stdout, stderr, *format, mapManagerError(err), warningDiags, renders)
 		return 1
 	}
 
@@ -152,16 +190,20 @@ func runValidate(_ context.Context, args []string, stdout io.Writer, stderr io.W
 	combinedErrors := mapPreflightErrors(validation.Errors)
 	combinedErrors = append(combinedErrors, forgeErrors...)
 	if len(combinedErrors) > 0 {
-		emitDiags(stdout, stderr, *format, combinedErrors, warningDiags)
+		emitDiags(stdout, stderr, *format, combinedErrors, warningDiags, renders)
 		return 1
 	}
 
+	if renderRequested {
+		renders = renderTemplates(cfg.Notifications.Backends, request)
+	}
+
 	// Success path: emit warnings (if any) with valid=true.
-	emitDiags(stdout, stderr, *format, nil, warningDiags)
+	emitDiags(stdout, stderr, *format, nil, warningDiags, renders)
 	return 0
 }
 
-func emitDiags(stdout io.Writer, stderr io.Writer, format string, errs []validateDiag, warnings []validateDiag) {
+func emitDiags(stdout io.Writer, stderr io.Writer, format string, errs []validateDiag, warnings []validateDiag, renders []validateRender) {
 	if errs == nil {
 		errs = []validateDiag{}
 	}
@@ -173,6 +215,7 @@ func emitDiags(stdout io.Writer, stderr io.Writer, format string, errs []validat
 			Valid:    len(errs) == 0,
 			Errors:   errs,
 			Warnings: warnings,
+			Renders:  renders,
 		}
 		if err := writeJSON(stdout, out); err != nil {
 			for _, d := range errs {
@@ -184,12 +227,86 @@ func emitDiags(stdout io.Writer, stderr io.Writer, format string, errs []validat
 		}
 		return
 	}
+	for _, r := range renders {
+		fmt.Fprintf(stdout, "%s.templates[%s]%s %s %s\n%s\n\n", r.Destination, r.Event, caseSuffix(r.Case), r.Kind, r.Profile, r.Text) //nolint:errcheck // stdout write failure is unrecoverable
+	}
 	for _, d := range errs {
 		fmt.Fprintf(stderr, "error: %s: %s\n", d.Check, d.Message) //nolint:errcheck // stderr write failure is unrecoverable
 	}
 	for _, d := range warnings {
 		fmt.Fprintf(stderr, "warning: %s: %s\n", d.Check, d.Message) //nolint:errcheck // stderr write failure is unrecoverable
 	}
+}
+
+func caseSuffix(caseName string) string {
+	if caseName == "" {
+		return ""
+	}
+	return "[" + caseName + "]"
+}
+
+// parseRenderRequest parses EVENT[:CASE], rejecting an unknown event or case.
+func parseRenderRequest(spec string) (renderRequest, error) {
+	eventName, caseName, hasCase := strings.Cut(spec, ":")
+	event := domain.EventType(eventName)
+	if !event.Valid() {
+		return renderRequest{}, fmt.Errorf("--render: unknown event %q", eventName)
+	}
+	if !hasCase {
+		return renderRequest{event: event}, nil
+	}
+	cases := render.Cases(event)
+	if len(cases) == 0 {
+		return renderRequest{}, fmt.Errorf("--render: event %s has no cases", eventName)
+	}
+	if !slices.Contains(cases, caseName) {
+		return renderRequest{}, fmt.Errorf("--render: unknown case %q for event %s; cases are %s", caseName, eventName, strings.Join(cases, ", "))
+	}
+	return renderRequest{event: event, caseName: caseName}, nil
+}
+
+// renderTemplates renders the requested event of each entry that has templates.
+func renderTemplates(entries []config.NotificationBackend, request renderRequest) []validateRender {
+	cases := casesToRender(request)
+	profiles := []struct {
+		name    string
+		profile render.Profile
+	}{{"full", render.ProfileFull}, {"bare", render.ProfileBare}}
+
+	renders := []validateRender{}
+	for i, entry := range entries {
+		templates, err := route.CompileTemplates(i, entry, registry.Notifiers)
+		if err != nil || templates == nil {
+			continue
+		}
+		for _, caseName := range cases {
+			for _, p := range profiles {
+				text, ok := templates.Render(request.event, caseName, p.profile)
+				if !ok {
+					continue
+				}
+				renders = append(renders, validateRender{
+					Destination: fmt.Sprintf("notifications[%d]", i),
+					Kind:        entry.Kind,
+					Event:       string(request.event),
+					Case:        caseName,
+					Profile:     p.name,
+					Text:        text,
+				})
+			}
+		}
+	}
+	return renders
+}
+
+func casesToRender(request renderRequest) []string {
+	if request.caseName != "" {
+		return []string{request.caseName}
+	}
+	if eventCases := render.Cases(request.event); len(eventCases) > 0 {
+		return eventCases
+	}
+	return []string{""}
 }
 
 func writeJSON(w io.Writer, v any) error {

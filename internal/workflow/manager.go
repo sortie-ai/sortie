@@ -3,6 +3,7 @@ package workflow
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"log/slog"
 	"os"
@@ -121,6 +122,8 @@ type Manager struct {
 	lastLoadErr          error
 	loadStatus           LoadStatus
 	loadNotifier         func()
+	loadGeneration       uint64
+	promotedDigest       [sha256.Size]byte
 
 	watcher *fsnotify.Watcher
 	done    chan struct{}
@@ -148,6 +151,7 @@ func NewManager(path string, logger *slog.Logger, opts ...ManagerOption) (*Manag
 		o(m)
 	}
 
+	digest := m.contentDigest()
 	cfg, tmpl, index, rates, err := m.loadPipeline()
 	if err != nil {
 		return nil, err
@@ -165,6 +169,7 @@ func NewManager(path string, logger *slog.Logger, opts ...ManagerOption) (*Manag
 	m.currentRates = rates
 	m.mu.Lock()
 	m.recordLoadLocked(nil)
+	m.countPromotionLocked(digest)
 	m.mu.Unlock()
 	return m, nil
 }
@@ -245,6 +250,33 @@ func (m *Manager) LoadStatus() LoadStatus {
 	return m.loadStatus
 }
 
+// LoadGeneration returns how many times the manager has promoted workflow
+// file content that differed from the content in force, the initial load
+// included. A failed or rejected load, or one that reads unchanged content,
+// leaves it unchanged. Safe for concurrent use.
+func (m *Manager) LoadGeneration() uint64 {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.loadGeneration
+}
+
+// contentDigest returns the digest of the workflow file as it is now. An
+// unreadable file yields the digest of nothing, and its load fails anyway.
+func (m *Manager) contentDigest() [sha256.Size]byte {
+	raw, _ := os.ReadFile(m.path) //nolint:gosec // G304: path is the user-configured workflow file location
+	return sha256.Sum256(raw)
+}
+
+// countPromotionLocked advances the load generation when digest differs from
+// the one last promoted. The caller MUST hold m.mu for writing.
+func (m *Manager) countPromotionLocked(digest [sha256.Size]byte) {
+	if m.loadGeneration > 0 && digest == m.promotedDigest {
+		return
+	}
+	m.promotedDigest = digest
+	m.loadGeneration++
+}
+
 // recordLoadLocked records one load outcome next to lastLoadErr. The
 // caller MUST hold m.mu for writing.
 func (m *Manager) recordLoadLocked(err error) {
@@ -321,6 +353,7 @@ func (m *Manager) load() (rejected bool, err error) {
 	m.promoteMu.Lock()
 	defer m.promoteMu.Unlock()
 
+	digest := m.contentDigest()
 	cfg, tmpl, index, rates, err := m.loadPipeline()
 	if err != nil {
 		m.recordFailure(err)
@@ -341,6 +374,7 @@ func (m *Manager) load() (rejected bool, err error) {
 	m.currentRates = rates
 	m.lastLoadErr = nil
 	m.recordLoadLocked(nil)
+	m.countPromotionLocked(digest)
 	m.mu.Unlock()
 
 	if m.downloader != nil {

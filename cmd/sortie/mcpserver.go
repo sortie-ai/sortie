@@ -223,18 +223,21 @@ func sessionToolParamsFromEnv(getenv func(string) string, cfg config.ServiceConf
 
 // buildNotifyTool resolves the configured notifier backends that receive
 // agent.message into the notify_operator tool, returning (nil, nil) when
-// none does. An
-// unknown kind or constructor error (including a required secret that
-// resolved empty) is fatal and returned as a non-nil error rather than a
-// partial registration.
-func buildNotifyTool(configured []config.NotificationBackend, env notify.NotificationEnvelopeContext, sessionID notify.SessionIDFunc, reserveSlot notify.SlotReserver) (domain.AgentTool, error) {
-	configured = route.AgentMessageEntries(configured)
-	if len(configured) == 0 {
+// none does. A template the check rejects logs one warning through logger
+// and leaves that destination on the built-in text. An unknown kind or
+// constructor error (including a required secret that resolved empty) is
+// fatal and returned as a non-nil error rather than a partial registration.
+func buildNotifyTool(configured []config.NotificationBackend, env notify.NotificationEnvelopeContext, sessionID notify.SessionIDFunc, reserveSlot notify.SlotReserver, logger *slog.Logger) (domain.AgentTool, error) {
+	receivers := route.AgentMessageEntries(configured)
+	if len(receivers) == 0 {
 		return nil, nil
 	}
 
-	backends := make([]domain.Notifier, 0, len(configured))
-	for _, entry := range configured {
+	backends := make([]domain.Notifier, 0, len(receivers))
+	for i, entry := range configured {
+		if !route.ReceivesAgentMessage(entry) {
+			continue
+		}
 		ctor, err := registry.Notifiers.Get(entry.Kind)
 		if err != nil {
 			return nil, err
@@ -243,10 +246,11 @@ func buildNotifyTool(configured []config.NotificationBackend, env notify.Notific
 		if err != nil {
 			return nil, fmt.Errorf("notifier %q: %w", entry.Kind, err)
 		}
-		backends = append(backends, notifier)
+		meta, _ := registry.Notifiers.Meta(entry.Kind)
+		backends = append(backends, route.AgentMessageNotifier(i, entry, notifier, meta, logger))
 	}
 
-	return notify.New(backends, env, sessionID, resolveNotificationCap(configured), reserveSlot), nil
+	return notify.New(backends, env, sessionID, resolveNotificationCap(receivers), reserveSlot), nil
 }
 
 // resolveNotificationCap returns the maximum non-zero max_per_session

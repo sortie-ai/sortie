@@ -1,0 +1,1 @@
+Acknowledged incompatible changes to the notification template listing, one per line after this one, each opening with a reason word and then the difference line the comparison prints: deprecated: marks the removal of an element deprecated for at least 60 days at the latest release, and defect: marks a break that fixes a security or correctness defect in the contract.

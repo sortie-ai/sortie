@@ -30,14 +30,14 @@ const (
 // [workflow.Manager] the program constructs wires through
 // [workflow.WithValidateFunc]. It adds the notification destination check
 // to the orchestrator's own rules, so a reload whose destinations cannot
-// be constructed is rejected and the previous configuration stays in
-// force.
+// be constructed or whose templates fail the template check is rejected and
+// the previous configuration stays in force.
 var workflowValidate workflow.ValidateFunc = func(cfg config.ServiceConfig) error {
 	trackerMeta, _ := registry.Trackers.Meta(cfg.Tracker.Kind)
 	if err := orchestrator.ValidateConfigForPromotion(cfg, trackerMeta); err != nil {
 		return err
 	}
-	return route.CheckDestinations(cfg.Notifications.Backends, registry.Notifiers.Get)
+	return route.CheckDestinations(cfg.Notifications.Backends, registry.Notifiers)
 }
 
 // workflowAdvisories is the shared advisory hook every [workflow.Manager]
@@ -46,13 +46,15 @@ var workflowValidate workflow.ValidateFunc = func(cfg config.ServiceConfig) erro
 // that forwards none, a rule that changes the model but keeps an inherited
 // effort level, or a stage chain needing more runs than agent.max_sessions
 // allows draws the same advisory on every load path. It also reports each
-// deprecated notification setting the workflow relies on.
+// deprecated notification setting the workflow relies on and each
+// notification template that omits the agent's statement.
 var workflowAdvisories workflow.AdvisoryFunc = func(cfg config.ServiceConfig) []config.Advisory {
 	advisories := orchestrator.AgentKindDeprecations(cfg, registry.Agents.Meta)
 	advisories = append(advisories, orchestrator.AgentKindEffortAdvisories(cfg, registry.Agents.Meta)...)
 	advisories = append(advisories, orchestrator.DispatchRuleEffortAdvisories(cfg)...)
 	advisories = append(advisories, orchestrator.StageChainAdvisories(cfg)...)
-	return append(advisories, route.Advisories(cfg)...)
+	advisories = append(advisories, route.Advisories(cfg)...)
+	return append(advisories, route.TemplateAdvisories(cfg.Notifications.Backends, registry.Notifiers)...)
 }
 
 type bootParams struct {

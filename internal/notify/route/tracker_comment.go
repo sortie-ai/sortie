@@ -9,7 +9,7 @@ import (
 	"github.com/sortie-ai/sortie/internal/notify/render"
 )
 
-// trackerComment posts an event's public rendering as a comment on the
+// trackerComment posts an event's public text as a comment on the
 // issue its envelope names and records the identity of the created comment.
 type trackerComment struct {
 	adapter domain.TrackerAdapter
@@ -19,15 +19,19 @@ type trackerComment struct {
 	logger   *slog.Logger
 }
 
-// Send returns nil whenever the post succeeded, even if recording its
-// identity failed: the comment exists, and a failed delivery would make a
-// producer post it again.
 func (c trackerComment) Send(ctx context.Context, n domain.Notification) error {
+	return c.SendText(ctx, n, render.Notification(n).Public)
+}
+
+// SendText posts text as the comment. It returns nil whenever the post
+// succeeded, even if recording its identity failed: the comment exists, and
+// a failed delivery would make a producer post it again.
+func (c trackerComment) SendText(ctx context.Context, n domain.Notification, text string) error {
 	if c.register != nil {
 		c.register.begin(n.Envelope.IssueID)
 		defer c.register.end(n.Envelope.IssueID)
 	}
-	commentID, err := c.adapter.CommentIssue(ctx, n.Envelope.IssueID, render.Notification(n).Public)
+	commentID, err := c.adapter.CommentIssue(ctx, n.Envelope.IssueID, text)
 	if err != nil {
 		return err
 	}

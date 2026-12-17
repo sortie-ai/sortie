@@ -7,7 +7,7 @@
 // of the comment it created.
 //
 // The package registers no notifier kind and imports no notifier kind
-// package: the caller supplies a [NotifierLookup], so the orchestrator
+// package: the caller supplies a [NotifierRegistry], so the orchestrator
 // can publish events without resolving a kind itself. Start with
 // [NewRouter], then call [Router.Update] on every configuration
 // snapshot, [Router.Route] at a producer's decision point, and
@@ -27,6 +27,7 @@ import (
 
 	"github.com/sortie-ai/sortie/internal/config"
 	"github.com/sortie-ai/sortie/internal/domain"
+	"github.com/sortie-ai/sortie/internal/notify/render"
 	"github.com/sortie-ai/sortie/internal/registry"
 )
 
@@ -35,8 +36,12 @@ type PostedCommentRecorder interface {
 	AddPostedComment(ctx context.Context, issueID, commentID string) error
 }
 
-// NotifierLookup resolves a notifications kind to its constructor.
-type NotifierLookup func(kind string) (registry.NotifierConstructor, error)
+// NotifierRegistry resolves a notifications kind to its constructor and
+// metadata.
+type NotifierRegistry interface {
+	Get(kind string) (registry.NotifierConstructor, error)
+	Meta(kind string) (registry.NotifierMeta, bool)
+}
 
 // Inputs is everything the subscription table derives from.
 type Inputs struct {
@@ -46,6 +51,10 @@ type Inputs struct {
 	// CommentEscalations lists the escalation types whose producer runs
 	// escalation: comment.
 	CommentEscalations []domain.EventType
+
+	// LoadGeneration changes each time a load promotes different workflow
+	// content.
+	LoadGeneration uint64
 }
 
 // target is one destination a delivery sends to.
@@ -53,6 +62,7 @@ type target struct {
 	destination string
 	kind        string
 	notifier    domain.Notifier
+	templates   *render.Templates
 }
 
 type eventSet map[domain.EventType]struct{}
@@ -72,23 +82,26 @@ func (s eventSet) has(t domain.EventType) bool {
 
 // snapshot is one immutable routing state.
 type snapshot struct {
-	entries       []config.NotificationBackend
-	destinations  []domain.Notifier // aligned with entries; nil where an entry is no main-process destination
-	entryEvents   []eventSet        // aligned with entries; nil for a tracker_comment entry
-	trackerEvents eventSet
+	entries          []config.NotificationBackend
+	generation       uint64
+	destinations     []domain.Notifier   // aligned with entries; nil where an entry is no main-process destination
+	templates        []*render.Templates // aligned with entries; nil where an entry has none
+	entryEvents      []eventSet          // aligned with entries; nil for a tracker_comment entry
+	trackerEvents    eventSet
+	trackerTemplates *render.Templates
 }
 
 // Router routes orchestrator events to the destinations the
 // configuration subscribes to them. Route is safe for concurrent use;
 // Update must be called from a single goroutine.
 type Router struct {
-	tracker domain.TrackerAdapter
-	posted  PostedCommentRecorder
-	posting *postingRegister
-	lookup  NotifierLookup
-	logger  *slog.Logger
-	source  string
-	state   atomic.Pointer[snapshot]
+	tracker   domain.TrackerAdapter
+	posted    PostedCommentRecorder
+	posting   *postingRegister
+	notifiers NotifierRegistry
+	logger    *slog.Logger
+	source    string
+	state     atomic.Pointer[snapshot]
 }
 
 // postingRegister counts the tracker-comment sends in flight per issue so a
@@ -157,45 +170,59 @@ func (r *Router) AwaitTrackerComments(ctx context.Context, issueID string) error
 // means no tracker_comment destination exists. The tracker_comment
 // destination records the identity of each comment it posts through posted;
 // a nil posted records nothing. A nil logger falls back to
-// [slog.Default]. The host name is read once and stamps every event that
+// [slog.Default]; Delivery.Deliver logs a template that fell back to
+// built-in text through it. A nil notifiers builds no notifier
+// destination. The host name is read once and stamps every event that
 // carries no source.
-func NewRouter(tracker domain.TrackerAdapter, posted PostedCommentRecorder, lookup NotifierLookup, logger *slog.Logger) *Router {
+func NewRouter(tracker domain.TrackerAdapter, posted PostedCommentRecorder, notifiers NotifierRegistry, logger *slog.Logger) *Router {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	r := &Router{tracker: tracker, posted: posted, posting: newPostingRegister(), lookup: lookup, logger: logger}
+	r := &Router{tracker: tracker, posted: posted, posting: newPostingRegister(), notifiers: notifiers, logger: logger}
 	if host, err := os.Hostname(); err == nil {
 		r.source = host
 	}
-	r.state.Store(buildSnapshot(Inputs{}, r.tracker != nil, nil))
+	r.state.Store(buildSnapshot(Inputs{}, r.tracker != nil, nil, nil))
 	return r
 }
 
 // Update installs the subscription table built from in. The
-// main-process destinations are rebuilt only when in.Entries differs
-// from the installed entries. A lookup or constructor failure returns
-// the error [CheckDestinations] reports and leaves the installed state
-// untouched.
+// main-process destinations are constructed and the entries' templates
+// compiled only when in.Entries differs from the installed entries. When
+// they are equal but in.LoadGeneration differs from the installed one, the
+// installed templates stay and each logs its fallback warning once more. A
+// lookup, constructor, or template failure returns the error
+// [CheckDestinations] reports and leaves the installed state, generation
+// included, untouched.
 func (r *Router) Update(in Inputs) error {
 	current := r.state.Load()
 
-	destinations := current.destinations
-	if !reflect.DeepEqual(in.Entries, current.entries) {
-		built, err := buildDestinations(in.Entries, r.lookup)
+	destinations, templates := current.destinations, current.templates
+	switch {
+	case !reflect.DeepEqual(in.Entries, current.entries):
+		built, compiled, err := buildDestinations(in.Entries, r.notifiers)
 		if err != nil {
 			return err
 		}
-		destinations = built
+		destinations, templates = built, compiled
+	case in.LoadGeneration != current.generation:
+		for _, set := range templates {
+			if set != nil {
+				set.Rearm()
+			}
+		}
 	}
 
-	r.state.Store(buildSnapshot(in, r.tracker != nil, destinations))
+	r.state.Store(buildSnapshot(in, r.tracker != nil, destinations, templates))
 	return nil
 }
 
-func buildSnapshot(in Inputs, hasTracker bool, destinations []domain.Notifier) *snapshot {
+func buildSnapshot(in Inputs, hasTracker bool, destinations []domain.Notifier, templates []*render.Templates) *snapshot {
 	snap := &snapshot{
 		entries:       in.Entries,
+		generation:    in.LoadGeneration,
 		destinations:  destinations,
+		templates:     templates,
 		entryEvents:   make([]eventSet, len(in.Entries)),
 		trackerEvents: newEventSet(),
 	}
@@ -205,6 +232,7 @@ func buildSnapshot(in Inputs, hasTracker bool, destinations []domain.Notifier) *
 		entry := &in.Entries[i]
 		if entry.Kind == domain.TrackerCommentKind {
 			explicit = entry
+			snap.trackerTemplates = templates[i]
 			continue
 		}
 		snap.entryEvents[i] = newEventSet(entry.Events...)
@@ -258,6 +286,7 @@ func (r *Router) Route(n domain.Notification) Delivery {
 			destination: domain.TrackerCommentKind,
 			kind:        domain.TrackerCommentKind,
 			notifier:    trackerComment{adapter: r.tracker, posted: r.posted, register: r.posting, logger: r.logger},
+			templates:   snap.trackerTemplates,
 		})
 	}
 	for i, destination := range snap.destinations {
@@ -268,6 +297,7 @@ func (r *Router) Route(n domain.Notification) Delivery {
 			destination: fmt.Sprintf("notifications[%d]", i),
 			kind:        snap.entries[i].Kind,
 			notifier:    destination,
+			templates:   snap.templates[i],
 		})
 	}
 	if len(targets) == 0 {
@@ -275,7 +305,7 @@ func (r *Router) Route(n domain.Notification) Delivery {
 	}
 
 	r.stamp(&n.Envelope)
-	return Delivery{notification: n, targets: targets}
+	return Delivery{notification: n, targets: targets, logger: r.logger}
 }
 
 func (r *Router) stamp(envelope *domain.NotificationEnvelope) {
@@ -295,6 +325,7 @@ func (r *Router) stamp(envelope *domain.NotificationEnvelope) {
 type Delivery struct {
 	notification domain.Notification
 	targets      []target
+	logger       *slog.Logger
 }
 
 // Empty reports whether the event has no destination.
@@ -310,8 +341,10 @@ func (d Delivery) EventType() domain.EventType {
 
 // Deliver sends the event to every destination concurrently with ctx,
 // waits for all sends, and returns one outcome per destination:
-// tracker_comment first, then the notifications entries by index. An
-// empty delivery returns nil without sending.
+// tracker_comment first, then the notifications entries by index. A
+// destination whose templates cover the event sends the template's text;
+// every other destination sends the built-in text. An empty delivery
+// returns nil without sending.
 func (d Delivery) Deliver(ctx context.Context) Outcomes {
 	if d.Empty() {
 		return nil
@@ -324,7 +357,7 @@ func (d Delivery) Deliver(ctx context.Context) Outcomes {
 			outcomes[i] = Outcome{
 				Destination: t.destination,
 				Kind:        t.kind,
-				Err:         t.notifier.Send(ctx, d.notification),
+				Err:         sendTo(ctx, t.notifier, t.templates, d.notification, d.logger),
 			}
 		})
 	}
@@ -337,8 +370,8 @@ func (d Delivery) Deliver(ctx context.Context) Outcomes {
 // other target in order. Both carry the same stamped notification, and
 // either can be empty.
 func (d Delivery) SplitTrackerComment() (tracker, others Delivery) {
-	tracker.notification = d.notification
-	others.notification = d.notification
+	tracker.notification, tracker.logger = d.notification, d.logger
+	others.notification, others.logger = d.notification, d.logger
 	for _, t := range d.targets {
 		if t.kind == domain.TrackerCommentKind {
 			tracker.targets = append(tracker.targets, t)
