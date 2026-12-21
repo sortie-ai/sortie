@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- GitLab: a reply in a diff thread written after a push that changed the thread's line is now a current review comment that dispatches `review_comments` or `bot_review`, where it was previously dropped as outdated with the rest of the thread. A note written before that push stays outdated. ([#1731](https://github.com/sortie-ai/sortie/issues/1731))
+
 ## [1.33.0] - 2026-12-17
 
 ### Added
