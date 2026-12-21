@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/url"
 	"strconv"
+	"time"
 
 	"github.com/sortie-ai/sortie/internal/domain"
 	"github.com/sortie-ai/sortie/internal/scm/scmcore"
@@ -27,6 +28,15 @@ type gitlabReviewer struct {
 type gitlabApprovals struct {
 	Approved      bool `json:"approved"`
 	ApprovalsLeft int  `json:"approvals_left"`
+}
+
+// gitlabDiffVersion is one entry from the merge-request diff versions
+// route, decoding only the fields the outdated derivation reads.
+// CreatedAt is when GitLab recorded the diff of HeadCommitSHA, which
+// follows the push of that commit.
+type gitlabDiffVersion struct {
+	HeadCommitSHA string `json:"head_commit_sha"`
+	CreatedAt     string `json:"created_at"`
 }
 
 // gitlabUserDetail is the GET /users/:id response, decoding only the
@@ -79,6 +89,39 @@ func (a *GitLabSCMAdapter) fetchNotes(ctx context.Context, prNumber int, owner, 
 	})
 }
 
+// fetchDiffVersions returns every diff version of the given merge request
+// via GET /projects/{projectPath}/merge_requests/{prNumber}/versions.
+//
+// A decode failure returns a [*domain.SCMError] of kind
+// [domain.ErrSCMPayload].
+func (a *GitLabSCMAdapter) fetchDiffVersions(ctx context.Context, prNumber int, owner, repo string) ([]gitlabDiffVersion, error) {
+	path := "/projects/" + projectPath(owner, repo) + "/merge_requests/" + strconv.Itoa(prNumber) + "/versions"
+
+	return paginateSCM(ctx, a.client, a.log, path, nil, func(body []byte) ([]gitlabDiffVersion, error) {
+		var batch []gitlabDiffVersion
+		if err := json.Unmarshal(body, &batch); err != nil {
+			return nil, &domain.SCMError{
+				Kind:    domain.ErrSCMPayload,
+				Message: "failed to parse merge request versions response",
+				Err:     err,
+			}
+		}
+		return batch, nil
+	})
+}
+
+// headVersionTime returns when the diff version of headSHA was created,
+// or the zero time when no version carries headSHA or its timestamp
+// does not parse.
+func headVersionTime(versions []gitlabDiffVersion, headSHA string) time.Time {
+	for _, v := range versions {
+		if v.HeadCommitSHA == headSHA {
+			return scmcore.ParseTimestampOrZero(v.CreatedAt)
+		}
+	}
+	return time.Time{}
+}
+
 // resolveBotFlag reports whether userID belongs to a platform bot
 // account, consulting and populating the adapter-lifetime cache shared
 // by [GitLabSCMAdapter.FetchPendingReviews] and
@@ -108,8 +151,12 @@ func (a *GitLabSCMAdapter) resolveBotFlag(ctx context.Context, userID int64) (bo
 //
 // The current merge-request head SHA is read once, and only when at
 // least one note carries a diff position, because only such a note can
-// be outdated. Outdated is true only when the note's position carries a
-// non-empty head_sha that differs from the current one; EndLine stays
+// be outdated. The diff versions are read once, and only when a note's
+// position carries a non-empty head_sha that differs from the current
+// one. Such a note is outdated when it was written before the diff
+// version of the current head, or when that version is unknown: every
+// note of a diff thread carries the thread's position, so a reply
+// written after the push still names the older head. EndLine stays
 // zero for every comment, since GitLab's position describes one line.
 func (a *GitLabSCMAdapter) normalizeNotes(ctx context.Context, prNumber int, owner, repo string, notes []gitlabNote) ([]domain.ReviewComment, error) {
 	headSHA := ""
@@ -126,6 +173,21 @@ func (a *GitLabSCMAdapter) normalizeNotes(ctx context.Context, prNumber int, own
 			return nil, err
 		}
 		headSHA = mr.SHA
+	}
+
+	anchoredToOlderHead := func(n gitlabNote) bool {
+		return headSHA != "" && n.Position != nil && n.Position.HeadSHA != "" && n.Position.HeadSHA != headSHA
+	}
+	var headSince time.Time
+	for _, n := range notes {
+		if anchoredToOlderHead(n) {
+			versions, err := a.fetchDiffVersions(ctx, prNumber, owner, repo)
+			if err != nil {
+				return nil, err
+			}
+			headSince = headVersionTime(versions, headSHA)
+			break
+		}
 	}
 
 	out := make([]domain.ReviewComment, 0, len(notes))
@@ -148,7 +210,7 @@ func (a *GitLabSCMAdapter) normalizeNotes(ctx context.Context, prNumber int, own
 			case n.Position.OldLine != nil:
 				comment.StartLine = *n.Position.OldLine
 			}
-			comment.Outdated = headSHA != "" && n.Position.HeadSHA != "" && n.Position.HeadSHA != headSHA
+			comment.Outdated = anchoredToOlderHead(n) && (headSince.IsZero() || comment.SubmittedAt.Before(headSince))
 		}
 
 		out = append(out, comment)

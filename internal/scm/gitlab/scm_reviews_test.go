@@ -2,6 +2,7 @@ package gitlab
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -423,6 +424,21 @@ func TestResolveBotFlag_CacheSharedAcrossCallSites(t *testing.T) {
 // the fixture these subtests serve for the conditional merge-request read.
 const normalizeNotesHeadSHA = "d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0"
 
+// versionsRoutingHandler serves versionsBody at .../versions, counting the
+// requests, and testdata/mr_basic.json at every other route.
+func versionsRoutingHandler(t *testing.T, versionsBody []byte, versionsRequests *atomic.Int32) http.HandlerFunc {
+	t.Helper()
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/versions") {
+			versionsRequests.Add(1)
+			_, _ = w.Write(versionsBody)
+			return
+		}
+		_, _ = w.Write(loadFixture(t, "mr_basic.json"))
+	}
+}
+
 func TestNormalizeNotes_OutdatedDerivationAndConditionalRead(t *testing.T) {
 	t.Parallel()
 
@@ -487,10 +503,8 @@ func TestNormalizeNotes_OutdatedDerivationAndConditionalRead(t *testing.T) {
 	t.Run("position head_sha differing from the current sha is outdated, falling back to old_path and old_line", func(t *testing.T) {
 		t.Parallel()
 
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(loadFixture(t, "mr_basic.json"))
-		}))
+		var versionsRequests atomic.Int32
+		srv := httptest.NewServer(versionsRoutingHandler(t, loadFixture(t, "mr_versions.json"), &versionsRequests))
 		defer srv.Close()
 
 		adapter := mustSCMAdapter(t, srv.URL)
@@ -512,6 +526,84 @@ func TestNormalizeNotes_OutdatedDerivationAndConditionalRead(t *testing.T) {
 		}
 		if got[0].FilePath != "b.go" || got[0].StartLine != 9 {
 			t.Errorf("normalizeNotes()[0] = %+v, want the old_path/old_line fallback FilePath=b.go StartLine=9", got[0])
+		}
+		if n := versionsRequests.Load(); n != 1 {
+			t.Errorf("versions requests = %d, want 1", n)
+		}
+	})
+
+	t.Run("a note on an older head written after the current head's version is not outdated", func(t *testing.T) {
+		t.Parallel()
+
+		srv := httptest.NewServer(versionsRoutingHandler(t, loadFixture(t, "mr_versions.json"), new(atomic.Int32)))
+		defer srv.Close()
+
+		adapter := mustSCMAdapter(t, srv.URL)
+		staleSHA := "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+		notes := []gitlabNote{
+			{ID: 10, Author: gitlabUser{Username: "alice"}, Body: "thread start", CreatedAt: "2026-08-10T06:30:00Z",
+				Position: &gitlabNotePosition{HeadSHA: staleSHA, NewPath: "a.go", NewLine: new(5)}},
+			{ID: 11, Author: gitlabUser{Username: "alice"}, Body: "reply after the push", CreatedAt: "2026-08-10T09:30:00Z",
+				Position: &gitlabNotePosition{HeadSHA: staleSHA, NewPath: "a.go", NewLine: new(5)}},
+		}
+		got, err := adapter.normalizeNotes(context.Background(), testPRNumber, scmOwner, scmRepo, notes)
+		if err != nil {
+			t.Fatalf("normalizeNotes: unexpected error: %v", err)
+		}
+		if len(got) != 2 {
+			t.Fatalf("normalizeNotes() len = %d, want 2", len(got))
+		}
+		if !got[0].Outdated {
+			t.Error("normalizeNotes()[0].Outdated = false, want true (written before the current head's version)")
+		}
+		if got[1].Outdated {
+			t.Error("normalizeNotes()[1].Outdated = true, want false (written after the current head's version)")
+		}
+	})
+
+	t.Run("no version carries the current sha: a note on an older head stays outdated", func(t *testing.T) {
+		t.Parallel()
+
+		versionsBody := []byte(`[{"id": 301, "head_commit_sha": "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00", "created_at": "2026-08-10T07:00:00.000Z"}]`)
+		srv := httptest.NewServer(versionsRoutingHandler(t, versionsBody, new(atomic.Int32)))
+		defer srv.Close()
+
+		adapter := mustSCMAdapter(t, srv.URL)
+		notes := []gitlabNote{
+			{ID: 12, Author: gitlabUser{Username: "alice"}, Body: "reply", CreatedAt: "2026-08-10T09:30:00Z",
+				Position: &gitlabNotePosition{HeadSHA: "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00", NewPath: "a.go", NewLine: new(5)}},
+		}
+		got, err := adapter.normalizeNotes(context.Background(), testPRNumber, scmOwner, scmRepo, notes)
+		if err != nil {
+			t.Fatalf("normalizeNotes: unexpected error: %v", err)
+		}
+		if len(got) != 1 || !got[0].Outdated {
+			t.Errorf("normalizeNotes() = %+v, want one outdated comment (the current head's version is unknown)", got)
+		}
+	})
+
+	t.Run("a versions read failure is returned", func(t *testing.T) {
+		t.Parallel()
+
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if strings.HasSuffix(r.URL.Path, "/versions") {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write(loadFixture(t, "error_500.json"))
+				return
+			}
+			_, _ = w.Write(loadFixture(t, "mr_basic.json"))
+		}))
+		defer srv.Close()
+
+		adapter := mustSCMAdapter(t, srv.URL)
+		notes := []gitlabNote{
+			{ID: 13, Author: gitlabUser{Username: "alice"}, Body: "reply", CreatedAt: "2026-08-10T09:30:00Z",
+				Position: &gitlabNotePosition{HeadSHA: "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00", NewPath: "a.go", NewLine: new(5)}},
+		}
+		_, err := adapter.normalizeNotes(context.Background(), testPRNumber, scmOwner, scmRepo, notes)
+		if _, ok := errors.AsType[*domain.SCMError](err); !ok {
+			t.Fatalf("normalizeNotes() error = %v, want a *domain.SCMError", err)
 		}
 	})
 

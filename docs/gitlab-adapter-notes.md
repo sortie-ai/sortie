@@ -203,7 +203,7 @@ The load-bearing arm is the last one: with no reviewer assigned, the decision is
 
 **GitLab has no review object bundling a verdict with a comment set.** Selection is two reads: fetch the reviewer states, then keep the notes authored by a reviewer in changes-requested. The author login is the only join key. The degradation to state plainly: the result is *everything that reviewer ever wrote on the merge request*, not the comments belonging to one review round. Do not claim finer granularity than that.
 
-GitLab exposes no outdated flag on a note, so that field is derived by comparing the note's anchored head commit against the merge request's current one.
+GitLab exposes no outdated flag on a note, so that field is derived by comparing the note's anchored head commit against the merge request's current one. The anchor alone is not enough: every note of a diff thread carries the position of the thread's first note, so a reply written after a push still names the older head. A note anchored to an older head is therefore outdated only when it was written before the diff version of the current head, read from the merge request's versions route, or when no version names the current head yet.
 
 ## CI: the head pipeline is an association, not a derived field
 
