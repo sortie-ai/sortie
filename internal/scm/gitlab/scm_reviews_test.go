@@ -582,6 +582,53 @@ func TestNormalizeNotes_OutdatedDerivationAndConditionalRead(t *testing.T) {
 		}
 	})
 
+	t.Run("the oldest version of the current head's latest run sets the cutoff", func(t *testing.T) {
+		t.Parallel()
+
+		staleSHA := "c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00"
+		tests := []struct {
+			name         string
+			versionsBody string
+			wantOutdated bool
+		}{
+			{
+				name: "a retarget adds a later version of the same head",
+				versionsBody: `[{"head_commit_sha": "` + normalizeNotesHeadSHA + `", "created_at": "2026-08-10T10:00:00.000Z"},
+					{"head_commit_sha": "` + normalizeNotesHeadSHA + `", "created_at": "2026-08-10T09:00:00.000Z"},
+					{"head_commit_sha": "` + staleSHA + `", "created_at": "2026-08-10T07:00:00.000Z"}]`,
+				wantOutdated: false,
+			},
+			{
+				name: "an earlier run of the same head is not reached",
+				versionsBody: `[{"head_commit_sha": "` + normalizeNotesHeadSHA + `", "created_at": "2026-08-10T10:00:00.000Z"},
+					{"head_commit_sha": "` + staleSHA + `", "created_at": "2026-08-10T09:00:00.000Z"},
+					{"head_commit_sha": "` + normalizeNotesHeadSHA + `", "created_at": "2026-08-10T08:00:00.000Z"}]`,
+				wantOutdated: true,
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				t.Parallel()
+
+				srv := httptest.NewServer(versionsRoutingHandler(t, []byte(tt.versionsBody), new(atomic.Int32)))
+				defer srv.Close()
+
+				adapter := mustSCMAdapter(t, srv.URL)
+				notes := []gitlabNote{
+					{ID: 14, Author: gitlabUser{Username: "alice"}, Body: "reply", CreatedAt: "2026-08-10T09:30:00Z",
+						Position: &gitlabNotePosition{HeadSHA: staleSHA, NewPath: "a.go", NewLine: new(5)}},
+				}
+				got, err := adapter.normalizeNotes(context.Background(), testPRNumber, scmOwner, scmRepo, notes)
+				if err != nil {
+					t.Fatalf("normalizeNotes: unexpected error: %v", err)
+				}
+				if len(got) != 1 || got[0].Outdated != tt.wantOutdated {
+					t.Errorf("normalizeNotes() = %+v, want one comment with Outdated = %v", got, tt.wantOutdated)
+				}
+			})
+		}
+	})
+
 	t.Run("a versions read failure is returned", func(t *testing.T) {
 		t.Parallel()
 

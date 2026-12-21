@@ -110,16 +110,26 @@ func (a *GitLabSCMAdapter) fetchDiffVersions(ctx context.Context, prNumber int, 
 	})
 }
 
-// headVersionTime returns when the diff version of headSHA was created,
-// or the zero time when no version carries headSHA or its timestamp
-// does not parse.
+// headVersionTime returns when headSHA became the head: the creation
+// time of the oldest version in the newest run of consecutive versions
+// carrying headSHA. versions are newest first, as GitLab lists them; a
+// retarget adds a version with an unchanged head, and a run cut off by
+// another head belongs to an earlier push. Returns the zero time when no
+// version carries headSHA or the timestamp does not parse.
 func headVersionTime(versions []gitlabDiffVersion, headSHA string) time.Time {
+	since := time.Time{}
+	found := false
 	for _, v := range versions {
-		if v.HeadCommitSHA == headSHA {
-			return scmcore.ParseTimestampOrZero(v.CreatedAt)
+		if v.HeadCommitSHA != headSHA {
+			if found {
+				break
+			}
+			continue
 		}
+		found = true
+		since = scmcore.ParseTimestampOrZero(v.CreatedAt)
 	}
-	return time.Time{}
+	return since
 }
 
 // resolveBotFlag reports whether userID belongs to a platform bot
