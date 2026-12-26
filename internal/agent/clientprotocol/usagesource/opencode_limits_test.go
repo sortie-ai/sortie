@@ -71,6 +71,7 @@ func TestRefusal(t *testing.T) {
 		{"provider.budget-limit", true, true},
 		{"provider.model-budget-limit", true, true},
 		{"provider.quota", true, false},
+		{"provider.go-limit", true, true},
 		{"provider.rate-limit", false, false},
 		{"Provider.Free-Limit", false, false},
 		{"", false, false},

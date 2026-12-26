@@ -24,6 +24,7 @@ const (
 	OpenCodeQuotaError            = "provider.quota"
 	OpenCodeBudgetLimitError      = "provider.budget-limit"
 	OpenCodeModelBudgetLimitError = "provider.model-budget-limit"
+	OpenCodeGoLimitError          = "provider.go-limit"
 )
 
 // OpenCodeOutputLimitError is the runtime's name for a session error that
@@ -39,7 +40,7 @@ const OpenCodeOutputLimitError = "output-limit"
 // provider.rate-limit is not a refusal.
 func OpenCodeRefusal(name string) (domain.UsageLimit, bool) {
 	switch name {
-	case OpenCodeFreeLimitError, OpenCodeQuotaError, OpenCodeBudgetLimitError, OpenCodeModelBudgetLimitError:
+	case OpenCodeFreeLimitError, OpenCodeQuotaError, OpenCodeBudgetLimitError, OpenCodeModelBudgetLimitError, OpenCodeGoLimitError:
 		return domain.UsageLimit{ModelOnly: true}, true
 	}
 	return domain.UsageLimit{}, false
@@ -50,7 +51,7 @@ func OpenCodeRefusal(name string) (domain.UsageLimit, bool) {
 // metered: any provider can send it.
 func OpenCodeConsoleMetered(name string) bool {
 	switch name {
-	case OpenCodeFreeLimitError, OpenCodeBudgetLimitError, OpenCodeModelBudgetLimitError:
+	case OpenCodeFreeLimitError, OpenCodeBudgetLimitError, OpenCodeModelBudgetLimitError, OpenCodeGoLimitError:
 		return true
 	}
 	return false

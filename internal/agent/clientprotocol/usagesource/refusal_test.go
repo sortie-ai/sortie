@@ -42,6 +42,7 @@ func TestOpenCodePromptError(t *testing.T) {
 	}{
 		{`{"errorName":"output-limit"}`, false, true},
 		{`{"errorName":"provider.quota"}`, true, false},
+		{`{"errorName":"provider.go-limit"}`, true, false},
 		{`{"errorName":"provider.rate-limit"}`, false, false},
 		{`{}`, false, false},
 	}
