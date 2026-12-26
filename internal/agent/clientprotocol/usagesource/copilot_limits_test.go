@@ -7,6 +7,32 @@ import (
 	"github.com/sortie-ai/sortie/internal/domain"
 )
 
+func TestCopilotTokenLimitOf(t *testing.T) {
+	t.Parallel()
+
+	const budgetMessage = "Execution failed: Request exceeds the model's prompt budget after reserving output (210000 tokens; limit 200000). Reduce context or compact before continuing."
+	tests := []struct {
+		name string
+		e    usagesource.CopilotSessionError
+		want bool
+	}{
+		{"prompt-budget query", usagesource.CopilotSessionError{ErrorType: "query", Message: budgetMessage}, true},
+		{"query with another failure", usagesource.CopilotSessionError{ErrorType: "query", Message: "Execution failed: upstream unavailable"}, false},
+		{"provider body in a query message", usagesource.CopilotSessionError{ErrorType: "query", Message: "Error: 400 context length exceeded"}, false},
+		{"budget wording under a refusal type", usagesource.CopilotSessionError{ErrorType: "quota", Message: budgetMessage}, false},
+		{"no error type", usagesource.CopilotSessionError{Message: budgetMessage}, false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := usagesource.CopilotTokenLimitOf(tt.e); got != tt.want {
+				t.Errorf("CopilotTokenLimitOf(%+v) = %v, want %v", tt.e, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestSessionErrorRefusal(t *testing.T) {
 	t.Parallel()
 
