@@ -1559,6 +1559,55 @@ func TestPumpPromptErrorKind(t *testing.T) {
 	}
 }
 
+func TestPumpPromptErrorTokenLimitVerdict(t *testing.T) {
+	t.Parallel()
+
+	declaration := scriptedSpendDeclaration(nil, nil, nil)
+	declaration.PromptError = func(jsonrpc.Error) usagesource.PromptVerdict {
+		return usagesource.PromptVerdict{TokenLimit: true}
+	}
+	state, out, inPw := newDeclaredSession(t, declaration, nil)
+
+	outcomeCh := runTurnAsync(state, domain.RunTurnParams{Prompt: "go", OnEvent: func(domain.AgentEvent) {}})
+	respondErrorLine(t, inPw, out.awaitMethod(t, methodSessionPrompt), -32603, "output limit reached")
+	outcome := waittest.Receive(t, outcomeCh, "turn outcome")
+
+	agentErr, ok := errors.AsType[*domain.AgentError](outcome.err)
+	if !ok || agentErr.Kind != domain.ErrTurnTokenLimit {
+		t.Fatalf("RunTurn(token limit verdict) error = %v, want *domain.AgentError of kind %q", outcome.err, domain.ErrTurnTokenLimit)
+	}
+	if !strings.Contains(agentErr.Message, "output limit reached") {
+		t.Errorf("RunTurn(token limit verdict) message = %q, want it to carry the runtime text", agentErr.Message)
+	}
+}
+
+func TestPumpNotificationTokenLimit(t *testing.T) {
+	t.Parallel()
+
+	declaration := scriptedSpendDeclaration(nil, nil, nil)
+	declaration.TurnNotification = func(_, method string, _ json.RawMessage) usagesource.TurnSignal {
+		if method == "test/token-limit" {
+			return usagesource.TurnSignal{TokenLimit: true, TokenLimitMessage: "prompt budget exhausted"}
+		}
+		return usagesource.TurnSignal{}
+	}
+	state, out, inPw := newDeclaredSession(t, declaration, nil)
+
+	outcomeCh := runTurnAsync(state, domain.RunTurnParams{Prompt: "go", OnEvent: func(domain.AgentEvent) {}})
+	promptID := out.awaitMethod(t, methodSessionPrompt)
+	sendLine(t, inPw, `{"jsonrpc":"2.0","method":"test/token-limit","params":{}}`)
+	respondLine(t, inPw, promptID, promptResponse{StopReason: stopReasonEndTurn})
+	outcome := waittest.Receive(t, outcomeCh, "turn outcome")
+
+	agentErr, ok := errors.AsType[*domain.AgentError](outcome.err)
+	if !ok || agentErr.Kind != domain.ErrTurnTokenLimit {
+		t.Fatalf("RunTurn(token limit notification) error = %v, want *domain.AgentError of kind %q", outcome.err, domain.ErrTurnTokenLimit)
+	}
+	if !strings.Contains(agentErr.Message, "prompt budget exhausted") {
+		t.Errorf("RunTurn(token limit notification) message = %q, want it to carry the runtime text", agentErr.Message)
+	}
+}
+
 func TestPumpRefusalResetSourcing(t *testing.T) {
 	t.Parallel()
 

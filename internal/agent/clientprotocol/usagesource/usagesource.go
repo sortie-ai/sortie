@@ -143,6 +143,11 @@ type PromptVerdict struct {
 	// Refusal is non-nil when the error is a provider usage-limit refusal.
 	Refusal *Refusal
 
+	// TokenLimit is true when the error is the runtime's report that the
+	// turn ended because a token limit was reached, so the same input
+	// cannot succeed on a later attempt.
+	TokenLimit bool
+
 	// Transient is true when the runtime classifies the error as a transient
 	// provider failure.
 	Transient bool
@@ -158,6 +163,12 @@ type TurnSignal struct {
 	// Retrying is true when the runtime announced a retry of a refused model
 	// request of the turn.
 	Retrying bool
+
+	// TokenLimit is true when the notification reports that the turn ended
+	// because a token limit was reached. TokenLimitMessage carries the
+	// runtime's own text for that report, empty when it kept none.
+	TokenLimit        bool
+	TokenLimitMessage string
 
 	// Amounts are the amounts the notification reports, under the amounts
 	// Live.Spend declares. Nil when it reports none.

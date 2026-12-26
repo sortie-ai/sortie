@@ -108,6 +108,12 @@ type activeTurn struct {
 	refusal  *usagesource.Refusal
 	retrying bool
 
+	// tokenLimit latches once a notification reports the turn ended at a
+	// token limit; tokenLimitMessage keeps the runtime's own text for the
+	// report, empty when it kept none.
+	tokenLimit        bool
+	tokenLimitMessage string
+
 	// pulledWindows are the windows of the turn-end pull, nil when none ran or
 	// it failed.
 	pulledWindows []domain.UsageWindow
@@ -707,7 +713,7 @@ func (p *pumpState) handleTurnNotification(msg *jsonrpc.Message) {
 // whether the turn took one; outside a turn it takes none.
 func (p *pumpState) applyTurnSignal(signal usagesource.TurnSignal) bool {
 	turn := p.activeTurn
-	if turn == nil || (!signal.Retrying && signal.Refusal == nil) {
+	if turn == nil || (!signal.Retrying && signal.Refusal == nil && !signal.TokenLimit) {
 		return false
 	}
 	if signal.Retrying {
@@ -716,6 +722,10 @@ func (p *pumpState) applyTurnSignal(signal usagesource.TurnSignal) bool {
 	if signal.Refusal != nil && turn.refusal == nil && !turn.retrying {
 		refusal := *signal.Refusal
 		turn.refusal = &refusal
+	}
+	if signal.TokenLimit && !turn.tokenLimit && !turn.retrying {
+		turn.tokenLimit = true
+		turn.tokenLimitMessage = signal.TokenLimitMessage
 	}
 	return true
 }
@@ -771,6 +781,8 @@ func (p *pumpState) handleResponse(msg *jsonrpc.Message) {
 	evidence := stopReasonEvidence(resp.StopReason)
 	if turn.refusal != nil && resp.StopReason != stopReasonCancelled {
 		evidence = refusalEvidence(*turn.refusal, refusalMessage(*turn.refusal))
+	} else if turn.tokenLimit && resp.StopReason != stopReasonCancelled {
+		evidence = tokenLimitEvidence(tokenLimitMessageText(turn.tokenLimitMessage))
 	}
 	bound, _ := spendLowerBound(resp.Meta)
 	if bound > 0 {
@@ -804,6 +816,9 @@ func (p *pumpState) promptErrorEvidence(turn *activeTurn, e *jsonrpc.Error) agen
 		refusal := *verdict.Refusal
 		turn.refusal = &refusal
 		return refusalEvidence(refusal, message)
+	case verdict.TokenLimit:
+		turn.tokenLimit = true
+		return tokenLimitEvidence(message)
 	case verdict.Transient:
 		return responseErrorEvidence(message)
 	case e.Code == errorCodeAuthRequired:
@@ -843,6 +858,23 @@ func refusalMessage(r usagesource.Refusal) string {
 		return "usage-limit refusal"
 	}
 	return fmt.Sprintf("usage-limit refusal: %q", redact.Truncate(r.Message, messageTruncateLimit))
+}
+
+// tokenLimitEvidence is the failure a turn ends with when the runtime
+// reports that a token limit ended it.
+func tokenLimitEvidence(message string) agentcore.TurnEvidence {
+	return agentcore.TurnEvidence{
+		Terminal:          agentcore.TerminalFailure,
+		TerminalErrorKind: domain.ErrTurnTokenLimit,
+		TerminalMessage:   message,
+	}
+}
+
+func tokenLimitMessageText(message string) string {
+	if message == "" {
+		return "turn token limit reached"
+	}
+	return fmt.Sprintf("turn token limit reached: %q", redact.Truncate(message, messageTruncateLimit))
 }
 
 // contextUntilStop returns a context that ends when stop closes or cancel is
