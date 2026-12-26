@@ -85,7 +85,7 @@ What each runtime shows:
 
 | Runtime | Refusal shape | Held on |
 |---|---|---|
-| OpenCode | A prompt error whose `data.errorName` is `provider.free-limit`, `provider.quota`, `provider.budget-limit`, or `provider.model-budget-limit`. The error code is the generic `-32603` and is not read. `provider.rate-limit` is a throttle and stays `response_error`. | The configured model |
+| OpenCode | A prompt error whose `data.errorName` is `provider.free-limit`, `provider.quota`, `provider.budget-limit`, `provider.model-budget-limit`, or `provider.go-limit`. The error code is the generic `-32603` and is not read. `provider.rate-limit` is a throttle and stays `response_error`. | The configured model |
 | Copilot CLI | A `session.error` event with `errorType` `quota` or `rate_limit`, which the runtime sends as a notification and then ends the turn with `end_turn`. Any other `errorType`, and any event naming another session, leaves the stop reason's outcome. | The configured model |
 | Gemini CLI | A prompt error with code `429`. Codes `503` and `500` stay `response_error`. | The configured model |
 | Kiro CLI, `--agent-engine v3` | A prompt error, sent as `-32000`, whose `data.errorType` is `UsageLimitReachedError` or `OverageLimitReachedError`. A `data.retryErrorType` of `THROTTLING` is a throttle and ends `response_error`, not a rejected credential. | The whole kind |
@@ -96,7 +96,7 @@ Shared vocabularies back this table. The OpenCode error names live in `internal/
 The reset instant comes from these sources, tried in this order:
 
 1. The refusal the runtime's own records hold for the turn. OpenCode's protocol error drops the retry delay, so the turn-end records read, the same session export that settles spend, also returns the refused message's error and its retry delay, anchored at the time the runtime recorded the failure. The refusal is used only when it names the same error as the prompt error and carries a delay.
-2. The latest reset among the exhausted gating windows of the pull the turn already makes, for refusals that read windows. The gating windows are those that name no model plus the configured model's windows, and a request passes only when every one of them has room. An exhausted gating window with no future reset leaves the refusal with no reset. Refusals that read windows are OpenCode's console-metered names (`provider.free-limit`, `provider.budget-limit`, `provider.model-budget-limit`), Copilot's `quota`, every Gemini `429`, and every Kiro refusal. OpenCode's `provider.quota` never takes a console window, because any provider can send it, and a Copilot `rate_limit` never does, because no quota snapshot reports a rate limit.
+2. The latest reset among the exhausted gating windows of the pull the turn already makes, for refusals that read windows. The gating windows are those that name no model plus the configured model's windows, and a request passes only when every one of them has room. An exhausted gating window with no future reset leaves the refusal with no reset. Refusals that read windows are OpenCode's console-metered names (`provider.free-limit`, `provider.budget-limit`, `provider.model-budget-limit`, `provider.go-limit`), Copilot's `quota`, every Gemini `429`, and every Kiro refusal. OpenCode's `provider.quota` never takes a console window, because any provider can send it, and a Copilot `rate_limit` never does, because no quota snapshot reports a rate limit.
 3. Zero, which the orchestrator treats like `turn_failed` and retries on the exponential backoff. A records read or a pull that fails, times out, finds nothing, or does not apply lands here, and so does a runtime with no pull.
 
 The OpenCode console windows meter a workspace, not a model, so the configured model filters none of them. Gemini's buckets meter one model each. With `agent-client-protocol.model` set, only that model's exhausted bucket supplies a Gemini reset, so a `429` after the runtime's silent retries of a per-minute throttle finds an unexhausted bucket and keeps zero. Without it the refused model is unknown, because the runtime may route a request to another model than the session shows, and every bucket counts. On this kind `model` names the held model and scopes the reset. It does not select the runtime's model, which `agent.command` does.
@@ -117,6 +117,19 @@ Refusal shapes that carry no structured member stay unrecognized and keep their 
 - A Copilot refusal followed by an automatic switch to another model (`eligibleForAutoSwitch`), which the captures never showed. A turn that switches and finishes would read as refused.
 
 Every fixture behind these rules comes from a real runtime talking to a local stand-in upstream that answered each model request with one refusal. The runtime's frames are its own, while the provider's status, headers, and body are the stand-in's. No real provider refusal was captured on any runtime, so whether a live OpenCode refusal carries a retry delay is not established, and the design treats the delay as optional. The files under `testdata/usage_limit/` carry the provenance of each capture.
+
+## Turn token limits
+
+A usage declaration can also state which `session/prompt` errors and which turn notifications report that the turn ended because a token limit was reached: the prompt, the context window, or the answer ran past the model's budget, so the same input cannot succeed on a later attempt. The stop reason `max_tokens` already ends a turn this way on every runtime. A report a declaration names ends the turn as `turn_token_limit`, which the scheduler does not retry, unless the turn's stop reason is `cancelled`, which stays `cancelled`. A report that arrives by notification retracts any model-reached mark the runtime's own text announcing the rejection earned, and no later runtime text earns it again, so a prompt rejected before any model request carries no unaccounted spend. A settlement whose records show spend marks the turn reached again.
+
+What each runtime shows:
+
+| Runtime | Token-limit shape |
+|---|---|
+| OpenCode | A prompt error whose `data.errorName` is `output-limit`, after the runtime's continuations of truncated replies are exhausted. The prompt result never carries `max_tokens` on this runtime. |
+| Copilot CLI | A `session.error` event with `errorType` `query` whose message carries the prompt-budget wording, which the runtime sends as a notification and then ends the turn with `end_turn`. |
+| Gemini CLI | The `max_tokens` stop reason, which comes only from the runtime's pre-flight guard. A token limit the provider reports mid-stream is folded into `end_turn` by the runtime, so no report reaches the kind and the turn keeps its completed outcome. |
+| Kiro CLI | No shape is recognized. The runtime reports spend as credits, never tokens, and its token-limit report was not induced, so `limit_reached` stays unmeasured on both engines. |
 
 ## Session close and delete
 

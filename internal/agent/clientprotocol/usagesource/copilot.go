@@ -102,6 +102,9 @@ func copilotTurnNotification(sessionID, method string, params json.RawMessage) T
 	if err != nil {
 		return TurnSignal{}
 	}
+	if CopilotTokenLimitOf(failure) {
+		return TurnSignal{TokenLimit: true, TokenLimitMessage: failure.Message}
+	}
 	refusal, ok := CopilotRefusalOf(failure)
 	if !ok {
 		return TurnSignal{}

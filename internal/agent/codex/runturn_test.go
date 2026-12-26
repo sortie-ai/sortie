@@ -816,7 +816,7 @@ func TestRunTurn_FailedTurnContextWindowExceeded(t *testing.T) {
 
 	dispositiontest.AssertDispositionContract(t, agentcore.TurnEvidence{
 		Terminal:          agentcore.TerminalFailure,
-		TerminalErrorKind: domain.ErrTurnFailed,
+		TerminalErrorKind: domain.ErrTurnTokenLimit,
 		TerminalMessage:   "Context window exceeded",
 	}, result, err)
 }

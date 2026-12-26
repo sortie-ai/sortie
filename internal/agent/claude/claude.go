@@ -447,6 +447,11 @@ func (a *ClaudeCodeAdapter) StartSession(ctx context.Context, params domain.Star
 					} else if limit := usageLimitOf(lastResult, state.rateLimit); limit != nil {
 						ev.TerminalErrorKind = domain.ErrUsageLimit
 						ev.UsageLimit = limit
+					} else if lastResult.StopReason == "max_tokens" {
+						// The result's stop reason names the token limit
+						// that ended the turn, so the same input cannot
+						// succeed on a later attempt.
+						ev.TerminalErrorKind = domain.ErrTurnTokenLimit
 					}
 				}
 			}
