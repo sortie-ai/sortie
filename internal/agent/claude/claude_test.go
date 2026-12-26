@@ -1180,6 +1180,52 @@ func TestRunTurn_ErrorResult(t *testing.T) {
 	}, result, err)
 }
 
+func TestRunTurn_MaxTokensResultEndsAsTokenLimit(t *testing.T) {
+	t.Parallel()
+
+	tmpDir := t.TempDir()
+	script := fakeClaude(t, tmpDir, agenttest.Output{Stdout: `{"type":"system","subtype":"init","session_id":"err-session","cwd":"/tmp"}
+{"type":"result","subtype":"error_max_turns","result":"","is_error":true,"usage":{"input_tokens":500,"output_tokens":100},"session_id":"err-session","stop_reason":"max_tokens"}
+`})
+
+	adapter, _ := NewClaudeCodeAdapter()
+	session, err := adapter.StartSession(context.Background(), domain.StartSessionParams{
+		WorkspacePath: tmpDir,
+		AgentConfig:   domain.AgentConfig{Command: script},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := adapter.RunTurn(context.Background(), session, domain.RunTurnParams{
+		Prompt:  "test",
+		OnEvent: func(domain.AgentEvent) {},
+	})
+
+	if err == nil {
+		t.Fatal("expected error for error result")
+	}
+	var agentErr *domain.AgentError
+	if !errors.As(err, &agentErr) {
+		t.Fatalf("error type = %T, want *domain.AgentError", err)
+	}
+	if agentErr.Kind != domain.ErrTurnTokenLimit {
+		t.Errorf("Kind = %q, want %q", agentErr.Kind, domain.ErrTurnTokenLimit)
+	}
+	if result.ExitReason != domain.EventTurnFailed {
+		t.Errorf("ExitReason = %q, want %q", result.ExitReason, domain.EventTurnFailed)
+	}
+
+	dispositiontest.AssertDispositionContract(t, agentcore.TurnEvidence{
+		Terminal:          agentcore.TerminalFailure,
+		TerminalErrorKind: domain.ErrTurnTokenLimit,
+		TerminalMessage:   "error_max_turns",
+		ExitObserved:      true,
+		ExitCode:          0,
+		Work:              agentcore.WorkAbsent,
+	}, result, err)
+}
+
 func TestRunTurn_RefusedLoginEndsAsCredentialUnverified(t *testing.T) {
 	t.Parallel()
 
