@@ -26,6 +26,12 @@ const (
 	OpenCodeModelBudgetLimitError = "provider.model-budget-limit"
 )
 
+// OpenCodeOutputLimitError is the runtime's name for a session error that
+// reports the turn ended because the answer reached the output token limit
+// after the runtime's own continuations were exhausted. It is a token
+// limit, not a usage-limit refusal: the account's allowance is untouched.
+const OpenCodeOutputLimitError = "output-limit"
+
 // OpenCodeRefusal reports whether name, matched exactly, is a usage-limit refusal and
 // returns the limit it ends a turn with. Every refusal is model-only: one
 // configuration reaches models of several providers, and the refusal comes

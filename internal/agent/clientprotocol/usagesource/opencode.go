@@ -75,6 +75,9 @@ func opencodePromptError(e jsonrpc.Error) PromptVerdict {
 	if !ok {
 		return PromptVerdict{}
 	}
+	if name == OpenCodeOutputLimitError {
+		return PromptVerdict{TokenLimit: true}
+	}
 	limit, ok := OpenCodeRefusal(name)
 	if !ok {
 		return PromptVerdict{}
