@@ -1608,6 +1608,34 @@ func TestPumpNotificationTokenLimit(t *testing.T) {
 	}
 }
 
+func TestPumpTokenLimitSignalRetractsModelReached(t *testing.T) {
+	t.Parallel()
+
+	turn := newActiveTurnForDirectDispatch()
+	p := &pumpState{state: &sessionState{logger: discardLogger()}, activeTurn: turn}
+
+	// The runtime's rejection text arrives first and earns a reached mark,
+	// because a usage update already preceded it.
+	turn.usageUpdateSeen = true
+	p.observeModelReached(updateAgentMessageChunk)
+	if !turn.spend.ModelReached() {
+		t.Fatal("ModelReached() = false after the rejection text, want true")
+	}
+
+	if !p.applyTurnSignal(usagesource.TurnSignal{TokenLimit: true, TokenLimitMessage: "prompt budget exhausted"}) {
+		t.Fatal("applyTurnSignal(token limit) = false, want true")
+	}
+	if turn.spend.ModelReached() {
+		t.Error("ModelReached() = true after the token limit report, want false")
+	}
+
+	// Runtime text after the report does not earn the mark again.
+	p.observeModelReached(updateAgentMessageChunk)
+	if turn.spend.ModelReached() {
+		t.Error("ModelReached() = true after later runtime text, want false")
+	}
+}
+
 func TestPumpRefusalResetSourcing(t *testing.T) {
 	t.Parallel()
 

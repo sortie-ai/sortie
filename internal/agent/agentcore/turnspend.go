@@ -29,6 +29,15 @@ func (s *TurnSpend) MarkModelReached() {
 	s.modelReached = true
 }
 
+// ClearModelReached retracts a reached mark. Structured evidence that
+// arrives after the fact can show that the output which earned the mark
+// was the runtime's own text about a rejection no model request stood
+// behind, and a retracting settlement marks the turn reached again when
+// its records show spend.
+func (s *TurnSpend) ClearModelReached() {
+	s.modelReached = false
+}
+
 // MarkSettled records that the adapter holds a figure the runtime
 // reported as covering the whole turn.
 func (s *TurnSpend) MarkSettled() {

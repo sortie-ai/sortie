@@ -726,6 +726,11 @@ func (p *pumpState) applyTurnSignal(signal usagesource.TurnSignal) bool {
 	if signal.TokenLimit && !turn.tokenLimit && !turn.retrying {
 		turn.tokenLimit = true
 		turn.tokenLimitMessage = signal.TokenLimitMessage
+		// The runtime's own text reporting the rejection can precede its
+		// structured report and earn a reached mark no model request
+		// stands behind; the report retracts it, and isRuntimeText keeps
+		// later runtime text from earning it again.
+		turn.spend.ClearModelReached()
 	}
 	return true
 }
@@ -784,8 +789,11 @@ func (p *pumpState) handleResponse(msg *jsonrpc.Message) {
 	} else if turn.tokenLimit && resp.StopReason != stopReasonCancelled {
 		evidence = tokenLimitEvidence(tokenLimitMessageText(turn.tokenLimitMessage))
 	}
+	// A result bound on a turn a token-limit report ended sizes the prompt
+	// the runtime rejected, not output it served, so it earns no reached
+	// mark here. A settlement whose records show spend marks it again.
 	bound, _ := spendLowerBound(resp.Meta)
-	if bound > 0 {
+	if bound > 0 && !turn.tokenLimit {
 		turn.spend.MarkModelReached()
 	}
 
@@ -1295,11 +1303,13 @@ func (p *pumpState) observeModelReached(kind sessionUpdateKind) {
 
 // isRuntimeText reports whether agent message text arriving now is the runtime's
 // own: text after the client began ending the turn, which a runtime may write to
-// announce the cancellation, and under a declaration that sends a usage_update
-// before each model request, text ahead of the turn's first one.
+// announce the cancellation, text after a structured report that a token limit
+// ended the turn, which the runtime writes to announce that rejection, and
+// under a declaration that sends a usage_update before each model request, text
+// ahead of the turn's first one.
 func (p *pumpState) isRuntimeText() bool {
 	turn := p.activeTurn
-	if turn.pendingEnd != turnEndNone {
+	if turn.pendingEnd != turnEndNone || turn.tokenLimit {
 		return true
 	}
 	return p.declaration.UsageUpdateBeforeRequest && !turn.usageUpdateSeen
