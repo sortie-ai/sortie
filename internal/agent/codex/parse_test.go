@@ -176,7 +176,7 @@ func TestMapCodexErrorInfo(t *testing.T) {
 		{"Unauthorized", domain.ErrCredentialUnverified},
 		{"unauthorized", domain.ErrCredentialUnverified},
 		{"BadRequest", domain.ErrResponseError},
-		{"ContextWindowExceeded", domain.ErrTurnFailed},
+		{"ContextWindowExceeded", domain.ErrTurnTokenLimit},
 		{"UsageLimitExceeded", domain.ErrUsageLimit},
 		{"SandboxError", domain.ErrTurnFailed},
 		{"HttpConnectionFailed", domain.ErrTurnFailed},

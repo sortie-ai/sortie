@@ -316,7 +316,9 @@ func mapCodexErrorInfo(info string) domain.AgentErrorKind {
 		return domain.ErrResponseError
 	case "usagelimitexceeded":
 		return domain.ErrUsageLimit
-	case "contextwindowexceeded", "sandboxerror":
+	case "contextwindowexceeded":
+		return domain.ErrTurnTokenLimit
+	case "sandboxerror":
 		return domain.ErrTurnFailed
 	case "httpconnectionfailed", "responsestreamconnectionfailed",
 		"responsestreamdisconnected", "responsetoomanyfailedattempts",
