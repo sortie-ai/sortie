@@ -1,0 +1,2 @@
+{"type":"assistant","error":"invalid_request","parent_tool_use_id":null,"message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":""}]}}
+{"type":"result","subtype":"success","is_error":true,"terminal_reason":"image_error","api_error_status":413,"num_turns":1,"usage":{"input_tokens":0,"output_tokens":0},"model_usage_since_last_result":{}}

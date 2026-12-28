@@ -327,6 +327,10 @@ type IssueTokenUsage struct {
 	Sessions           int
 	UnmeasuredSessions int
 
+	// Runs counts every run, while Sessions leaves out those the session
+	// ceiling does not count.
+	Runs int
+
 	// StoppedInFlight counts rows recording a session a budget ceiling
 	// stopped while running.
 	StoppedInFlight int

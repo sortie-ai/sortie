@@ -89,9 +89,10 @@ type ReconcileParams struct {
 	CIFeedback config.CIFeedbackConfig
 
 	// CIWatchWindow bounds the age of a CI PendingReaction entry, measured
-	// from the last recorded head and falling back to the entry's
-	// creation time before any head is recorded. Zero or negative
-	// disables the bound. Supplied from reactions.ci_failure.watch_window_ms.
+	// from the last recorded head, falling back to the entry's creation time
+	// before any head is recorded, or from the later check a wait under a
+	// park set. Zero or negative disables the bound. Supplied from
+	// reactions.ci_failure.watch_window_ms.
 	CIWatchWindow time.Duration
 
 	// SCMAdapter provides review comment fetching. When non-nil, the

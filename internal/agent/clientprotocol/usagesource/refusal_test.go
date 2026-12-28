@@ -32,6 +32,31 @@ func TestCheckDeclarationInitializeMeta(t *testing.T) {
 	}
 }
 
+func TestOpenCodePromptError(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		data         string
+		wantRefusal  bool
+		wantTokenOut bool
+	}{
+		{`{"errorName":"output-limit"}`, false, true},
+		{`{"errorName":"provider.quota"}`, true, false},
+		{`{"errorName":"provider.go-limit"}`, true, false},
+		{`{"errorName":"provider.rate-limit"}`, false, false},
+		{`{}`, false, false},
+	}
+
+	for _, tt := range tests {
+		got := opencodePromptError(jsonrpc.Error{Code: -32603, Data: json.RawMessage(tt.data)})
+
+		if (got.Refusal != nil) != tt.wantRefusal || got.TokenLimit != tt.wantTokenOut || got.Transient {
+			t.Errorf("opencodePromptError(data %s) = {refusal %t, token limit %t, transient %t}, want {%t, %t, false}",
+				tt.data, got.Refusal != nil, got.TokenLimit, got.Transient, tt.wantRefusal, tt.wantTokenOut)
+		}
+	}
+}
+
 func TestGeminiPromptError(t *testing.T) {
 	t.Parallel()
 

@@ -586,7 +586,7 @@ func historyTotalsOf(t IssueRunTotals) historyTotalsResponse {
 	}
 	cost, status := issueCost(&t.Usage, tokens.TotalTokens, complete, sessionCostPart{})
 	return historyTotalsResponse{
-		RunCount:         t.Usage.Sessions,
+		RunCount:         t.Usage.Runs,
 		UnmeasuredRuns:   t.Usage.UnmeasuredSessions,
 		Tokens:           tokens,
 		UncachedTokens:   known(t.Usage.UncachedTokens),

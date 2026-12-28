@@ -306,6 +306,12 @@ func TestAttentionTexts(t *testing.T) {
 			"The issue's runs ended without evidence of work as many times in a row as `agent.max_consecutive_absences` allows, so Sortie parked it under the label `needs-human` (not yet seen on the issue).",
 			"Clears when a poll tick finds `needs-human` removed from the issue after Sortie has seen it there.",
 		}},
+		{"turn_token_limit park with the label seen, parked in a state", parkedInput(func(r *orchestrator.SnapshotParkedEntry) { r.Reason, r.ParkedState = "turn_token_limit", "In Progress" }), nil, texts{
+			"Parked: model token limit reached",
+			"A run stopped because its prompt, its conversation, or an answer reached a token limit of the model, so Sortie parked the issue under the label `needs-human`.",
+			"Clears when a poll tick finds `needs-human` removed from the issue, or the issue moved out of In Progress; the next run starts a new session, and a prompt that was too long by itself stops it again unless the issue, the prompt template, or the model changes.",
+		}},
+		{"park for a reason without words", parkedInput(func(r *orchestrator.SnapshotParkedEntry) { r.Reason = "unlisted_reason" }), nil, texts{fallbackText, fallbackText, fallbackText}},
 		{"token hold with a lower-bound spend", budgetInput(func(r *orchestrator.SnapshotBudgetEntry) {
 			r.IssueID, r.Reason, r.UsedTokens, r.BudgetTokens = "id-651", "token_budget", new(int64(2_020_000)), 2_000_000
 			r.UnmeasuredSessions, r.StoppedInFlight = new(1), new(1)

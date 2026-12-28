@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- An issue whose agent reaches the model's context or output limit now waits for a person when Sortie recognizes the limit, instead of running again and spending quota. ([#1625](https://github.com/sortie-ai/sortie/issues/1625))
+- On trackers whose search lags behind, such as Jira, a parked issue no longer starts again by itself. ([#1625](https://github.com/sortie-ai/sortie/issues/1625))
+- When an OpenCode Go plan runs out, Sortie now waits for the reset OpenCode reports, instead of using up `agent.max_sessions` on runs that do no work. ([#1677](https://github.com/sortie-ai/sortie/issues/1677))
+- The number of used sessions shown to agents and on running issues now matches the count that `agent.max_sessions` limits. ([#1751](https://github.com/sortie-ai/sortie/pull/1751))
+
 ## [1.33.0] - 2026-12-17
 
 ### Added

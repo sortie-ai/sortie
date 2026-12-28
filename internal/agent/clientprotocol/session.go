@@ -100,6 +100,10 @@ type sessionState struct {
 	// its SSH options.
 	launchAddition carriedValue
 
+	// liveSpendLowerBound is written once by newSessionLedger, before the pump
+	// learns the handshake.
+	liveSpendLowerBound bool
+
 	// sessionID is written once by finishSession, before the pump learns the
 	// handshake.
 	sessionID string
@@ -573,6 +577,7 @@ func newSessionLedger(ctx context.Context, state *sessionState, decl usagesource
 	if decl.UnrecordedRequests != nil && decl.UnrecordedRequests(session) {
 		decl.Live.Spend.LowerBound = true
 	}
+	state.liveSpendLowerBound = decl.Live.Spend.LowerBound
 	ledger, err := usage.NewLedger(decl.Live, decl.Records)
 	if err != nil {
 		state.logger.Warn("spend declaration unsupported", slog.Any("error", err))

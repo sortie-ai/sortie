@@ -11621,3 +11621,24 @@ func TestRun_UsageLimitRefusalHoldsItsKindOnly(t *testing.T) {
 		t.Errorf("budget_exhausted = %+v, want none after a refused run", snap.BudgetExhausted)
 	}
 }
+
+func TestRun_TokenLimitStartsNoFurtherSession(t *testing.T) {
+	t.Parallel()
+
+	ctx := waittest.Context(t)
+	h := newRunHarness(t, runConfig(t, map[string]any{"agent": map[string]any{"kind": "mock", "command": "mock-cmd"}}), "mock")
+	h.recorders["mock"].adapter.runTurnFn = func(context.Context, domain.Session, domain.RunTurnParams) (domain.TurnResult, error) {
+		return domain.TurnResult{}, errTurnTokenLimit
+	}
+	h.tracker.candidates = []domain.Issue{candidate("id-1", "A-1")}
+	h.build()
+
+	h.o.handleTick(ctx)
+	h.o.handleWorkerExit(ctx, waittest.Receive(t, h.o.workerExitCh, "exit of the limited run"))
+	h.o.handleTick(ctx)
+	h.state.WorkerWg.Wait()
+
+	if sessions, running := len(h.recorders["mock"].started()), len(h.state.Running); sessions != 1 || running != 0 {
+		t.Errorf("sessions started, running after the next tick = %d, %d, want 1, 0", sessions, running)
+	}
+}

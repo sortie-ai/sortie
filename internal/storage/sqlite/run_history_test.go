@@ -529,7 +529,7 @@ func TestTokenUsageByIssue(t *testing.T) {
 		}
 
 		wantTotals := storage.IssueTokenUsage{
-			TotalTokens: 215, UncachedTokens: 145, Sessions: 4, UnmeasuredSessions: 1,
+			TotalTokens: 215, UncachedTokens: 145, Sessions: 4, Runs: 4, UnmeasuredSessions: 1,
 			InputTokens: 110, OutputTokens: 15, CacheReadTokens: 70, CacheWriteTokens: 20,
 			UnpricedSessions: 3,
 		}
@@ -746,6 +746,7 @@ func TestTokenUsageByIssue_QueryTokenBudgetUsage_StoppedInFlightParity(t *testin
 		{totalTokens: 100, cacheReadTokens: 150, agentAdapter: "claude", status: "budget_stopped", measured: true},
 		{totalTokens: 2500, cacheReadTokens: 1400, agentAdapter: "codex", status: "cancelled", measured: true, cost: cost(0.25), costStatus: "partial"},
 		{agentAdapter: "mock", status: "succeeded"},
+		{agentAdapter: "claude", status: "usage_limited", measured: true},
 	}
 	for i, row := range fixture {
 		run := tokenRun(i+1, issueID, row.totalTokens)
@@ -774,12 +775,16 @@ func TestTokenUsageByIssue_QueryTokenBudgetUsage_StoppedInFlightParity(t *testin
 		TotalTokens:        4100,
 		UncachedTokens:     1700,
 		Sessions:           4,
+		Runs:               5,
 		UnmeasuredSessions: 1,
 		StoppedInFlight:    2,
 		RecordedCostUSD:    0.75,
 		PricedSessions:     2,
 		PartialSessions:    1,
 		UnpricedSessions:   1,
+	}
+	if got, err := s.CountRunHistoryByIssue(ctx, issueID); err != nil || got != want.Sessions {
+		t.Errorf("CountRunHistoryByIssue(%s) = %d, %v, want %d, nil", issueID, got, err, want.Sessions)
 	}
 	wantByIssue := want
 	wantByIssue.CacheReadTokens = 2450
@@ -1114,7 +1119,7 @@ func TestUsageCompletedBetween(t *testing.T) {
 		run.TokensMeasured, run.EstimatedCostUSD, run.CostStatus, run.CompletedAt = true, new(float64(int(1)<<i)), "estimated", completedAt
 		appendOrFatal(t, s, run)
 	}
-	inWindow := storage.IssueTokenUsage{TotalTokens: 200, UncachedTokens: 200, Sessions: 2, RecordedCostUSD: 6, PricedSessions: 2}
+	inWindow := storage.IssueTokenUsage{TotalTokens: 200, UncachedTokens: 200, Sessions: 2, Runs: 2, RecordedCostUSD: 6, PricedSessions: 2}
 
 	tests := []struct {
 		name         string

@@ -149,8 +149,8 @@ const (
 	ErrTurnOutcomeUnknown AgentErrorKind = "turn_outcome_unknown"
 
 	// ErrTurnTokenLimit indicates the runtime ended the turn because a
-	// token limit was reached, so the same input cannot succeed on a
-	// later run.
+	// token limit was reached. It is not retried, because Sortie cannot
+	// know whether the next run fits, so a person decides.
 	ErrTurnTokenLimit AgentErrorKind = "turn_token_limit"
 
 	// ErrTurnRequestLimit indicates the runtime ended the turn because
@@ -178,6 +178,11 @@ type UsageLimit struct {
 	// ModelOnly reports that the exhausted allowance covers only the
 	// model the run used, not the account.
 	ModelOnly bool
+
+	// ShowsRequests reports that the runtime is known to show every
+	// model request it makes in a turn, its own included, so a run with
+	// no token figure and no unaccounted turn spent nothing.
+	ShowsRequests bool
 }
 
 // AgentError is a structured error returned by [AgentAdapter]

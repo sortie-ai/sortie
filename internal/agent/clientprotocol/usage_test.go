@@ -396,7 +396,7 @@ func creditsOnlyDeclaration() usagesource.Declaration {
 			Spend:    usage.SpendDeclaration{Amounts: []usage.AmountDeclaration{{Unit: "credits", Shape: usage.AmountPerTurn}}},
 		},
 		SessionUpdateAmounts: creditsReading,
-		TurnNotification: func(_, method string, params json.RawMessage) usagesource.TurnSignal {
+		TurnNotification: func(_, method string, params json.RawMessage, _ usagesource.ContextReport) usagesource.TurnSignal {
 			if method != "vendor/credits" {
 				return usagesource.TurnSignal{}
 			}

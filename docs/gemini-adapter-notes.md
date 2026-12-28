@@ -47,9 +47,11 @@ The prompt result's `usage` member carries the turn's input, output, reasoning, 
 
 ## Protocol-specific observations
 
-A stop reason of `end_turn` does not mean the turn ended cleanly. This runtime produces `end_turn`, `max_turn_requests`, `max_tokens`, and `cancelled`, and never `refusal`. Loop detection reports as `max_turn_requests`. `max_tokens` comes only from the runtime's own context-overflow predictor, before the stream runs out.
+A stop reason of `end_turn` does not mean the turn ended cleanly. This runtime produces `end_turn`, `max_turn_requests`, `max_tokens`, and `cancelled`, and never `refusal`. Loop detection reports as `max_turn_requests`. `max_tokens` comes only from the runtime's own context-overflow predictor, before the stream runs out. It ends the turn `turn_token_limit`, and it is the one token-limit ending Sortie recognizes on this runtime.
 
-The stream's real token-limit signal, and the model's safety and recitation blocks, are all folded into `end_turn` by the handler for an invalid stream. So a safety refusal and a turn that ran out of context both look like an ordinary successful `end_turn`.
+The stream's real token-limit signal, and the model's safety and recitation blocks, are all folded into `end_turn` by the handler for an invalid stream, and the chat journal records no finish reason. So a safety refusal and an answer cut at a token limit both look like an ordinary successful `end_turn`, and Sortie records the turn completed.
+
+A provider's length refusal reaches the client as the same error as any 400, so Sortie cannot tell it from another bad request. The turn ends `response_error` and is retried.
 
 A passing `limit_reached` row does not test the provider's real ceiling. The runtime's own pre-flight guard rejects the oversize prompt locally, so the row measures the client's size guard, not Gemini's context window.
 
@@ -68,6 +70,8 @@ The handshake advertises no `sessionCapabilities` object, so Sortie never closes
 No usage window reaches the protocol as data. A `usage_update` carries context-window use, the `_meta.quota` block on a prompt result carries token counts despite its name, and a rate-limit failure arrives as an error with a message and no data, so its error code is the only structured member. The runtime does fetch its per-model quota from Google's Code Assist service, so Sortie asks that service when a turn ends, with the runtime's own Google sign-in. The declaration is selected by the handshake name `gemini-cli`.
 
 An error with code `429` ends the turn `usage_limit` on the `agent-client-protocol` kind and holds the configured model, because the runtime's quota buckets are per model. The runtime sets the code from the provider's HTTP status after its own retries, which can run for several minutes, so the refusal arrives late. A capacity refusal arrives as `503` and a quota hit during chat compression as `500`; both stay `response_error`. The pulled buckets supply the reset: with `agent-client-protocol.model` set, only that model's exhausted bucket counts, so a `429` after the retries of a per-minute throttle finds an unexhausted bucket and keeps no reset. Without a configured model the refused model is unknown, because a session on the `auto` model routes a request to another model than the session shows, so every exhausted bucket counts and the refusal waits for the latest reset among them. An API-key or Vertex session pulls no bucket, so its refusal carries no reset and retries on the exponential backoff.
+
+A refused run with no token figure counts toward `agent.max_sessions`. No source records the requests the runtime makes itself, such as model choice under `auto`, history compression, and the loop check, so the declaration does not set `ShowsRequests`.
 
 When both `GOOGLE_GENAI_USE_GCA` and `GOOGLE_CLOUD_ACCESS_TOKEN` are set in the runtime's environment, the runtime uses that access token before any store, with no expiry, and so does the pull. For a remote session the two come from the variables the launch forwards, else from the remote shell. Otherwise the pull reads the sign-in from the store the runtime itself reads, in the runtime's own order, and takes from it the access token and its expiry in Unix milliseconds. The rest of the bytes are dropped. Where that store sits depends on `GEMINI_FORCE_ENCRYPTED_FILE_STORAGE`:
 
