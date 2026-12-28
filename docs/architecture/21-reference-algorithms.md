@@ -404,7 +404,8 @@ function reconcile_ci_status(state):
             state.pending_reactions[key] = pending   # a standing escalation dispatches nothing
             continue
         if park_holds_reactions(state, pending.issue_id):
-          pending.watch_restarted_at = now()           # the window is measured from here
+          back off pending.pending_retry_at as a deferral does
+          pending.watch_restarted_at = pending.pending_retry_at   # the window is measured from here
           state.pending_reactions[key] = pending       # waits as "parked"; runs no triage, records no run
           continue
         handle_ci_failure(state, pending, result)
@@ -1475,7 +1476,9 @@ on_worker_exit(issue_id, reason, worker_result, state):
           and not is_terminal_state(observation, cfg.tracker.terminal_states):
         interrupted = [running_entry.reaction_kind]
         if retry_slot_incumbent(state, issue_id) is not nil:
-          interrupted.append(retry_slot_incumbent(state, issue_id).reaction_kind)
+          queued_kind = retry_slot_incumbent(state, issue_id).reaction_kind
+          interrupted.append(queued_kind)
+          give back one of state.reaction_attempts for queued_kind, if any   # its run never started
         park_issue(state, issue_id, reason="turn_token_limit")
         for each kind in interrupted:
           restore_reaction(state, running_entry, worker_result, kind)
@@ -1508,7 +1511,7 @@ function restore_reaction(state, entry, result, kind):
       workspace records the pull request; a pending entry of a kind other than "ci" is kept
   if the stored fingerprint of (issue, kind) is marked dispatched:
     lift the mark and keep the fingerprint
-  # state.reaction_attempts is unchanged: the interrupted run stays counted
+  # state.reaction_attempts is unchanged here: the limited run stays counted
 ```
 
 A made hop replaces the handoff write. The hop runs on the event loop, synchronously, like the write it replaces:

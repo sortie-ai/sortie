@@ -1381,6 +1381,11 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 				interrupted := []string{entry.ReactionKind}
 				if queued := retrySlotIncumbent(state, workerResult.IssueID); queued != nil {
 					interrupted = append(interrupted, queued.ReactionKind)
+					// The queued run never started, so it gives back the try its
+					// scheduling counted.
+					if key := ReactionKey(workerResult.IssueID, queued.ReactionKind); state.ReactionAttempts[key] > 0 {
+						state.ReactionAttempts[key]--
+					}
 				}
 				parkIssue(state, parkIssueParams{
 					IssueID:        workerResult.IssueID,

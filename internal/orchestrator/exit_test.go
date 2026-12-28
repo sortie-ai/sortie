@@ -6466,8 +6466,11 @@ func TestHandleWorkerExit_TokenLimit(t *testing.T) {
 			writePRSCMMetadata(t, wsPath, 7, "acme", "widgets", "feature/x", "head-1")
 			state := exitStateWithIssue(t, issueID, "In Progress")
 			state.Running[issueID].ReactionKind = tt.kind
+			reviewKey, wantAttempts := ReactionKey(issueID, ReactionKindReview), 1
+			state.ReactionAttempts[reviewKey] = 1
 			if tt.queued != "" {
 				state.RetryAttempts[issueID] = &RetryEntry{IssueID: issueID, ReactionKind: tt.queued}
+				wantAttempts = 0
 			}
 			now := retrySlotBaseTime()
 			clock := func() time.Time { return now }
@@ -6498,6 +6501,9 @@ func TestHandleWorkerExit_TokenLimit(t *testing.T) {
 			}
 			if park != tt.wantPark {
 				t.Errorf("park = %q, want %q", park, tt.wantPark)
+			}
+			if got := state.ReactionAttempts[reviewKey]; got != wantAttempts {
+				t.Errorf("ReactionAttempts[%q] = %d, want %d", reviewKey, got, wantAttempts)
 			}
 			if !watched {
 				return
