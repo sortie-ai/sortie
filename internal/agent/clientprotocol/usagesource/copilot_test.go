@@ -33,36 +33,13 @@ func mustDeclaration(t *testing.T, name string) Declaration {
 	return declaration
 }
 
-func TestCopilotTurnNotificationTokenLimit(t *testing.T) {
+func TestCopilotQueryErrorAnsweredByProviderIsNoTokenLimit(t *testing.T) {
 	t.Parallel()
 
-	const message = "Execution failed: Request exceeds the model's prompt budget after reserving output (210000 tokens; limit 200000)."
-	tests := []struct {
-		name       string
-		params     string
-		wantToken  bool
-		wantRefuse bool
-	}{
-		{"prompt-budget rejection", `{"sessionId":"sess-1","type":"session.error","data":{"errorType":"query","message":"` + message + `"}}`, true, false},
-		{"quota refusal", `{"sessionId":"sess-1","type":"session.error","data":{"errorType":"quota","message":"quota exhausted"}}`, false, true},
-		{"another session's rejection", `{"sessionId":"sess-2","type":"session.error","data":{"errorType":"query","message":"` + message + `"}}`, false, false},
-		{"another query failure", `{"sessionId":"sess-1","type":"session.error","data":{"errorType":"query","message":"Execution failed: upstream unavailable"}}`, false, false},
-		{"another event", `{"sessionId":"sess-1","type":"session.info","data":{"errorType":"query","message":"` + message + `"}}`, false, false},
-	}
+	params := json.RawMessage(`{"sessionId":"sess-1","type":"session.error","data":{"errorType":"query","statusCode":500}}`)
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			signal := copilotTurnNotification("sess-1", copilotSessionEventMethod, json.RawMessage(tt.params))
-			if signal.TokenLimit != tt.wantToken || (signal.Refusal != nil) != tt.wantRefuse {
-				t.Errorf("copilotTurnNotification(%s) = {token limit %t, refusal %t}, want {%t, %t}",
-					tt.params, signal.TokenLimit, signal.Refusal != nil, tt.wantToken, tt.wantRefuse)
-			}
-			if tt.wantToken && signal.TokenLimitMessage != message {
-				t.Errorf("copilotTurnNotification(%s).TokenLimitMessage = %q, want %q", tt.params, signal.TokenLimitMessage, message)
-			}
-		})
+	if signal := copilotTurnNotification("sess-1", copilotSessionEventMethod, params, ContextReport{Used: 2, Size: 1}); signal.TokenLimit {
+		t.Errorf("copilotTurnNotification(%s) over the window = token limit, want none", params)
 	}
 }
 

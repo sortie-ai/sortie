@@ -1,0 +1,2 @@
+{"type":"system","subtype":"init","session_id":"err-session","cwd":"/tmp"}
+{"type":"result","subtype":"error_max_turns","result":"","is_error":true,"usage":{"input_tokens":500,"output_tokens":100},"session_id":"err-session"}

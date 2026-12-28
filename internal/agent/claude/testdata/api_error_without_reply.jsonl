@@ -1,0 +1,1 @@
+{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","api_error_status":429,"num_turns":1,"result":"API Error: Request rejected (429) · rate limited","usage":{"input_tokens":0,"output_tokens":0},"model_usage_since_last_result":{}}

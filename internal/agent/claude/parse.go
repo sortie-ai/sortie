@@ -38,6 +38,14 @@ type rawEvent struct {
 	NumTurns    int    `json:"num_turns,omitempty"`
 	StopReason  string `json:"stop_reason,omitempty"`
 
+	// TerminalReason is why the runtime ended the run a result reports.
+	TerminalReason string `json:"terminal_reason,omitempty"`
+
+	// System/status fields that end a compaction. CompactError is its cause
+	// when CompactResult is "failed".
+	CompactResult string `json:"compact_result,omitempty"`
+	CompactError  string `json:"compact_error,omitempty"`
+
 	// APIErrorStatus is the HTTP status of the API failure behind an
 	// error result, zero when the run met none.
 	APIErrorStatus int `json:"api_error_status,omitempty"`

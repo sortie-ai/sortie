@@ -10,7 +10,7 @@ import (
 )
 
 // The runtime's own names for the session error event and for the error types
-// that are a usage-limit refusal.
+// that are a usage-limit refusal or can report a token limit.
 const (
 	CopilotSessionErrorEvent = "session.error"
 	CopilotQuotaError        = "quota"
@@ -18,11 +18,14 @@ const (
 	CopilotQueryError        = "query"
 )
 
-// CopilotPromptBudgetText is the runtime's own wording for a prompt the
-// model cannot take because it exceeds the prompt budget once the output
-// reserve is held back. The rejection happens before any model request, so
-// the turn ended at a token limit the same input cannot succeed under.
-const CopilotPromptBudgetText = "Request exceeds the model's prompt budget"
+const (
+	copilotUsageEvent      = "assistant.usage"
+	copilotCompactionEvent = "session.compaction_complete"
+
+	// copilotContextLimit is both a session error type and the failure reason
+	// of a compaction.
+	copilotContextLimit = "context_limit"
+)
 
 var errNotObject = errors.New("session error data is not a JSON object")
 
@@ -33,6 +36,10 @@ type CopilotSessionError struct {
 
 	// Message is data.message, trimmed; empty when absent or not a JSON string.
 	Message string
+
+	// HasStatus reports that data.statusCode is present and not null, so a
+	// provider answered.
+	HasStatus bool
 }
 
 // CopilotRefusal is what a refusing session error means for the run.
@@ -55,9 +62,11 @@ func CopilotParseSessionError(data []byte) (CopilotSessionError, error) {
 	if members == nil {
 		return CopilotSessionError{}, fmt.Errorf("parse session error data: %w", errNotObject)
 	}
+	status := members["statusCode"]
 	return CopilotSessionError{
 		ErrorType: stringMember(members["errorType"]),
 		Message:   strings.TrimSpace(stringMember(members["message"])),
+		HasStatus: len(status) > 0 && string(status) != "null",
 	}, nil
 }
 
@@ -66,15 +75,6 @@ func CopilotParseSessionError(data []byte) (CopilotSessionError, error) {
 // premium-request quota leaves the included models serving and some rate
 // limits name one model. Only a quota refusal reads its reset from the pulled
 // quota windows, since no quota snapshot reports a rate limit.
-// CopilotTokenLimitOf reports whether e is the runtime's prompt-budget
-// rejection: a query error whose own message carries the prompt-budget
-// wording. The error type alone is too broad, since other query failures
-// share it, and a provider's error body carried in the message names a
-// different failure that does not match the wording.
-func CopilotTokenLimitOf(e CopilotSessionError) bool {
-	return e.ErrorType == CopilotQueryError && strings.Contains(e.Message, CopilotPromptBudgetText)
-}
-
 func CopilotRefusalOf(e CopilotSessionError) (CopilotRefusal, bool) {
 	switch e.ErrorType {
 	case CopilotQuotaError, CopilotRateLimitError:
