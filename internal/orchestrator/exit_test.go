@@ -6434,10 +6434,12 @@ func TestHandleWorkerExit_TokenLimit(t *testing.T) {
 	tests := []struct {
 		name     string
 		kind     string
+		queued   string
 		observed string
 		wantPark string
 	}{
 		{name: "new run", wantPark: held},
+		{name: "new run with a review run queued behind it", queued: ReactionKindReview, wantPark: held},
 		{name: "review run", kind: ReactionKindReview, wantPark: held},
 		{name: "label review run", kind: ReactionKindLabelReview},
 		{name: "run on an issue seen terminal", observed: "Done"},
@@ -6449,19 +6451,24 @@ func TestHandleWorkerExit_TokenLimit(t *testing.T) {
 
 			ctx := context.Background()
 			store := openParkStore(t)
-			watched := tt.kind == ReactionKindReview
+			watched := tt.kind == ReactionKindReview || tt.queued == ReactionKindReview
 			if watched {
-				if err := errors.Join(
-					store.UpsertReactionFingerprint(ctx, issueID, tt.kind, "head-1"),
-					store.MarkReactionDispatched(ctx, issueID, tt.kind),
-				); err != nil {
-					t.Fatalf("seeding the dispatched fingerprint: %v", err)
+				if err := store.UpsertReactionFingerprint(ctx, issueID, ReactionKindReview, "head-1"); err != nil {
+					t.Fatalf("UpsertReactionFingerprint: %v", err)
+				}
+			}
+			if tt.kind == ReactionKindReview {
+				if err := store.MarkReactionDispatched(ctx, issueID, tt.kind); err != nil {
+					t.Fatalf("MarkReactionDispatched: %v", err)
 				}
 			}
 			wsPath := t.TempDir()
 			writePRSCMMetadata(t, wsPath, 7, "acme", "widgets", "feature/x", "head-1")
 			state := exitStateWithIssue(t, issueID, "In Progress")
 			state.Running[issueID].ReactionKind = tt.kind
+			if tt.queued != "" {
+				state.RetryAttempts[issueID] = &RetryEntry{IssueID: issueID, ReactionKind: tt.queued}
+			}
 			now := retrySlotBaseTime()
 			clock := func() time.Time { return now }
 			reconcile := parkPassParams(store, clock)
@@ -6496,9 +6503,9 @@ func TestHandleWorkerExit_TokenLimit(t *testing.T) {
 				return
 			}
 
-			fingerprint, dispatched, err := store.GetReactionFingerprint(ctx, issueID, tt.kind)
+			fingerprint, dispatched, err := store.GetReactionFingerprint(ctx, issueID, ReactionKindReview)
 			if err != nil || fingerprint != "head-1" || dispatched {
-				t.Errorf("GetReactionFingerprint(%q) = %q, %v, %v, want %q, false, nil", tt.kind, fingerprint, dispatched, err, "head-1")
+				t.Errorf("GetReactionFingerprint(%q) = %q, %v, %v, want %q, false, nil", ReactionKindReview, fingerprint, dispatched, err, "head-1")
 			}
 			rows, err := store.ListParkedIssues(ctx)
 			if err != nil {
@@ -6509,7 +6516,7 @@ func TestHandleWorkerExit_TokenLimit(t *testing.T) {
 
 			ReconcileRunningIssues(state, reconcile)
 
-			if got := pendingRow(t, state, issueID, tt.kind).Wait; got != "parked" {
+			if got := pendingRow(t, state, issueID, ReactionKindReview).Wait; got != "parked" {
 				t.Fatalf("Wait under the park restored after a restart = %q, want %q", got, "parked")
 			}
 
@@ -6517,8 +6524,8 @@ func TestHandleWorkerExit_TokenLimit(t *testing.T) {
 			now = now.Add(10 * time.Minute)
 			ReconcileRunningIssues(state, reconcile)
 
-			if retry := state.RetryAttempts[issueID]; retry == nil || retry.ReactionKind != tt.kind {
-				t.Errorf("retry after the release = %+v, want a %q run", retry, tt.kind)
+			if retry := state.RetryAttempts[issueID]; retry == nil || retry.ReactionKind != ReactionKindReview {
+				t.Errorf("retry after the release = %+v, want a %q run", retry, ReactionKindReview)
 			}
 		})
 	}

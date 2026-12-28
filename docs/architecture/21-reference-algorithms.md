@@ -1473,8 +1473,12 @@ on_worker_exit(issue_id, reason, worker_result, state):
       observation = resolve_terminal_observation(running_entry, worker_result)
       if run_error is a turn_token_limit error and dispatch_drives_issue_state(running_entry)
           and not is_terminal_state(observation, cfg.tracker.terminal_states):
+        interrupted = [running_entry.reaction_kind]
+        if retry_slot_incumbent(state, issue_id) is not nil:
+          interrupted.append(retry_slot_incumbent(state, issue_id).reaction_kind)
         park_issue(state, issue_id, reason="turn_token_limit")
-        restore_limited_reaction(state, running_entry, worker_result)
+        for each kind in interrupted:
+          restore_reaction(state, running_entry, worker_result, kind)
       else:
         state.claimed.remove(issue_id)
     elif retry_slot_incumbent(state, issue_id) is nil:
@@ -1494,18 +1498,17 @@ on_worker_exit(issue_id, reason, worker_result, state):
   return state
 ```
 
-A pass drops its pending reaction when it schedules a run, and only a normal exit seeds it again, so a token-limited reaction run puts back what scheduling it consumed:
+A pass drops its pending reaction when it schedules a run, and only a normal exit seeds it again, so a park for a token limit puts back what scheduling consumed, for the reaction the limited run served and for one whose run waited in the retry slot:
 
 ```text
-function restore_limited_reaction(state, entry, result):
-  kind = entry.reaction_kind
+function restore_reaction(state, entry, result, kind):
   if kind is empty:
     return
   seed the pending reaction of kind as a normal exit does, when the kind is configured and the
       workspace records the pull request; a pending entry of a kind other than "ci" is kept
   if the stored fingerprint of (issue, kind) is marked dispatched:
     lift the mark and keep the fingerprint
-  # state.reaction_attempts is unchanged: the limited run stays counted
+  # state.reaction_attempts is unchanged: the interrupted run stays counted
 ```
 
 A made hop replaces the handoff write. The hop runs on the event loop, synchronously, like the write it replaces:

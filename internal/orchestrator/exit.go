@@ -1378,6 +1378,10 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 			if isAgentErr && agentErr.Kind == domain.ErrTurnTokenLimit &&
 				dispatchPostureForReactionKind(entry.ReactionKind).DrivesIssueState() &&
 				!isTerminalState(observed, params.TerminalStates) {
+				interrupted := []string{entry.ReactionKind}
+				if queued := retrySlotIncumbent(state, workerResult.IssueID); queued != nil {
+					interrupted = append(interrupted, queued.ReactionKind)
+				}
 				parkIssue(state, parkIssueParams{
 					IssueID:        workerResult.IssueID,
 					Identifier:     workerResult.Identifier,
@@ -1393,7 +1397,9 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 					Logger:         log,
 					Ctx:            ctx,
 				})
-				restoreLimitedReaction(ctx, state, params, entry, workerResult, now, log)
+				for _, kind := range interrupted {
+					restoreReaction(ctx, state, params, entry, workerResult, kind, now, log)
+				}
 			} else {
 				delete(state.Claimed, workerResult.IssueID)
 			}
@@ -1580,20 +1586,20 @@ func seedPullRequestReaction(
 	return true
 }
 
-// restoreLimitedReaction undoes what scheduling a token-limited reaction run
-// consumed: the pending reaction and the undispatched state of its
-// fingerprint. Without both, nothing returns to that work after the park is
-// released. A run with no reaction kind consumed neither.
-func restoreLimitedReaction(
+// restoreReaction undoes what scheduling a run of the reaction kind consumed:
+// the pending reaction and the undispatched state of its fingerprint. Without
+// both, nothing returns to that work after the park is released. An empty kind
+// consumed neither.
+func restoreReaction(
 	ctx context.Context,
 	state *State,
 	params HandleWorkerExitParams,
 	entry *RunningEntry,
 	workerResult WorkerResult,
+	kind string,
 	now time.Time,
 	log *slog.Logger,
 ) {
-	kind := entry.ReactionKind
 	if kind == "" {
 		return
 	}
@@ -1604,7 +1610,7 @@ func restoreLimitedReaction(
 
 	fingerprint, dispatched, err := params.Store.GetReactionFingerprint(ctx, workerResult.IssueID, kind)
 	if err != nil {
-		log.Warn("failed to read the reaction fingerprint of a token-limited run",
+		log.Warn("failed to read the fingerprint of a reaction the park interrupted",
 			slog.String("reaction_kind", kind),
 			slog.Any("error", err),
 		)
