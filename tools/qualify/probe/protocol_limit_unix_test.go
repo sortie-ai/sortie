@@ -62,6 +62,10 @@ func runTruncationACPAgent(_ []string, continuations int) int {
 			return 2
 		}
 	}
+	if err := scanner.Err(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
 	return 0
 }
 
