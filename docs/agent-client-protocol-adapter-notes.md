@@ -173,7 +173,7 @@ A report erases no mark that the turn reached the model. Under a declaration tha
 
 A token limit met during credential verification ends `credential_unverified` and is retried. The verification prompt carries nothing of the issue, so the limit comes from the host's setup.
 
-A Copilot launch that sent no subscription, or a runtime that drops the event, loses the event shapes above, and the turn keeps the completed outcome. The graded `limit_reached` rows and declarations in the runtime notes predate this recognition and stand until the next live capture.
+A Copilot launch that sent no subscription, or a runtime that drops the event, loses the event shapes above, and the turn keeps the completed outcome. The graded `limit_reached` rows and declarations in the Copilot CLI and Kiro CLI notes predate this recognition and stand until the next live capture.
 
 ## Session close and delete
 
