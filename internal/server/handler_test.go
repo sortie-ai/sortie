@@ -2675,7 +2675,9 @@ func nextOutcomesServer(t *testing.T, snap orchestrator.RuntimeSnapshotResult, h
 		Logger:     slog.New(slog.DiscardHandler),
 		RunHistory: history,
 		WorkflowShapeFn: func() orchestrator.WorkflowShape {
-			return orchestrator.WorkflowShape{Agent: orchestrator.ShapeAgent{MaxSessions: new(3)}}
+			return orchestrator.WorkflowShape{Agent: orchestrator.ShapeAgent{MaxSessions: new(3)}, Reactions: orchestrator.ShapeReactions{
+				CIFailure: &orchestrator.ShapeCIFailure{}, AutoMerge: &orchestrator.ShapeAutoMerge{Strategy: "squash"},
+			}}
 		},
 	})
 	ts := httptest.NewServer(srv.Mux())
@@ -2724,6 +2726,20 @@ func TestHandleIssueDetail_NextOutcomes(t *testing.T) {
 			name:          "watch end is served in UTC and null when the kind has none",
 			snap:          orchestrator.RuntimeSnapshotResult{PendingReactions: []orchestrator.SnapshotPendingReaction{watching, unwatched}},
 			wantWatchEnds: map[string]string{"ci": "2026-03-24T12:30:00Z", "merge-completion": ""},
+		},
+		{
+			name: "a park that holds reactions leaves their outcomes out",
+			snap: orchestrator.RuntimeSnapshotResult{
+				Parked: []orchestrator.SnapshotParkedEntry{{IssueID: "id-1", Identifier: "MT-1", Reason: "turn_token_limit", HoldsReactions: true}},
+				PendingReactions: []orchestrator.SnapshotPendingReaction{
+					{IssueID: "id-1", Identifier: "MT-1", Kind: orchestrator.ReactionKindCI, ConfigKey: "ci_failure"},
+					{IssueID: "id-1", Identifier: "MT-1", Kind: orchestrator.ReactionKindAutoMerge, ConfigKey: "auto_merge"},
+				},
+			},
+			wantNext: []nextOutcomeResponse{
+				{Condition: "When a check finds that the pull request meets its merge conditions", Text: "Auto-merge merges it with the squash strategy."},
+			},
+			wantWatchEnds: map[string]string{orchestrator.ReactionKindCI: "", orchestrator.ReactionKindAutoMerge: ""},
 		},
 	}
 

@@ -625,8 +625,8 @@ func (o *Orchestrator) applyTurnStarted(msg turnStartedMsg) {
 	entry.TurnCount = msg.TurnsStarted
 }
 
-// applyIssueRead records a worker's post-transition read on the matching
-// run when the read leaves that run going. It never stops a run or touches a
+// applyIssueRead records a worker's report of its in-progress transition on
+// the matching run when the written state leaves that run going. It never stops a run or touches a
 // retry: only reconcile does that.
 func (o *Orchestrator) applyIssueRead(msg issueReadMsg) {
 	entry, ok := o.state.Running[msg.IssueID]
@@ -637,7 +637,7 @@ func (o *Orchestrator) applyIssueRead(msg issueReadMsg) {
 	if !readKeepsRun(entry, msg.Read.State, cfg.Tracker.ActiveStates, cfg.Tracker.HandoffState) {
 		return
 	}
-	recordIssueRead(entry, msg.Read, msg.StartedAt)
+	recordOwnTransition(entry, msg.Read, msg.StartedAt)
 }
 
 // applyUnaccountedTurns records a relayed unaccounted-turn count on the
@@ -1859,12 +1859,14 @@ func (o *Orchestrator) fillRetryIdentity(candidates []domain.Issue) {
 // refreshParkedIssues evaluates the release rule against this tick's
 // candidates, then against every parked issue the candidate slice omits,
 // read through one batched, comment-free tracker call that returns state and
-// labels, so the omitted issue is observed as a candidate is. A park that still
-// holds no read of its issue takes the candidate's, or, when the candidates
-// omit the issue and the batched read finds it, one single-issue read. A
-// park that holds a title or link and no labels takes the candidate's issue
-// type and labels only; the batched read never completes it. Must run on the
-// event loop after the budget rebuild and before the dispatch loop.
+// labels, so the omitted issue is observed as a candidate is. A listed state
+// that would release a park is confirmed by a single-issue read first (see
+// [Orchestrator.confirmedParkState]). A park that still holds no read of its
+// issue takes the candidate's, or, when the candidates omit the issue and the
+// batched read finds it, one single-issue read. A park that holds a title or
+// link and no labels takes the candidate's issue type and labels only; the
+// batched read never completes it. Must run on the event loop after the
+// budget rebuild and before the dispatch loop.
 func (o *Orchestrator) refreshParkedIssues(ctx context.Context, candidates []domain.Issue, terminalStates []string) {
 	if len(o.state.Parked) == 0 {
 		return
@@ -1877,8 +1879,9 @@ func (o *Orchestrator) refreshParkedIssues(ctx context.Context, candidates []dom
 			continue
 		}
 		seen[issue.ID] = struct{}{}
-		if !observeParkedState(ctx, o.state, o.store, o.logger, entry, issue.ID, issue.State) {
-			o.recordParkReleaseOutcome(ctx, issue.ID, entry.Identifier, issue.State, terminalStates)
+		observed := o.confirmedParkState(ctx, entry, issue.ID, issue.State)
+		if !observeParkedState(ctx, o.state, o.store, o.logger, entry, issue.ID, observed) {
+			o.recordParkReleaseOutcome(ctx, issue.ID, entry.Identifier, observed, terminalStates)
 			continue
 		}
 		observeParkedLabels(ctx, o.state, o.store, o.logger, entry, issue.ID, issue.Labels)
@@ -1914,8 +1917,9 @@ func (o *Orchestrator) refreshParkedIssues(ctx context.Context, candidates []dom
 		if !found {
 			continue
 		}
-		if !observeParkedState(ctx, o.state, o.store, o.logger, entry, id, read.State) {
-			o.recordParkReleaseOutcome(ctx, id, entry.Identifier, read.State, terminalStates)
+		observed := o.confirmedParkState(ctx, entry, id, read.State)
+		if !observeParkedState(ctx, o.state, o.store, o.logger, entry, id, observed) {
+			o.recordParkReleaseOutcome(ctx, id, entry.Identifier, observed, terminalStates)
 			continue
 		}
 		observeParkedLabels(ctx, o.state, o.store, o.logger, entry, id, read.Labels)
@@ -1936,6 +1940,25 @@ func (o *Orchestrator) refreshParkedIssues(ctx context.Context, candidates []dom
 		}
 		o.backfillParkedIdentity(ctx, id, entry, issue)
 	}
+}
+
+// confirmedParkState returns the state the release rule judges entry by:
+// listed when it cannot release the park, else the state a single-issue read
+// shows, or "" when that read fails. A listing that lags Sortie's own write
+// must not read as a person moving the issue.
+func (o *Orchestrator) confirmedParkState(ctx context.Context, entry *ParkedEntry, issueID, listed string) string {
+	if listed == "" || entry.ParkedState == "" || strings.EqualFold(listed, entry.ParkedState) {
+		return listed
+	}
+	issue, err := o.trackerAdapter.FetchIssueByID(ctx, issueID)
+	if err != nil {
+		logging.WithIssue(o.logger, issueID, entry.Identifier).Warn(
+			"parked issue state confirmation failed, retaining park",
+			slog.Any("error", err),
+		)
+		return ""
+	}
+	return issue.State
 }
 
 // recordParkReleaseOutcome records the terminal outcome of an issue whose
@@ -2548,6 +2571,7 @@ func (o *Orchestrator) drainRunningWorkers() {
 				MaxRetryBackoffMS:                 cfg.Agent.MaxRetryBackoffMS,
 				ReleaseHeld:                       o.once != nil,
 				MaxConsecutiveAbsences:            cfg.Agent.MaxConsecutiveAbsences,
+				HandoffParkingLabel:               o.handoffParkingLabel,
 				OnRetryFire:                       func(string) {}, // no-op: prevent retry fire events from reaching the event loop during drain
 				Ctx:                               drainCtx,
 				Logger:                            o.logger,

@@ -12,16 +12,35 @@ import (
 	"github.com/sortie-ai/sortie/internal/storage"
 )
 
-// Park reason and unpark trigger values, shared by both parking triggers
-// and by every release path.
+// Park reason and unpark trigger values, shared by every parking trigger and
+// by every release path.
 const (
 	parkReasonAgentBlocked   = "agent_blocked"
 	parkReasonHandoffAbsence = "handoff_absence"
+	parkReasonTokenLimit     = "turn_token_limit"
 
 	unparkTriggerStateChanged     = "state_changed"
 	unparkTriggerLabelRemoved     = "label_removed"
 	unparkTriggerEvidenceObserved = "evidence_observed"
 )
+
+// parkHoldsReactions reports whether the issue is parked for a token limit.
+// Only a person may start such an issue again, so its reactions wait too.
+func parkHoldsReactions(state *State, issueID string) bool {
+	entry := state.Parked[issueID]
+	return entry != nil && entry.Reason == parkReasonTokenLimit
+}
+
+// logParkDeferral records that a challenger left the issue to its park.
+func logParkDeferral(log *slog.Logger, challenger string) {
+	if log == nil {
+		log = slog.Default()
+	}
+	log.Debug("issue parked, deferring",
+		slog.String("challenger_kind", challenger),
+		slog.String("reason", parkReasonTokenLimit),
+	)
+}
 
 // ParkStore is the persistence contract [parkIssue] and [unparkIssue] need.
 type ParkStore interface {

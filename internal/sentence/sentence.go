@@ -474,10 +474,7 @@ func selectParked(e *orchestrator.SnapshotParkedEntry) (string, map[string]any) 
 		"Label":  strings.TrimSpace(e.Label),
 		"Unseen": !e.LabelApplied,
 	}
-	if e.Reason == "handoff_absence" {
-		return "parked_handoff_absence", data
-	}
-	return "parked_agent_blocked", data
+	return "parked_" + e.Reason, data
 }
 
 func selectPendingReaction(e *orchestrator.SnapshotPendingReaction, c Context) (string, map[string]any) {

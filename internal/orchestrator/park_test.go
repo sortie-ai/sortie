@@ -342,6 +342,56 @@ func TestParkSurvivesRestart(t *testing.T) {
 	}
 }
 
+func TestTokenLimitParkSurvivesLaggingRead(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name                  string
+		readBefore, readAfter bool
+		workerRefresh         string
+	}{
+		{name: "reconcile read after the report of the written state", readAfter: true},
+		{name: "later reconcile read recorded before that report", readBefore: true},
+		{name: "worker refresh after a completed turn", workerRefresh: "To Do"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := waittest.Context(t)
+			cfg := runConfig(t, map[string]any{"agent": map[string]any{"kind": "mock", "command": "mock-cmd"}})
+			cfg.Tracker.ActiveStates = []string{"To Do", "In Progress"}
+			h := newRunHarness(t, cfg, "mock")
+			h.build()
+			h.tracker.fetchStatesFn = func(context.Context, []string) (map[string]string, error) {
+				return map[string]string{"id-1": "To Do"}, nil
+			}
+			issue := candidate("id-1", "A-1")
+			DispatchIssue(ctx, h.state, issue, nil, "", func(context.Context, domain.Issue, *int) {})
+			report := issueReadMsg{IssueID: issue.ID, DispatchID: h.state.Running[issue.ID].DispatchID, Read: domain.IssueStateAndLabels{State: "In Progress"}, StartedAt: time.Now().Add(-time.Second)}
+
+			if tt.readBefore {
+				h.o.handleTick(ctx)
+			}
+			h.o.applyIssueRead(report)
+			if tt.readAfter {
+				h.o.handleTick(ctx)
+			}
+			h.o.handleWorkerExit(ctx, WorkerResult{IssueID: issue.ID, Identifier: issue.Identifier, ExitKind: WorkerExitError, Error: errTurnTokenLimit, ObservedIssueState: tt.workerRefresh, AgentAdapter: "mock"})
+			h.state.TrackerOpsWg.Wait()
+			issue.State = "In Progress"
+			h.tracker.candidates, h.tracker.issues[issue.ID] = []domain.Issue{issue}, issue
+			h.o.handleTick(ctx)
+			h.state.WorkerWg.Wait()
+
+			if park, running := h.state.Parked[issue.ID], len(h.state.Running); park == nil || park.ParkedState != "In Progress" || running != 0 {
+				t.Errorf("park, running after the poll = %+v, %d, want a park at %q, 0", park, running, "In Progress")
+			}
+		})
+	}
+}
+
 func newParkedOrchestrator(state *State, tracker domain.TrackerAdapter) *Orchestrator {
 	return NewOrchestrator(OrchestratorParams{
 		State:           state,
@@ -362,16 +412,24 @@ func TestRefreshParkedIssuesNonCandidateStateRead(t *testing.T) {
 		return &ParkedEntry{Identifier: "PROJ-MISS-1", Reason: parkReasonAgentBlocked, ParkedState: "In Progress", Label: "needs-human", LabelApplied: true}
 	}
 
+	stale := map[string]domain.IssueStateAndLabels{parkedID: {State: "To Do", Labels: []string{"needs-human"}}}
 	tests := []struct {
 		name       string
 		reads      map[string]domain.IssueStateAndLabels
 		err        error
+		listed     []domain.Issue
+		live       string
+		liveErr    error
 		wantParked bool
 	}{
 		{
 			name:  "state differs from parked_state unparks",
 			reads: map[string]domain.IssueStateAndLabels{parkedID: {State: "Done", Labels: []string{"needs-human"}}},
+			live:  "Done",
 		},
+		{name: "omitted listing lags the direct read", reads: stale, live: "In Progress", wantParked: true},
+		{name: "candidate listing lags the direct read", listed: []domain.Issue{{ID: parkedID, State: "To Do", Labels: []string{"needs-human"}}}, live: "In Progress", wantParked: true},
+		{name: "confirming read fails", reads: stale, liveErr: errors.New("tracker unavailable"), wantParked: true},
 		{
 			name:       "same state and label leaves the park",
 			reads:      map[string]domain.IssueStateAndLabels{parkedID: {State: "In Progress", Labels: []string{"needs-human"}}},
@@ -401,11 +459,14 @@ func TestRefreshParkedIssuesNonCandidateStateRead(t *testing.T) {
 					fetchedIDs = slices.Clone(ids)
 					return tt.reads, tt.err
 				},
+				fetchIssueByIDFn: func(context.Context, string) (domain.Issue, error) {
+					return domain.Issue{State: tt.live}, tt.liveErr
+				},
 			}
 
-			newParkedOrchestrator(state, tracker).refreshParkedIssues(context.Background(), candidates, nil)
+			newParkedOrchestrator(state, tracker).refreshParkedIssues(context.Background(), append(slices.Clone(candidates), tt.listed...), nil)
 
-			if !slices.Equal(fetchedIDs, []string{parkedID}) {
+			if tt.listed == nil && !slices.Equal(fetchedIDs, []string{parkedID}) {
 				t.Errorf("FetchIssueStatesAndLabelsByIDs called with %v, want [%s] only", fetchedIDs, parkedID)
 			}
 			if _, parked := state.Parked[parkedID]; parked != tt.wantParked {
@@ -506,9 +567,10 @@ func TestRefreshParkedIssuesIdentityBackfill(t *testing.T) {
 			wantParked:   true,
 		},
 		{
-			name:         "park released by the state rule is not read and is written only as a release",
+			name:         "park released by the state rule is read once to confirm and is written only as a release",
 			observed:     "Done",
 			wantReleased: true,
+			wantReads:    []string{id},
 			wantRows:     []IssueIdentity{{}},
 		},
 		{
@@ -537,7 +599,9 @@ func TestRefreshParkedIssuesIdentityBackfill(t *testing.T) {
 					return map[string]string{id: tt.observed}, nil
 				},
 				fetchIssueByIDFn: func(context.Context, string) (domain.Issue, error) {
-					return read, tt.readErr
+					direct := read
+					direct.State = tt.observed
+					return direct, tt.readErr
 				},
 			}
 			store := &stubStore{}
@@ -805,6 +869,7 @@ func TestParkReleaseHandOff(t *testing.T) {
 				}},
 				fetchCandidatesFn: func(context.Context) ([]domain.Issue, error) { return []domain.Issue{tt.candidate}, nil },
 			}
+			tracker.fetchIssueByIDFn = func(context.Context, string) (domain.Issue, error) { return tt.candidate, nil }
 			resumes, prompts := make(chan string, 1), make(chan string, 1)
 			agent := &mockAgentAdapter{
 				startSessionFn: func(_ context.Context, params domain.StartSessionParams) (domain.Session, error) {

@@ -1892,6 +1892,7 @@ func buildIssueDetail(identifier, issueID string, snap orchestrator.RuntimeSnaps
 
 	for _, e := range snap.Parked {
 		if matches(e.Identifier, e.IssueID) {
+			situation.ReactionsHeld = e.HoldsReactions
 			parkedEntry = new(toParkedEntryResponse(e))
 			parkedEntry.StatusText, parkedEntry.StatusTextFull = sentencesOf(sentence.Entry{Parked: &e}, words)
 			break

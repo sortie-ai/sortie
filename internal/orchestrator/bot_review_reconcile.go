@@ -188,6 +188,14 @@ func reconcileBotReviewComments(state *State, params ReconcileParams, log *slog.
 		pending.LastCheck = commentReactionCheck(now, len(actionable),
 			newCommentCount(state, pending.IssueID, ReactionKindBotReview, actionable))
 
+		if parkHoldsReactions(state, pending.IssueID) {
+			logParkDeferral(entryLog, ReactionKindBotReview)
+			pending.PendingRetryAt = now.Add(pollInterval)
+			pending.WatchRestartedAt = pending.PendingRetryAt
+			requeueReaction(state, key, pending, waitParked)
+			continue
+		}
+
 		// Arbitrate the retry slot before dispatching.
 		if incumbent := retrySlotIncumbent(state, pending.IssueID); incumbent != nil {
 			logRetrySlotDeferral(entryLog, ReactionKindBotReview, incumbent)

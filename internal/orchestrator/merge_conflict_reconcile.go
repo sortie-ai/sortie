@@ -188,6 +188,14 @@ func handleMergeConflictDirty(
 		return
 	}
 
+	if parkHoldsReactions(state, pending.IssueID) {
+		logParkDeferral(log, ReactionKindMergeConflict)
+		pending.PendingRetryAt = now.Add(pollInterval)
+		pending.WatchRestartedAt = pending.PendingRetryAt
+		requeueReaction(state, key, pending, waitParked)
+		return
+	}
+
 	if incumbent := retrySlotIncumbent(state, pending.IssueID); incumbent != nil {
 		logRetrySlotDeferral(log, ReactionKindMergeConflict, incumbent)
 		pending.WatchRestartedAt = now
