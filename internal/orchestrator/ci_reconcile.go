@@ -51,7 +51,7 @@ func computeCIPendingDelay(base time.Duration, attempts int) time.Duration {
 // re-enqueued without making an API call, applying exponential backoff.
 // An entry's age is measured from the last head this process recorded,
 // falling back to the entry's creation time before any head is recorded, or
-// from its last wait under a park when that is later; past
+// from the next check its last wait under a park set when that is later; past
 // params.CIWatchWindow the entry and its attempt counter are dropped and a
 // warning is logged, unless an escalation stands, which the window never ages
 // out. A zero or negative CIWatchWindow disables the bound.

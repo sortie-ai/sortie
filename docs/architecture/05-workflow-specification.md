@@ -360,7 +360,7 @@ Remaining keys within a kind sub-object are collected into an `Extra` map for ki
 See Section 11A for the CI feedback contract. Extra fields:
 
 - `max_log_lines` (integer, via Extra): maximum number of log lines in the CI failure log excerpt (Section 11A.2). Default: `50`.
-- `watch_window_ms` (integer, via Extra): bounds a pending CI entry's age, measured from the last recorded head, or from the last wait under a token-limit park when that is later. Default: `86400000` (twenty-four hours). MUST be non-negative and MUST NOT exceed `9223372036854`. `0` removes the clock bound. A standing escalation is never aged out.
+- `watch_window_ms` (integer, via Extra): bounds a pending CI entry's age, measured from the last recorded head, or from the next check that a wait under a token-limit park set when that is later. Default: `86400000` (twenty-four hours). MUST be non-negative and MUST NOT exceed `9223372036854`. `0` removes the clock bound. A standing escalation is never aged out.
 
 **Reaction kind: `review_comments`**
 
