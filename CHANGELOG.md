@@ -8,8 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- A turn that ends because the prompt or the answer reaches a token limit now ends as `turn_token_limit` on the Codex, Claude Code, OpenCode, and Copilot routes, instead of as a completed turn or an ordinary retryable failure, so the scheduler no longer retries an input that cannot fit, and a prompt a runtime rejects before any model request carries no unaccounted spend. ([#1625](https://github.com/sortie-ai/sortie/issues/1625))
-- OpenCode Go's `provider.go-limit` refusal now ends the turn as `usage_limit`, with its reset read from the exhausted Go windows when the pull reports one, instead of ending as `credential_unverified` and spending the session budget on retries. ([#1677](https://github.com/sortie-ai/sortie/issues/1677))
+- An issue whose agent reaches the model's context or output limit now waits for a person when Sortie recognizes the limit, instead of running again and spending quota. ([#1625](https://github.com/sortie-ai/sortie/issues/1625))
+- On trackers whose search lags behind, such as Jira, a parked issue no longer starts again by itself. ([#1625](https://github.com/sortie-ai/sortie/issues/1625))
+- When an OpenCode Go plan runs out, Sortie now waits for the reset OpenCode reports, instead of using up `agent.max_sessions` on runs that do no work. ([#1677](https://github.com/sortie-ai/sortie/issues/1677))
+- The number of used sessions shown to agents and on running issues now matches the count that `agent.max_sessions` limits. ([#1751](https://github.com/sortie-ai/sortie/pull/1751))
 
 ## [1.33.0] - 2026-12-17
 
