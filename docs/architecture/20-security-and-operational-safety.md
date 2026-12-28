@@ -99,7 +99,7 @@ The HTTP server serves one listener whose trust is configured. Every request res
 
 #### Principals, roles, and bindings
 
-- A principal is a `user`, a `service`, or a well-known principal without a stored credential: `local`, the credential-free caller on the loopback interface, `host`, the caller on the host socket, and `network`, the non-loopback caller that legacy trust serves. Execution-host principals and a hub are service-shaped principals.
+- A principal is a `user`, a `service`, or a well-known principal without a stored credential: `local`, the credential-free caller on the loopback interface, `host`, the caller on the host socket, and `network`, a caller that does not match `local` and that legacy trust or `server.trust_network` serves. Execution-host principals and a hub are service-shaped principals.
 - Roles are nested. `viewer` MAY call every `GET` route, the change stream and `/metrics` included. `operator` holds `viewer` and MAY call every state-changing route. `admin` holds `operator` and MAY manage principals, credentials, and bindings.
 - A binding grants one role to one principal on one scope of the scope tree. The authorizer evaluates `can(principal, action, scope)`. A binding written before team and workflow scopes exist MUST name the root deployment scope, and the schema change that introduces identity creates the root scope row when it is absent. A binding subject MAY be a group asserted by an identity provider.
 - An administrator is any principal that holds `admin` on the root scope, a person or a service account.
@@ -110,14 +110,16 @@ The HTTP server serves one listener whose trust is configured. Every request res
 
 - Each authenticator answers one of three things: not mine, mine and valid, or mine and invalid. The first valid answer stops the chain with a principal, and an invalid answer stops it with `401`.
 - A bearer token routes to its authenticator by its type prefix.
-- The anonymous authenticator is last and matches only the listed paths: the probes, the setup route, the dashboard document and its static assets, and, under the rules below, `/metrics`.
+- The anonymous authenticator is last and matches only the listed paths: the probes, `GET /`, the dashboard document and its static assets, the credential-exchange routes, and, under the rules below, `/metrics`. These are the anonymous paths.
+- The credential-exchange routes are `POST /api/v1/auth/sign-in`, which takes a user name and a password, and `POST /api/v1/auth/exchange`, which takes the single-use token of an invite, a reset, or setup. The setup route is the exchange of a setup token. Each validates the credential it receives, answers `401` on a wrong one under the back-off of the account, and starts a session on success. Every other route under `/api/v1/auth/`, such as `POST /api/v1/auth/sign-out`, acts on the caller's own session or credentials and requires an authenticated principal of any role.
 - Handlers and the authorizer MUST NOT branch on the authentication mode. The principal travels in the request context.
 
 #### Modes
 
-- The deployment is in mode `off` while no administrator exists. Mode `on` begins in the same transaction that creates the first administrator, or that reconciles a declared service account bound to `admin`, and that transaction ends the validity of the setup token. No configuration key turns authentication off. The host socket MAY return the deployment to mode `off` only while no administrator exists, a declared one included.
-- `local` exists only in mode `off` and holds `admin`. It matches only when the peer address of the connection is in `127.0.0.0/8` or is `::1` after unmapping an IPv4-mapped address, the `Host` header names loopback, and the request carries none of `Forwarded`, `X-Forwarded-For`, and `X-Real-IP`.
-- A non-loopback peer in mode `off` is served by the history of the store. A store that existed before authentication shipped carries a legacy-trust marker, recorded by the schema change that introduces identity, and serves such a peer as the `network` principal. A store without the marker answers such a peer on the probes and the setup route only, and every other route answers `401` with a message that names the remedy. `server.trust_network: true` serves such a peer as `network` on any store.
+- The mode is stored state, and a deployment starts in mode `off`. Mode `on` begins in the same transaction that creates the first administrator, or that reconciles a declared service account bound to `admin`, and that transaction ends the validity of the setup token.
+- Mode `on` persists when no administrator remains. The API MUST refuse to disable, delete, or demote the last administrator. A reconciliation that leaves no administrator keeps mode `on` and logs an error, and recovery goes through the host socket. No configuration key turns authentication off. Only the host socket returns the deployment to mode `off`, and it refuses while the declaration binds a service account to `admin`.
+- `local` exists only in mode `off` and holds `admin`. It matches only when the peer address of the connection is in `127.0.0.0/8` or is `::1` after unmapping an IPv4-mapped address, the `Host` header names loopback, and the request carries none of `Forwarded`, `X-Forwarded-For`, and `X-Real-IP`. A same-host proxy that rewrites `Host` to a loopback name and adds no forwarding header matches as well, so creating the first administrator MUST require a setup token or the host socket and never `local` alone.
+- A caller in mode `off` that does not match `local` is served by the history of the store. Such a caller is a non-loopback peer, or a loopback peer such as a same-host proxy that passes a public `Host` or a forwarding header. A store that existed before authentication shipped carries a legacy-trust marker, recorded by the schema change that introduces identity, and serves such a caller as the `network` principal. A store without the marker answers such a caller on the anonymous paths only, and every other route answers `401` with a message that names the remedy. `server.trust_network: true` serves such a caller as `network` on any store.
 - `network` holds `operator` on the root scope, which covers every read and every state-changing action that a client performs without credentials today, and it never holds `admin`. A `network` caller can neither create the first administrator nor manage credentials.
 - While a deployment is reachable beyond loopback in mode `off` and serves `network`, Sortie MUST log a warning at every start, and the dashboard MUST show a banner.
 - The remedy a `401` of a store without the marker names is to complete setup, and, where the store does not persist across starts, to mount a volume for the store or set `server.trust_network: true`.
@@ -141,7 +143,7 @@ The server MUST check the `Host` header of every request against an allowlist th
 
 #### Plain HTTP
 
-The server accepts a credential only when at least one of these holds for the request: the `Host` names loopback, the connection is native TLS, the peer address is in `server.trusted_proxies` and the request reports `https` through `X-Forwarded-Proto` or `Forwarded: proto=https`, or `server.allow_insecure_transport` is `true`. Any other request that presents a credential MUST answer `403` with the error code `insecure_transport` and the reason, and MUST NOT redirect. The test runs per request and never from the bind address. Native TLS is configured by `server.tls.cert_file` and `server.tls.key_file`.
+The server accepts a credential only when at least one of these holds for the request: the peer address is loopback and the `Host` names loopback, the connection is native TLS, the peer address is in `server.trusted_proxies` and the request reports `https` through `X-Forwarded-Proto` or `Forwarded: proto=https`, or `server.allow_insecure_transport` is `true`. Any other request that presents a credential MUST answer `403` with the error code `insecure_transport` and the reason, and MUST NOT redirect. The test runs per request and never from the bind address. Native TLS is configured by `server.tls.cert_file` and `server.tls.key_file`.
 
 #### Passwords, invites, and tokens
 
@@ -153,7 +155,7 @@ The server accepts a credential only when at least one of these holds for the re
 #### Bootstrap and recovery
 
 - While no administrator exists and the store carries no legacy-trust marker, the coordinator generates a setup token at start. It stores only the hash and writes the plaintext to a file in the data directory with mode `0600`, never to the log. The token is single-use, valid only while no administrator exists, and replaced at every start. The coordinator writes no setup file for a store with the marker.
-- On a store with the marker, `local` MAY create the first administrator from the dashboard. On any store without an administrator, `sortie admin setup-link` generates a setup token on demand through the host socket, or with the coordinator stopped, and prints the setup URL from `server.public_url` or `--base-url`. The environment variable `SORTIE_SETUP_TOKEN` lets automation choose the value.
+- The first administrator is created only through a setup token or the host socket, on every store. On any store without an administrator, `sortie admin setup-link` generates a setup token on demand through the host socket, or with the coordinator stopped, and prints the setup URL from `server.public_url` or `--base-url`. The environment variable `SORTIE_SETUP_TOKEN` lets automation choose the value.
 - The host socket is a Unix socket in the data directory with mode `0600` and a peer-UID check on Linux and macOS. It yields the `host` principal with `admin` on the root scope and serves the command line for setup, enabling authentication, and recovery while the coordinator runs. It is unavailable on Windows, where the command line runs with the coordinator stopped and holds the writer lock.
 - Reaching the port first MUST NOT grant any principal or any role.
 - The data directory is `server.data_dir`. It defaults to the directory of the SQLite store, and with a PostgreSQL store to the directory of the workflow file or of the process-level configuration file.
@@ -164,6 +166,7 @@ An `access` key of the process-level configuration declares service accounts, th
 
 ```yaml
 access:
+  revision: 1
   service_accounts:
     - name: ci
       bindings:
@@ -175,7 +178,7 @@ access:
 ```
 
 - `bindings[].scope` is optional and names the root deployment scope when absent. `tokens[].role` is optional and caps the token below the account's bindings.
-- The coordinator reconciles the declaration into hashed store rows at every start: a changed secret replaces the stored hash, an entry removed from the declaration is disabled, and the API serves declared rows as read-only. A `$VAR` reference reconciled into a hashed store row is not a credential kept in a local file.
+- The coordinator reconciles the declaration into hashed store rows at every start: a changed secret replaces the stored hash, an entry removed from the declaration is disabled, and the API serves declared rows as read-only. `revision` is an integer the operator raises with every change to the declaration. The store keeps the revision it last applied, and a coordinator whose declaration carries a lower revision MUST refuse to start, so a standby that starts with an older declaration cannot restore a rotated or removed token. A `$VAR` reference reconciled into a hashed store row is not a credential kept in a local file.
 
 #### Server keys
 

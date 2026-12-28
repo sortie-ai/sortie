@@ -2229,23 +2229,23 @@ A reverse proxy in front of Sortie must pass on the `Host` header the browser se
 
 Sortie authenticates every caller of the HTTP server except the probes `/livez` and `/readyz`, which stay anonymous in every mode with unchanged bodies. A caller is a principal that holds a role on the deployment: `viewer` reads every `GET` route, including the change stream and `/metrics`, `operator` also calls every state-changing route, and `admin` also manages users, tokens, and role bindings. A browser signs in with a password and holds a server-side session in a cookie. A machine sends `Authorization: Bearer <token>` on every route, the change stream and `/metrics` included. A credential never goes in a query string.
 
-Authentication is off while no administrator exists, and Sortie never turns it off again through configuration. In that state:
+Authentication is off until the first administrator exists, and it stays on afterward. Sortie refuses to remove the last administrator, never turns authentication off through configuration, and turns it off only through the host socket. While it is off:
 
 - A caller on the same host (a loopback peer address, a loopback `Host` header, and no `Forwarded`, `X-Forwarded-For`, or `X-Real-IP` header) is served as an administrator with no credential, so a solo setup needs no step.
-- A caller from another machine or container is served with the `operator` role, which covers everything it can do today but not managing users or tokens, when the store was created before authentication shipped, and Sortie logs a warning at every start and shows a banner in the dashboard. On a store created afterward, such a caller reaches only the probes and the setup route, and every other route answers `401` with the remedy. `server.trust_network: true` serves such callers the same way on any store. Such a caller can never create the first administrator.
+- Any other caller, from another machine or container or through a same-host proxy that passes the public `Host` or a forwarding header, is served with the `operator` role, which covers everything it can do today but not managing users or tokens, when the store was created before authentication shipped, and Sortie logs a warning at every start and shows a banner in the dashboard. On a store created afterward, such a caller reaches only the probes, `/`, the dashboard, and the sign-in and setup routes, and every other route answers `401` with the remedy. `server.trust_network: true` serves such callers the same way on any store. Such a caller can never create the first administrator.
 - A store that does not persist across starts looks like a new installation at every start. Mount a volume for the store, or set `server.trust_network: true`.
 
-Setup creates the first administrator, and authentication turns on in the same step. An administrator is any principal with the `admin` role on the deployment, and a declared service account with `admin` counts. On a new store, Sortie writes a single-use setup token to a file with mode `0600` in the data directory. On a store created before authentication shipped, a caller on the same host creates the first administrator from the dashboard. On any store without an administrator, `sortie admin setup-link` generates a token on demand and prints the setup URL, built from `server.public_url` or `--base-url`. The data directory is `server.data_dir`, which defaults to the directory of the SQLite store. Setting `SORTIE_SETUP_TOKEN` chooses the token. A host socket with mode `0600` in the same directory lets the `sortie admin` commands set up, enable authentication, and recover while Sortie runs, for the user that runs Sortie. Windows has no host socket, and the commands run with Sortie stopped.
+Setup creates the first administrator, and authentication turns on in the same step. An administrator is any principal with the `admin` role on the deployment, and a declared service account with `admin` counts. On a new store, Sortie writes a single-use setup token to a file with mode `0600` in the data directory. On every store the first administrator is created only with a setup token or through the host socket. On any store without an administrator, `sortie admin setup-link` generates a token on demand and prints the setup URL, built from `server.public_url` or `--base-url`. The data directory is `server.data_dir`, which defaults to the directory of the SQLite store. Setting `SORTIE_SETUP_TOKEN` chooses the token. A host socket with mode `0600` in the same directory lets the `sortie admin` commands set up, enable authentication, and recover while Sortie runs, for the user that runs Sortie. Windows has no host socket, and the commands run with Sortie stopped.
 
 An administrator invites a person with a single-use link. The person sets their own password, which is at least 15 characters. A reset is a new link. API tokens carry a type prefix, show once, are stored hashed, and may expire. A token grants the lesser of its own role cap and the current role of its owner. Service accounts own automation tokens and outlive the people who created them. Disabling a user ends that user's sessions and tokens.
 
-A credential is accepted only over a secure transport: a loopback `Host`, native TLS, a peer in `server.trusted_proxies` that reports `https` through `X-Forwarded-Proto` or `Forwarded: proto=https`, or `server.allow_insecure_transport: true`. Otherwise the server answers `403` with the error code `insecure_transport` and never redirects. A browser session lasts 12 hours idle and 7 days in total.
+A credential is accepted only over a secure transport: a loopback peer address with a loopback `Host`, native TLS, a peer in `server.trusted_proxies` that reports `https` through `X-Forwarded-Proto` or `Forwarded: proto=https`, or `server.allow_insecure_transport: true`. Otherwise the server answers `403` with the error code `insecure_transport` and never redirects. A browser session lasts 12 hours idle and 7 days in total.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `server.trust_network` | boolean | `false` | Serves non-loopback callers while authentication is off with the `operator` role, as a store that predates authentication does. |
 | `server.data_dir` | path | the directory of the SQLite store | Holds the setup file and the host socket. With a PostgreSQL store it defaults to the directory of the workflow file. Process-level configuration only. |
-| `server.allowed_hosts` | list of strings | empty | Host names accepted in the `Host` header besides loopback names, IP literals, and the host of `server.public_url`. A request with another `Host` is refused once authentication is on. |
+| `server.allowed_hosts` | list of strings | empty | Host names accepted in the `Host` header besides loopback names, IP literals, and the host of `server.public_url`. A request with another `Host` is refused, except from an `operator` caller served while authentication is off, which is logged. |
 | `server.trusted_proxies` | list of IP addresses or CIDR ranges | empty | Peers whose `X-Forwarded-Proto` and `Forwarded` headers are believed. |
 | `server.public_url` | string (URL) | none | The address people use to reach Sortie. It forms setup and invite links. |
 | `server.tls.cert_file`, `server.tls.key_file` | path | none | Serve the listener over TLS. Set both or neither. |
@@ -2256,6 +2256,7 @@ All of these keys require a restart. In the process-level configuration, or in t
 
 ```yaml
 access:
+  revision: 1
   service_accounts:
     - name: ci
       bindings:
@@ -2266,7 +2267,7 @@ access:
           role: viewer
 ```
 
-`bindings[].scope` defaults to the root deployment scope, and `tokens[].role` is an optional cap. Sortie reconciles the declaration into the store at every start: a changed secret replaces the stored hash, an entry you remove is disabled, and the API serves declared accounts as read-only.
+`bindings[].scope` defaults to the root deployment scope, and `tokens[].role` is an optional cap. Sortie reconciles the declaration into the store at every start: a changed secret replaces the stored hash, an entry you remove is disabled, and the API serves declared accounts as read-only. Raise `revision` with every change. Sortie refuses to start with a declaration whose revision is lower than the one it last applied, so an older copy of the configuration cannot bring back a rotated or removed token.
 
 #### API Endpoints
 
@@ -2291,7 +2292,7 @@ access:
 | GET    | `/api/v1/events`         | Server-sent event stream: one `change` event each time anything the JSON API serves changes, at most one a second, a `heartbeat` event every 15 seconds, and, for each run named with `run`, the run's agent events. A change signal carries no data; a client refetches what it shows. See [`GET /api/v1/events`: change signals and agent events](#get-apiv1events-change-signals-and-agent-events). |
 | GET    | `/metrics`               | Prometheus exposition-format scrape endpoint. Present only when `github.com/prometheus/client_golang` metrics are enabled (always co-located with the HTTP server). |
 
-Every route except `/livez`, `/readyz`, the dashboard document and its assets, and the setup route resolves its caller to a principal. A `GET` route requires the `viewer` role and a state-changing route requires the `operator` role. See [Authentication](#authentication).
+Every route except `/livez`, `/readyz`, `/`, the dashboard document and its assets, the sign-in and exchange routes under `/api/v1/auth/`, and `/metrics` while authentication is off or `server.metrics_anonymous` is `true` resolves its caller to a principal. A `GET` route requires the `viewer` role and a state-changing route requires the `operator` role, except the routes under `/api/v1/auth/`, which act on the caller's own session. A request that cannot be resolved to a principal answers `401`, and a principal without the role answers `403`. See [Authentication](#authentication).
 
 All responses use `Content-Type: application/json; charset=utf-8` (JSON endpoints), except `GET /api/v1/events`, which uses `text/event-stream`. Error responses use a standard envelope: `{"error": {"code": "...", "message": "..."}}`. A state-changing request that a browser sends from a page on another origin gets `403` with the error code `cross_origin_request_rejected` on every path, health probes included, and this comes before every 404 or 405 stated here for a route. Every GET, HEAD, and OPTIONS request is not affected, and neither is a state-changing request that carries `Sec-Fetch-Site: same-origin` or `none`, or that carries no `Sec-Fetch-Site` header and either no `Origin` header or an `Origin` whose host equals the `Host` header. Any other `Sec-Fetch-Site` value is refused whatever `Origin` says. API endpoints (`/api/v1/*`) return 405 with the JSON error envelope. Health probes (`/livez`, `/readyz`) return the standard HTTP 405 plain-text response. The `/metrics` endpoint returns `text/plain` in Prometheus exposition format. The `/ui/` dashboard returns `text/html` for its document and the content type of each file for its assets.
 
@@ -4750,7 +4751,7 @@ HTTP/1.1 409 Conflict
 
 A `202` also carries `display_identifier` when the issue has one. `issue_id`, `issue_identifier`, `display_identifier`, and `attempt` are the facts `outcome_text` is built from. Every `202` and `409` response carries `outcome_text`, one sentence that states what the response confirms: a retry due now, or that nothing was queued. It never states an effect still to come, because whether the retry starts is decided after the response.
 
-> **Important:** The route requires the `operator` role. A request without a valid credential answers `401`, and one from a principal without the role answers `403`. See [Authentication](#authentication).
+> **Important:** The route requires the `operator` role. A request that authentication cannot resolve to a principal answers `401`, and a resolved principal without the role answers `403`. See [Authentication](#authentication).
 
 #### `POST /api/v1/attention/{id}/acknowledge`
 
@@ -4804,7 +4805,7 @@ A `200` also carries `display_identifier` when the item concerns an issue that h
 
 When Sortie cannot save the acknowledgement, it answers `500` with the error code `acknowledgement_not_saved` and the message `Sortie could not save the acknowledgement; nothing changed`. The item stays unacknowledged, and the client can acknowledge it again.
 
-> **Important:** The route requires the `operator` role. A request without a valid credential answers `401`, and one from a principal without the role answers `403`. See [Authentication](#authentication).
+> **Important:** The route requires the `operator` role. A request that authentication cannot resolve to a principal answers `401`, and a resolved principal without the role answers `403`. See [Authentication](#authentication).
 
 #### `POST /api/v1/reactions/{identifier}/{kind}/check`
 
@@ -4849,13 +4850,13 @@ HTTP/1.1 409 Conflict
 
 A `202` also carries `display_identifier` when the issue has one. `issue_id`, `issue_identifier`, `display_identifier`, `kind`, and `pull_request` are the facts `outcome_text` is built from, and `pull_request` carries `number` and `repository` only. Every `202` and `409` response carries `outcome_text`, one sentence that states what the response confirms: a check queued for the next poll tick, or that nothing was queued. It never states what the check finds or does, because that is decided after the response.
 
-> **Important:** The route requires the `operator` role. A request without a valid credential answers `401`, and one from a principal without the role answers `403`. See [Authentication](#authentication).
+> **Important:** The route requires the `operator` role. A request that authentication cannot resolve to a principal answers `401`, and a resolved principal without the role answers `403`. See [Authentication](#authentication).
 
 #### `GET /api/v1/events`: change signals and agent events
 
 Streams a signal each time anything the JSON API serves changes, so a client refetches what it shows instead of polling, and streams the agent events of the runs the client names with `run`. The response is a server-sent event stream (`text/event-stream`) that stays open until the client leaves or Sortie shuts down. A change signal carries no data of its own: it names no issue and no agent message, and the stream shows nothing the JSON API does not. A method other than `GET` answers `405`.
 
-> **Important:** The route requires the `viewer` role. A request without a valid credential answers `401`, and one from a principal without the role answers `403`. See [Authentication](#authentication).
+> **Important:** The route requires the `viewer` role. A request that authentication cannot resolve to a principal answers `401`, and a resolved principal without the role answers `403`. See [Authentication](#authentication).
 
 **The `run` parameter.** Repeat `run=<dispatch_id>` or `run=<dispatch_id>:<seq>` once for each run the client shows, up to 16 per connection. The `dispatch_id` is the one the JSON API reports for a running row or a run. Without a `seq` the stream starts with every retained event of the run; with one, it starts after that `seq`. A `seq` above the run's newest `seq` reads as that `seq`. Every other query parameter is ignored. The cursor is a query parameter because `EventSource` cannot set a header on its first connection.
 
