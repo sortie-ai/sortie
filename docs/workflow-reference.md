@@ -591,6 +591,8 @@ db_path: /var/lib/sortie/state.db
 
 **Runtime behavior:** `db_path` is read once at startup to open the database connection. Dynamic reloads update the in-memory config value but have no effect on the already-open connection. A restart is required to change the database file.
 
+**File permissions:** On Linux and macOS, Sortie creates a new database file with mode `0600`, and its journal files (`-wal` and `-shm`) take the same mode, so run `sortie stats` as the account that runs Sortie. An existing database keeps its mode. While every local account can read it or one of its journal files on those systems, Sortie logs a warning at every start that lists those files. Run `chmod 600` on each listed file unless another account runs `sortie stats`. On Windows the mode has no effect, and the file takes the access list of its directory.
+
 > **Migration note:** Changing `db_path` and restarting causes Sortie to open (or create) the new file with a fresh schema. Retry queues and run history from the previous database file are **not** migrated automatically. If you need to preserve state, copy the old `.sortie.db` to the new path before restarting.
 
 ---
@@ -2243,21 +2245,22 @@ Sortie authenticates every caller of the HTTP server except the probes `/livez` 
 
 Authentication is off until the first administrator exists, and it stays on afterward. Sortie refuses to remove the last administrator, never turns authentication off through configuration, and turns it off only through the host socket. While it is off:
 
-- A caller on the same host (a loopback peer address, a loopback `Host` header, and no `Forwarded`, `X-Forwarded-For`, or `X-Real-IP` header) is served as an administrator with no credential, so a solo setup needs no step.
-- Any other caller, from another machine or container or through a same-host proxy that passes the public `Host` or a forwarding header, is served with the `operator` role, which covers everything it can do today but not managing users or tokens, when the store was created before authentication shipped, and Sortie logs a warning at every start and shows a banner in the dashboard. On a store created afterward, such a caller reaches only the probes, `/`, the dashboard, and the sign-in and setup routes, and every other route answers `401` with the remedy. `server.trust_network: true` serves such callers the same way on any store. Such a caller can never create the first administrator.
+- On a store created before authentication shipped, a caller without a credential is served with the `operator` role, which covers everything it can do today but not managing users or tokens. While the server is reachable beyond loopback, Sortie logs a warning at every start and shows a banner in the dashboard. The server counts as reachable beyond loopback when it listens on an address other than a loopback one, or when `server.allowed_hosts` or `server.public_url` holds a host name other than `localhost`.
+- On a store created afterward, such a caller reaches only the probes, `/`, the dashboard, `/metrics`, and the sign-in and setup routes, and every other route answers `401` with the remedies. The same holds for a caller on the same host, because a proxy or a tunnel on that host makes a remote caller look local.
+- `server.trust_network: true` serves such callers with the `operator` role on any store. On a machine that only you use, with the default `server.host`, this one line replaces setup. Such a caller can never create the first administrator. While the server is reachable beyond loopback, Sortie logs the same warning at every start.
 - A store that does not persist across starts looks like a new installation at every start. Mount a volume for the store, complete setup, and give each client a token, or set `server.trust_network: true`. A volume alone is not enough, because a store created after authentication shipped needs setup.
 
-Setup creates the first administrator, and authentication turns on in the same step. An administrator is any principal with the `admin` role on the deployment, and a declared service account with `admin` counts. On a new store, Sortie writes a single-use setup token to a file with mode `0600` in the data directory. On every store the first administrator is created only with a setup token, through the host socket, or by an `access` declaration that binds a service account to `admin`. On any store without an administrator, `sortie admin setup-link` generates a token on demand and prints the setup URL, built from `server.public_url` or `--base-url`. The data directory is `server.data_dir`, which defaults to the directory of the SQLite store. Setting `SORTIE_SETUP_TOKEN` chooses the token. A host socket with mode `0600` in the same directory lets the `sortie admin` commands set up, enable authentication, and recover while Sortie runs, for the user that runs Sortie. Windows has no host socket, and the commands run with Sortie stopped.
+Setup creates the first administrator, and authentication turns on in the same step. An administrator is any principal with the `admin` role on the deployment, and a declared service account with `admin` counts. On a new store, Sortie writes a single-use setup token to a file with mode `0600` in the `.sortie/` directory of the data directory, and prints the setup link when it starts in a terminal. On every store the first administrator is created only with a setup token, through the host socket, or by an `access` declaration that binds a service account to `admin`. On any store without an administrator, `sortie admin setup-link` generates a token on demand and prints the setup URL, built from `server.public_url` or `--base-url`. The data directory is `server.data_dir`, which defaults to the directory of the SQLite store. Setting `SORTIE_SETUP_TOKEN` chooses the token. A host socket with mode `0600` in the same `.sortie/` directory lets the `sortie admin` commands set up, enable authentication, and recover while Sortie runs, for the user that runs Sortie. Windows has no host socket, and the commands run with Sortie stopped.
 
 An administrator invites a person with a single-use link. The person sets their own password, which is at least 15 characters. A reset is a new link. API tokens carry a type prefix, show once, are stored hashed, and may expire. A token grants the lesser of its own role cap and the current role of its owner. Service accounts own automation tokens and outlive the people who created them. Disabling a user ends that user's sessions and tokens.
 
-A credential is accepted only over a secure transport: a loopback peer address with a loopback `Host`, native TLS, a peer in `server.trusted_proxies` that reports `https` through `X-Forwarded-Proto` or `Forwarded: proto=https`, or `server.allow_insecure_transport: true`. Otherwise the server answers `403` with the error code `insecure_transport` and never redirects. A browser session lasts 12 hours idle and 7 days in total.
+A credential is accepted only over a secure transport: a loopback `Host`, native TLS, a peer in `server.trusted_proxies` that reports `https` through `X-Forwarded-Proto` or `Forwarded: proto=https`, or `server.allow_insecure_transport: true`. Otherwise the server answers `403` with the error code `insecure_transport` and never redirects. Sortie cannot see that a proxy rewrote `Host` to a loopback name, so a proxy must pass `Host` on and terminate TLS. A browser session lasts 12 hours idle and 7 days in total.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
-| `server.trust_network` | boolean | `false` | Serves non-loopback callers while authentication is off with the `operator` role, as a store that predates authentication does. |
-| `server.data_dir` | path | the directory of the SQLite store | Holds the setup file and the host socket. With a PostgreSQL store it defaults to the directory of the workflow file. Process-level configuration only. |
-| `server.allowed_hosts` | list of strings | empty | Host names accepted in the `Host` header besides loopback names, IP literals, and the host of `server.public_url`. A request with another `Host` is refused, except from an `operator` caller served while authentication is off, which is logged. |
+| `server.trust_network` | boolean | `false` | Serves callers without a credential while authentication is off with the `operator` role, as a store that predates authentication does. |
+| `server.data_dir` | path | the directory of the SQLite store | Holds the `.sortie/` directory with the setup file and the host socket. With a PostgreSQL store it defaults to the directory of the workflow file. Process-level configuration only. |
+| `server.allowed_hosts` | list of strings | not set | Host names accepted in the `Host` header besides `localhost`, IP literals, and the host of `server.public_url`, each without scheme, port, or path. An empty list counts as set. A request that would be served without a credential and carries another `Host` answers `403` with the error code `host_not_allowed`, except on the probes, the dashboard, and the sign-in and setup routes. A caller that no rule admits answers `401`, whatever its `Host`. While authentication is off, a store that predates authentication serves and logs a request with another `Host` until this key is set. A Prometheus target addressed by a DNS name needs its name here, or a token. |
 | `server.trusted_proxies` | list of IP addresses or CIDR ranges | empty | Peers whose `X-Forwarded-Proto` and `Forwarded` headers are believed. |
 | `server.public_url` | string (URL) | none | The address people use to reach Sortie. It forms setup and invite links. |
 | `server.tls.cert_file`, `server.tls.key_file` | path | none | Serve the listener over TLS. Set both or neither. |
@@ -2305,6 +2308,17 @@ access:
 | GET    | `/metrics`               | Prometheus exposition-format scrape endpoint. Present only when `github.com/prometheus/client_golang` metrics are enabled (always co-located with the HTTP server). |
 
 Every route except `/livez`, `/readyz`, `/`, the dashboard document and its assets, the sign-in and exchange routes under `/api/v1/auth/`, and `/metrics` while authentication is off or `server.metrics_anonymous` is `true` resolves its caller to a principal. A `GET` route requires the `viewer` role and a state-changing route requires the `operator` role, except the routes under `/api/v1/auth/`, which act on the caller's own session. A request that cannot be resolved to a principal answers `401`, and a principal without the role answers `403`. See [Authentication](#authentication).
+
+Authentication refuses a request with the errors below, and every `401` carries `WWW-Authenticate: Bearer realm="sortie"`.
+
+| Status | Error code | When |
+| --- | --- | --- |
+| `401` | `authentication_required` | The request presents no valid credential, and no rule serves it without one. The message names the remedy. |
+| `403` | `host_not_allowed` | The request would be served without a credential, and Sortie does not accept its `Host`. See `server.allowed_hosts` under [Authentication](#authentication). |
+| `403` | `insufficient_role` | The principal does not hold the role the route requires. |
+| `503` | `authentication_unavailable` | Sortie cannot read its authentication state, so it does not serve the request. |
+
+Authentication comes before every `404` and `405`. A path or a method that no route takes resolves its caller as a `viewer` route does, and a wrong method on an `/api/v1/` route needs the role of that route before it answers `405`. The probes, `/`, and the dashboard document and its assets are served without a read of the authentication state.
 
 All responses use `Content-Type: application/json; charset=utf-8` (JSON endpoints), except `GET /api/v1/events`, which uses `text/event-stream`. Error responses use a standard envelope: `{"error": {"code": "...", "message": "..."}}`. A state-changing request that a browser sends from a page on another origin gets `403` with the error code `cross_origin_request_rejected` on every path, health probes included, and this comes before every 404 or 405 stated here for a route. Every GET, HEAD, and OPTIONS request is not affected, and neither is a state-changing request that carries `Sec-Fetch-Site: same-origin` or `none`, or that carries no `Sec-Fetch-Site` header and either no `Origin` header or an `Origin` whose host equals the `Host` header. Any other `Sec-Fetch-Site` value is refused whatever `Origin` says. API endpoints (`/api/v1/*`) return 405 with the JSON error envelope. Health probes (`/livez`, `/readyz`) return the standard HTTP 405 plain-text response. The `/metrics` endpoint returns `text/plain` in Prometheus exposition format. The `/ui/` dashboard returns `text/html` for its document and the content type of each file for its assets.
 
@@ -4737,7 +4751,7 @@ terminationGracePeriodSeconds: 90
 
 Makes the scheduled retry of an issue due now, so the retry runs without waiting out its delay. `{identifier}` is the `issue_identifier` of the retry row, one path segment that a client percent-encodes, and it is matched exactly. The endpoint ignores the request body and the query string.
 
-The retry then takes the path of a retry whose time came: it passes the same checks, among them the limit on agents running at once, the session and token budgets, and the issue's tracker state, and a retry the issue's state pauses stays paused. The one check it skips is a usage-limit hold: a retry of an issue that a provider usage limit refused starts at once even before the reset, which makes the request the way to test whether the limit has reopened. A retry that still cannot start keeps the attempt number and the due time it had before the request, so asking for it early never makes it wait longer. A retry whose row Sortie stores has the row saved with the new due time, so a restart before the retry runs does not undo the request.
+The retry then takes the path of a retry whose time came: it passes the same checks, among them the limit on agents running at once, the session and token budgets, and the issue's tracker state, and a retry the issue's state pauses stays paused. The one check it skips is a usage-limit hold: a retry of an issue that a provider usage limit refused starts at once even before the reset, which makes the request the way to test whether the limit has reopened. A retry that still cannot start keeps the attempt number and the due time it had before the request, so asking for it early never makes it wait longer. A retry whose row Sortie stores has the row saved with the new due time, so a restart before the retry runs does not undo the request. Sortie saves an audit event that names the caller before it changes the schedule. A repeat request for a retry that an earlier request made due answers `202`, changes nothing, and records no event.
 
 The response arrives once Sortie has taken the request: at once while it is idle, and at the end of the work in progress otherwise. The wait has no fixed bound. A client that disconnects while it waits, or a shutdown that begins, withdraws the request and changes nothing.
 
@@ -4763,6 +4777,8 @@ HTTP/1.1 409 Conflict
 ```
 
 A `202` also carries `display_identifier` when the issue has one. `issue_id`, `issue_identifier`, `display_identifier`, and `attempt` are the facts `outcome_text` is built from. Every `202` and `409` response carries `outcome_text`, one sentence that states what the response confirms: a retry due now, or that nothing was queued. It never states an effect still to come, because whether the retry starts is decided after the response.
+
+When Sortie cannot save the request, it answers `500` with the error code `retry_not_saved` and the message `Sortie could not save the request; nothing changed`. The retry keeps its due time, and the client can ask again.
 
 > **Important:** The route requires the `operator` role. A request that authentication cannot resolve to a principal answers `401`, and a resolved principal without the role answers `403`. See [Authentication](#authentication).
 
@@ -4824,7 +4840,7 @@ When Sortie cannot save the acknowledgement, it answers `500` with the error cod
 
 Makes the next check of one pending pull request reaction due now, so the reaction checks its pull request on the next poll tick instead of at its scheduled time. `{identifier}` is the `issue_identifier` and `{kind}` is the `kind` of a row of `pending_reactions`, each one path segment that a client percent-encodes, and each is matched exactly. The route takes the kind and not `config_key`, because `label-review` and `label-fix` share one key. The endpoint ignores the request body and the query string.
 
-The request moves `next_poll_at` of the row to the time Sortie takes the request when that is later, and changes nothing else about the reaction: `wait`, the tries used, any standing escalation, and `last_check` stay as they were. A reaction that is already due is left as it is, and the request still answers `202`. The request makes no call to the tracker, the forge, or a CI provider, starts no agent, schedules no retry, and writes nothing to the tracker or the pull request. It stores nothing, because pending reactions are runtime-only.
+The request moves `next_poll_at` of the row to the time Sortie takes the request when that is later, and changes nothing else about the reaction: `wait`, the tries used, any standing escalation, and `last_check` stay as they were. A reaction that is already due is left as it is, and the request still answers `202`. The request makes no call to the tracker, the forge, or a CI provider, starts no agent, schedules no retry, and writes nothing to the tracker or the pull request. Pending reactions are runtime-only, so the request saves nothing about the reaction. When it moves a check, Sortie first saves an audit event that names the caller, and a request for a reaction that is already due records none.
 
 The check runs on the next poll tick, or on a refresh before it. The route runs no tick and dispatches no new issues. The check follows every rule of the reaction's kind: the review debounce, the retry slot, triage, the limit on tries and the escalation at it, the watch window, and the budgets that apply to a fix the check schedules. What the check finds is handled as it is at the reaction's due time.
 
@@ -4862,6 +4878,8 @@ HTTP/1.1 409 Conflict
 ```
 
 A `202` also carries `display_identifier` when the issue has one. `issue_id`, `issue_identifier`, `display_identifier`, `kind`, and `pull_request` are the facts `outcome_text` is built from, and `pull_request` carries `number` and `repository` only. Every `202` and `409` response carries `outcome_text`, one sentence that states what the response confirms: a check queued for the next poll tick, or that nothing was queued. It never states what the check finds or does, because that is decided after the response.
+
+When Sortie cannot save the request, it answers `500` with the error code `check_not_saved` and the message `Sortie could not save the request; nothing changed`. The check keeps its scheduled time, and the client can ask again.
 
 > **Important:** The route requires the `operator` role. A request that authentication cannot resolve to a principal answers `401`, and a resolved principal without the role answers `403`. See [Authentication](#authentication).
 
@@ -4953,7 +4971,7 @@ The heartbeat carries the revision part of the last change signal on the stream,
 
 **Idle timeout.** When an open stream delivers no event, change signal or heartbeat, for 45 seconds, close it and open a new one the same way. This recovers a stream that died without the browser being told, for example after a laptop wakes holding a connection Sortie dropped while it slept.
 
-**Shutdown.** When shutdown begins, Sortie ends every open stream, also one in the middle of writing agent events, before its next frame, so a connected client does not delay it. A stream opened during shutdown answers `200` and ends at once. The route never answers `503`, because a browser does not reconnect after a non-`200` answer. Behind a reverse proxy, a client reconnecting while Sortie restarts gets the proxy's `502`, which closes its stream; the client's reconnect with backoff reopens it.
+**Shutdown.** When shutdown begins, Sortie ends every open stream, also one in the middle of writing agent events, before its next frame, so a connected client does not delay it. A stream opened during shutdown answers `200` and ends at once. Shutdown never makes the route answer `503`, because a browser does not reconnect after a non-`200` answer. A new stream answers `503` with `authentication_unavailable` while Sortie cannot read its authentication state, and the reconnect with backoff described above reopens it. Behind a reverse proxy, a client reconnecting while Sortie restarts gets the proxy's `502`, which closes its stream; the client's reconnect with backoff reopens it.
 
 **Slow clients.** The 10 second write timeout of the HTTP server does not end a stream. Each frame has its own write deadline of 2 seconds. A client that stops reading is dropped once Sortie cannot write to it within 2 seconds, and it delays no other client and not the agent. A connection that keeps reading is never dropped for the length of a catch-up, however long the retained events take to send. A dropped client reconnects with the `id` of its last frame.
 
@@ -4963,7 +4981,9 @@ The heartbeat carries the revision part of the last change signal on the stream,
 
 #### `GET /metrics` — Prometheus Scrape Endpoint
 
-When the HTTP server is enabled, Sortie exposes a Prometheus exposition-format endpoint at `/metrics` for integration with Prometheus, Grafana, and other monitoring stacks. The endpoint is co-located with the JSON API and dashboard on the same address and port — no separate configuration is required.
+When the HTTP server is enabled, Sortie exposes a Prometheus exposition-format endpoint at `/metrics` for integration with Prometheus, Grafana, and other monitoring stacks. The endpoint is co-located with the JSON API and dashboard on the same address and port, and it needs no port of its own.
+
+A scrape without a credential that addresses Sortie by a DNS name needs that name in `server.allowed_hosts`, or it answers `403` with `host_not_allowed`. While authentication is off, a store that predates authentication serves such a scrape until the key is set. See [Authentication](#authentication).
 
 The endpoint uses a dedicated `prometheus.Registry` (not the Go default global) to prevent metric pollution. Standard Go runtime (`go_*`) and process (`process_*`) metrics are included alongside Sortie-specific metrics.
 
@@ -6091,6 +6111,9 @@ Sortie watches `WORKFLOW.md` for filesystem changes and automatically re-reads a
 | `comment_feed.*`                       | Future worker attempts, not in-flight sessions. A run reads the block once, when it starts, so a reload applies to runs that start after it. |
 | `server.port`                          | **No effect** — requires restart.                                                              |
 | `server.host`                          | **No effect** — requires restart.                                                              |
+| `server.trust_network`                 | **No effect**; requires restart.                                                               |
+| `server.allowed_hosts`                 | **No effect**; requires restart.                                                               |
+| `server.public_url`                    | **No effect**; requires restart.                                                               |
 | `logging.level`                        | **No effect** — requires restart.                                                              |
 | Prompt template                        | Future worker attempts (including continuation retries), not in-flight continuation turns.     |
 
@@ -6351,6 +6374,10 @@ These errors are raised during typed config construction from the parsed front m
 | `config: notifications[N].kind: <reason>` | The entry receives an event Sortie produces and its `kind` is not a registered backend. | Use `webhook`, `slack`, `telegram`, `discord`, or `tracker_comment`. |
 | `config: notifications[N]: <reason>` | The entry receives an event Sortie produces and its backend cannot be built, such as a required secret that resolved to an empty string. | Fix the field the reason names. |
 | `config: reactions.<kind>.escalation: must be "label", "comment", or "none", got "<v>"` | `escalation` of a reaction is any other value. | Use `label`, `none`, or the deprecated `comment`. |
+| `config: server.trust_network: expected boolean, got <type>` | `server.trust_network` is not a boolean. A `$VAR` reference is a string, so it is refused too. | Write `true` or `false`. |
+| `config: server.allowed_hosts: expected list, got <type>` | `server.allowed_hosts` is not a list. | Write a list of host names, or remove the key. |
+| `config: server.allowed_hosts[<i>]: expected a host name without scheme, port, or path` | Element `<i>` is not a string, holds a `:`, or does not parse as a host name. | Write the host name alone, such as `sortie.example.com`. |
+| `config: server.public_url: expected an absolute http or https URL with a host` | `server.public_url` is not an absolute `http` or `https` URL with a host. An empty string is refused too. | Write a URL such as `https://sortie.example.com`, or remove the key. |
 
 ### 9.3 Environment Variable Errors
 
@@ -6479,6 +6506,9 @@ A flat reference of every configuration field, for quick lookup. The "Env Overri
 | **Extensions**                          |                  |                              |                                          |                                                                                        |
 | `server.port`                           | integer          | `7678`                       | —                                        | CLI `--port` overrides; `0` disables server                                    |
 | `server.host`                           | string (IP)      | `127.0.0.1`                  | —                                        | CLI `--host` overrides                                                         |
+| `server.trust_network`                  | boolean          | `false`                      | _(none)_                                 | Serves callers without a credential while authentication is off; restart required      |
+| `server.allowed_hosts`                  | `[string]`       | _(not set)_                  | _(none)_                                 | Extra accepted `Host` names; an empty list counts as set; restart required             |
+| `server.public_url`                     | string (URL)     | _(absent)_                   | _(none)_                                 | Its host joins the accepted `Host` names; restart required                             |
 | `logging.level`                         | string           | `info`                       | —                                        | CLI `--log-level` overrides                                                            |
 | `worker.ssh_hosts`                      | `[string]`       | _(absent)_                   | —                                        | SSH host targets; dynamic reload                                                       |
 | `worker.max_concurrent_agents_per_host` | integer          | _(absent)_                   | —                                        | Per-host cap; dynamic reload                                                           |
