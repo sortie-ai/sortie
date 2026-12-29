@@ -54,6 +54,13 @@ server:
     - sortie.default.svc
 ```
 
+Sortie reads these keys only when it starts, so apply the ConfigMap and restart the Deployment:
+
+```sh
+kubectl apply -f examples/k8s/configmap.yaml
+kubectl rollout restart deployment/sortie
+```
+
 ## Manifest files
 
 | File | Description |
