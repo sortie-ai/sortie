@@ -274,6 +274,24 @@ type SCMAdapter interface {
 	RemoveLabel(ctx context.Context, prNumber int, owner, repo, label string) error
 }
 
+// OutdatedCommentFacts is what a platform tells about one outdated comment.
+type OutdatedCommentFacts struct {
+	Reply bool // answers an earlier comment of its thread
+
+	// CodeChangedAt is when the platform recorded the change of the thread's
+	// code, zero when it does not tell.
+	CodeChangedAt time.Time
+}
+
+// OutdatedCommentFactsReader is the optional capability of an SCM adapter
+// that sets [ReviewComment.Outdated]. The mark covers a whole thread, so it
+// does not tell whether a comment is older than the change.
+type OutdatedCommentFactsReader interface {
+	// FetchOutdatedCommentFacts returns facts for each of commentIDs the
+	// platform still has. A failed read returns a [*SCMError].
+	FetchOutdatedCommentFacts(ctx context.Context, prNumber int, owner, repo string, commentIDs []string) (map[string]OutdatedCommentFacts, error)
+}
+
 // SCMErrorKind enumerates the normalized error categories that SCM
 // adapter implementations map their native errors to. The orchestrator
 // uses these categories for logging and observability; all SCM errors

@@ -419,8 +419,7 @@ func TestResolveBotFlag_CacheSharedAcrossCallSites(t *testing.T) {
 	})
 }
 
-// normalizeNotesHeadSHA matches the sha field of testdata/mr_basic.json,
-// the fixture these subtests serve for the conditional merge-request read.
+// normalizeNotesHeadSHA must equal the sha field of testdata/mr_basic.json.
 const normalizeNotesHeadSHA = "d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0"
 
 func TestNormalizeNotes_OutdatedDerivationAndConditionalRead(t *testing.T) {
@@ -487,10 +486,7 @@ func TestNormalizeNotes_OutdatedDerivationAndConditionalRead(t *testing.T) {
 	t.Run("position head_sha differing from the current sha is outdated, falling back to old_path and old_line", func(t *testing.T) {
 		t.Parallel()
 
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write(loadFixture(t, "mr_basic.json"))
-		}))
+		srv := httptest.NewServer(staticJSONHandler(loadFixture(t, "mr_basic.json")))
 		defer srv.Close()
 
 		adapter := mustSCMAdapter(t, srv.URL)
@@ -548,10 +544,6 @@ func TestNormalizeNotes_OutdatedDerivationAndConditionalRead(t *testing.T) {
 	})
 }
 
-// TestNormalizeNotes_MalformedTimestampTolerated verifies that a note's
-// created_at that is not RFC 3339 does not fail the read: the comment is
-// returned with a zero SubmittedAt while a sibling note's well-formed
-// timestamp survives.
 func TestNormalizeNotes_MalformedTimestampTolerated(t *testing.T) {
 	t.Parallel()
 

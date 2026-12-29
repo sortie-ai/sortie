@@ -80,7 +80,6 @@ func (s *Store) applyMigration(ctx context.Context, m Migration) error {
 	if err != nil {
 		return fmt.Errorf("begin migration %d (%s): %w", m.Version, m.Description, err)
 	}
-	// Rollback is a no-op after successful Commit.
 	defer tx.Rollback() //nolint:errcheck // rollback on error path; no-op after commit
 
 	if err := execStatements(ctx, tx, m.SQL); err != nil {
@@ -98,6 +97,23 @@ func (s *Store) applyMigration(ctx context.Context, m Migration) error {
 		return fmt.Errorf("commit migration %d (%s): %w", m.Version, m.Description, err)
 	}
 	return nil
+}
+
+// migrationAppliedAt returns when the migration of the given version was
+// applied, in whole seconds. A version that was never applied is an error.
+func (s *Store) migrationAppliedAt(ctx context.Context, version int) (time.Time, error) {
+	var appliedAt string
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT applied_at FROM schema_migrations WHERE version = ?`,
+		version,
+	).Scan(&appliedAt); err != nil {
+		return time.Time{}, fmt.Errorf("query applied_at of migration %d: %w", version, err)
+	}
+	t, err := time.Parse(time.RFC3339, appliedAt)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("parse applied_at %q of migration %d: %w", appliedAt, version, err)
+	}
+	return t, nil
 }
 
 // execStatements splits a multi-statement SQL string on semicolons and

@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sortie-ai/sortie/internal/domain"
 	"github.com/sortie-ai/sortie/internal/httpkit"
@@ -22,8 +23,8 @@ func init() {
 
 var _ domain.SCMAdapter = (*GitHubSCMAdapter)(nil)
 
-// maxReviewPages is the maximum number of pagination pages fetched for
-// reviews and review comments to prevent unbounded API calls.
+// maxReviewPages caps the pagination of each review, review comment, and
+// branch activity read to prevent unbounded API calls.
 const maxReviewPages = 20
 
 type githubReview struct {
@@ -51,7 +52,8 @@ type githubReviewComment struct {
 		Login string `json:"login"`
 		Type  string `json:"type"`
 	} `json:"user"`
-	CreatedAt string `json:"created_at"`
+	InReplyToID *int64 `json:"in_reply_to_id"`
+	CommitID    string `json:"commit_id"`
 }
 
 // GitHubSCMAdapter implements [domain.SCMAdapter] for the GitHub Pull
@@ -112,9 +114,9 @@ func NewGitHubSCMAdapter(adapterConfig map[string]any) (domain.SCMAdapter, error
 // (where GitHub no longer reports a current line) have Outdated=true.
 // Returns an empty non-nil slice when no matching reviews exist.
 //
-// SubmittedAt is parsed via [scmcore.ParseTimestampOrZero]: a review or
-// comment timestamp that is not RFC 3339 normalizes to the zero time
-// rather than failing the read, since SubmittedAt drives debounce only.
+// SubmittedAt is the submission time of the review, or for an inline comment
+// of the review that holds it. A timestamp that is not RFC 3339 normalizes to
+// the zero time rather than failing the read.
 func (a *GitHubSCMAdapter) FetchPendingReviews(ctx context.Context, prNumber int, owner, repo string) ([]domain.ReviewComment, error) {
 	reviews, err := a.fetchAllReviews(ctx, prNumber, owner, repo)
 	if err != nil {
@@ -146,11 +148,8 @@ func (a *GitHubSCMAdapter) FetchPendingReviews(ctx context.Context, prNumber int
 //
 // Unlike [GitHubSCMAdapter.FetchPendingReviews], no review-state filter is
 // applied: review bots commonly post COMMENTED reviews, so requiring
-// CHANGES_REQUESTED would drop most bot findings.
-//
-// SubmittedAt is parsed via [scmcore.ParseTimestampOrZero]: a review or
-// comment timestamp that is not RFC 3339 normalizes to the zero time
-// rather than failing the read, since SubmittedAt drives debounce only.
+// CHANGES_REQUESTED would drop most bot findings. SubmittedAt is derived as
+// for FetchPendingReviews.
 func (a *GitHubSCMAdapter) FetchBotReviewComments(ctx context.Context, prNumber int, owner, repo string, botUsernames []string) ([]domain.ReviewComment, error) {
 	reviews, err := a.fetchAllReviews(ctx, prNumber, owner, repo)
 	if err != nil {
@@ -198,6 +197,7 @@ func (a *GitHubSCMAdapter) collectReviewComments(
 
 	seen := make(map[string]struct{})
 	for _, review := range reviews {
+		submittedAt := scmcore.ParseTimestampOrZero(review.SubmittedAt)
 		body := strings.TrimSpace(review.Body)
 		if body != "" {
 			prCommentID := fmt.Sprintf("review-%d", review.ID)
@@ -207,7 +207,7 @@ func (a *GitHubSCMAdapter) collectReviewComments(
 					ID:          prCommentID,
 					Reviewer:    review.User.Login,
 					Body:        body,
-					SubmittedAt: scmcore.ParseTimestampOrZero(review.SubmittedAt),
+					SubmittedAt: submittedAt,
 				})
 			}
 		}
@@ -222,14 +222,17 @@ func (a *GitHubSCMAdapter) collectReviewComments(
 				continue
 			}
 			seen[commentID] = struct{}{}
-			result = append(result, normalizeReviewComment(comment))
+			result = append(result, normalizeReviewComment(comment, submittedAt))
 		}
 	}
 
 	return result, nil
 }
 
-func normalizeReviewComment(comment githubReviewComment) domain.ReviewComment {
+// normalizeReviewComment takes the time from the holding review because GitHub
+// dates an inline comment from when its draft was saved, which can be long
+// before the reviewer published it.
+func normalizeReviewComment(comment githubReviewComment, submittedAt time.Time) domain.ReviewComment {
 	startLine, endLine := reviewCommentLines(comment)
 	return domain.ReviewComment{
 		ID:          strconv.FormatInt(comment.ID, 10),
@@ -238,7 +241,7 @@ func normalizeReviewComment(comment githubReviewComment) domain.ReviewComment {
 		EndLine:     endLine,
 		Reviewer:    comment.User.Login,
 		Body:        comment.Body,
-		SubmittedAt: scmcore.ParseTimestampOrZero(comment.CreatedAt),
+		SubmittedAt: submittedAt,
 		Outdated:    isOutdatedReviewComment(comment),
 	}
 }

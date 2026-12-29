@@ -3,6 +3,7 @@ package scmcore
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/sortie-ai/sortie/internal/domain"
 )
@@ -55,4 +56,22 @@ func FoldReviewDecision(facts ReviewFacts) domain.ReviewDecision {
 	default:
 		return domain.ReviewDecisionNotRequired
 	}
+}
+
+// HeadMove is one change of a pull request's diff: the state it left, in the
+// form the forge anchors comments to, and when the forge recorded it.
+type HeadMove struct {
+	From string
+	At   time.Time
+}
+
+// AnchorLeftAt returns when the newest of moves that left anchor was
+// recorded, or the zero time when none did. moves are newest first.
+func AnchorLeftAt(anchor string, moves []HeadMove) time.Time {
+	for _, move := range moves {
+		if move.From == anchor {
+			return move.At
+		}
+	}
+	return time.Time{}
 }

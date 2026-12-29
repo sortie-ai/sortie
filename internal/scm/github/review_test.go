@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sortie-ai/sortie/internal/adaptertest"
 	"github.com/sortie-ai/sortie/internal/domain"
@@ -216,8 +217,8 @@ func TestFetchPendingReviews_ChangesRequestedWithInlineComment(t *testing.T) {
 	if c.Outdated {
 		t.Error("Outdated = true, want false (current line is present)")
 	}
-	if c.SubmittedAt.IsZero() {
-		t.Error("SubmittedAt is zero, want parsed timestamp")
+	if want := time.Date(2026, 4, 1, 10, 0, 0, 0, time.UTC); !c.SubmittedAt.Equal(want) {
+		t.Errorf("SubmittedAt = %v, want the review's submitted_at %v", c.SubmittedAt, want)
 	}
 }
 
@@ -860,10 +861,6 @@ func TestFetchBotReviewComments_CommentsFetchError(t *testing.T) {
 	assertSCMErrorKind(t, err, domain.ErrSCMPayload)
 }
 
-// TestFetchPendingReviews_MalformedReviewBodyTimestampTolerated verifies
-// that a CHANGES_REQUESTED review body whose submitted_at is not RFC 3339
-// does not fail the read: the comment is returned with a zero SubmittedAt
-// while a sibling review's well-formed timestamp survives.
 func TestFetchPendingReviews_MalformedReviewBodyTimestampTolerated(t *testing.T) {
 	t.Parallel()
 
@@ -879,30 +876,6 @@ func TestFetchPendingReviews_MalformedReviewBodyTimestampTolerated(t *testing.T)
 	adaptertest.AssertReviewCommentTimestampTolerated(t, got, err)
 }
 
-// TestFetchPendingReviews_MalformedInlineCommentTimestampTolerated verifies
-// that an inline comment's created_at that is not RFC 3339 does not fail
-// the read: the comment is returned with a zero SubmittedAt while a
-// sibling comment's well-formed timestamp survives.
-func TestFetchPendingReviews_MalformedInlineCommentTimestampTolerated(t *testing.T) {
-	t.Parallel()
-
-	reviewsFixture := loadFixture(t, "reviews_changes_requested_no_body.json")
-	const commentsFixture = `[
-		{"id":100,"pull_request_review_id":20,"path":"internal/handler.go","start_line":10,"original_start_line":10,"line":12,"original_line":12,"subject_type":"line","body":"A","user":{"login":"alice","type":"User"},"created_at":"not-a-timestamp"},
-		{"id":101,"pull_request_review_id":20,"path":"internal/handler.go","start_line":20,"original_start_line":20,"line":22,"original_line":22,"subject_type":"line","body":"B","user":{"login":"alice","type":"User"},"created_at":"2026-04-01T10:05:00Z"}
-	]`
-	srv := httptest.NewServer(reviewsAndCommentsHandler(t, reviewsFixture, []byte(commentsFixture)))
-	defer srv.Close()
-
-	adapter := newTestSCMAdapter(t, srv.URL)
-	got, err := adapter.FetchPendingReviews(context.Background(), 1, "owner", "repo")
-	adaptertest.AssertReviewCommentTimestampTolerated(t, got, err)
-}
-
-// TestFetchBotReviewComments_MalformedReviewBodyTimestampTolerated verifies
-// that a bot review body whose submitted_at is not RFC 3339 does not fail
-// the read: the comment is returned with a zero SubmittedAt while a
-// sibling bot review's well-formed timestamp survives.
 func TestFetchBotReviewComments_MalformedReviewBodyTimestampTolerated(t *testing.T) {
 	t.Parallel()
 
@@ -918,35 +891,9 @@ func TestFetchBotReviewComments_MalformedReviewBodyTimestampTolerated(t *testing
 	adaptertest.AssertReviewCommentTimestampTolerated(t, got, err)
 }
 
-// TestFetchBotReviewComments_MalformedInlineCommentTimestampTolerated
-// verifies that a bot inline comment's created_at that is not RFC 3339
-// does not fail the read: the comment is returned with a zero SubmittedAt
-// while a sibling bot inline comment's well-formed timestamp survives.
-func TestFetchBotReviewComments_MalformedInlineCommentTimestampTolerated(t *testing.T) {
-	t.Parallel()
-
-	reviewsFixture := loadFixture(t, "reviews_bot_commented.json")
-	const commentsFixture = `[
-		{"id":501,"pull_request_review_id":50,"path":"internal/handler.go","start_line":20,"original_start_line":20,"line":22,"original_line":22,"subject_type":"line","body":"A","user":{"login":"golangci-lint[bot]","type":"Bot"},"created_at":"not-a-timestamp"},
-		{"id":502,"pull_request_review_id":50,"path":"internal/handler.go","start_line":30,"original_start_line":30,"line":32,"original_line":32,"subject_type":"line","body":"B","user":{"login":"golangci-lint[bot]","type":"Bot"},"created_at":"2026-04-01T10:10:00Z"}
-	]`
-	srv := httptest.NewServer(reviewsAndCommentsHandler(t, reviewsFixture, []byte(commentsFixture)))
-	defer srv.Close()
-
-	adapter := newTestSCMAdapter(t, srv.URL)
-	got, err := adapter.FetchBotReviewComments(context.Background(), 1, "owner", "repo", nil)
-	adaptertest.AssertReviewCommentTimestampTolerated(t, got, err)
-}
-
-// TestFetchBotReviewComments_SkipsNonBotInlineComment verifies that an inline
-// comment authored by a non-bot, non-allowlisted user is excluded from the
-// results while bot-authored inline comments are kept.
 func TestFetchBotReviewComments_SkipsNonBotInlineComment(t *testing.T) {
 	t.Parallel()
 
-	// reviews_bot.json: one bot review (user.type "Bot").
-	// comments_bot_mixed.json: a bot comment (id 700), a non-bot comment
-	// (id 701, user.type "User", not allowlisted), and a duplicate of id 700.
 	reviewsFixture := loadFixture(t, "reviews_bot.json")
 	commentsFixture := loadFixture(t, "comments_bot_mixed.json")
 	srv := httptest.NewServer(reviewsAndCommentsHandler(t, reviewsFixture, commentsFixture))

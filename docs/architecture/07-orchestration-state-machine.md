@@ -132,7 +132,7 @@ A verdict that withholds the write is, immediately before any of its effects, ch
   - If the counter has reached `reactions.ci_failure.max_retries`: escalate with that count of fixes dispatched (apply the label or emit the escalation event per the `escalation` posture, Section 5.3.8), cancel retry, release the claim unless a worker runs for the issue (that worker's exit decides it). The entry stays pending with the escalation recorded on it, and the counter stays at the budget while the escalation stands.
 
 - `Review Comments Detected`
-  - Compute fingerprint from non-outdated review comment IDs.
+  - Compute fingerprint from the IDs of the actionable review comments. An outdated comment is one of them only when it reaches a run (Section 11B.4 step g).
   - If fingerprint is unchanged and already dispatched: skip.
   - If no surviving comment is new, that is, every one was given to an earlier run of the issue (the persisted handed-off set) or is carried by the issue's running turn: take no action, keep watching, and mark the fingerprint dispatched when the handed-off set alone covers the set. A set that only lost members, or one that recurs after a larger set, settles here. For `reactions.bot_review`, the reported set counts with the handed-off set.
   - If within debounce window: defer to next tick.

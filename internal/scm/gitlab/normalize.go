@@ -45,10 +45,11 @@ type gitlabUser struct {
 	Username string `json:"username"`
 }
 
-// gitlabNote is one note from the issue notes and merge-request notes
-// routes. System is the authoritative marker distinguishing a journal
-// entry from a human comment. Position is nil for a top-level note and
-// non-nil for a diff note attached to a specific line.
+// gitlabNote is one note from the issue notes, merge-request notes, and
+// merge-request discussions routes. System is the authoritative marker
+// distinguishing a journal entry from a human comment. Position is nil
+// for a top-level note and non-nil for a diff note attached to a
+// specific line.
 type gitlabNote struct {
 	ID        int64               `json:"id"`
 	Author    gitlabUser          `json:"author"`
@@ -63,11 +64,13 @@ type gitlabNote struct {
 // nil OldLine or NewLine mirrors GitLab's own null rendering for a line
 // added or removed relative to the other side of the diff.
 type gitlabNotePosition struct {
-	HeadSHA string `json:"head_sha"`
-	OldPath string `json:"old_path"`
-	NewPath string `json:"new_path"`
-	OldLine *int   `json:"old_line"`
-	NewLine *int   `json:"new_line"`
+	BaseSHA  string `json:"base_sha"`
+	StartSHA string `json:"start_sha"`
+	HeadSHA  string `json:"head_sha"`
+	OldPath  string `json:"old_path"`
+	NewPath  string `json:"new_path"`
+	OldLine  *int   `json:"old_line"`
+	NewLine  *int   `json:"new_line"`
 }
 
 // gitlabNoteCreated is the note-creation response. ID is a pointer so

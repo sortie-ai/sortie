@@ -2,7 +2,7 @@
 
 What to know before you change `internal/scm/gitlab`: the design decisions behind it, the places GitLab's model does not line up with ours, and the traps that cost someone a day.
 
-Last updated: 2026-10-10
+Last updated: 2026-12-29
 
 ## Shape of the package
 
@@ -203,7 +203,12 @@ The load-bearing arm is the last one: with no reviewer assigned, the decision is
 
 **GitLab has no review object bundling a verdict with a comment set.** Selection is two reads: fetch the reviewer states, then keep the notes authored by a reviewer in changes-requested. The author login is the only join key. The degradation to state plainly: the result is *everything that reviewer ever wrote on the merge request*, not the comments belonging to one review round. Do not claim finer granularity than that.
 
-GitLab exposes no outdated flag on a note, so that field is derived by comparing the note's anchored head commit against the merge request's current one.
+GitLab exposes no outdated flag on a note, so the adapter derives it: a note is outdated when its position names a head commit other than the merge request's current one. Every note of a diff thread carries the position of the thread's first note, so the mark covers the whole thread, replies included, and does not tell whether a note is older than the push. Whether an outdated note still reaches a run is the reaction layer's decision (architecture section 11B.4 step g). The adapter only reports facts about the notes it is asked about, from two reads:
+
+- The merge request's discussions route. A note is a reply when it is not the first note of its entry. The notes route carries no thread identity, so it cannot answer this.
+- The merge request's versions route, newest first. A position is anchored to its `base_sha`, `start_sha`, and `head_sha` together, because a target-branch change can outdate a thread in a version with the same head. The change time is the `created_at` of the latest version that replaced one carrying all three. Refs that match no version, such as those of a thread on a commit that was never a head, give no change time, and so does a `created_at` that does not parse.
+
+A version's `created_at` is when GitLab recorded the push, which trails the push itself: by under a second on an idle instance, by many seconds under load, and without limit while background jobs are paused. A reply written in that gap looks older than the change, which is why the reaction layer allows for a recording delay.
 
 ## CI: the head pipeline is an association, not a derived field
 

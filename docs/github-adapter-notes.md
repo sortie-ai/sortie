@@ -2,7 +2,7 @@
 
 What to know before you change `internal/scm/github`: the design decisions behind it, the places GitHub's model does not line up with ours, and the traps that cost someone a day.
 
-Last updated: 2026-11-01
+Last updated: 2026-12-29
 
 ## Shape of the package
 
@@ -117,6 +117,18 @@ The job log is one stream. Nothing in a line names its step, so the step has to 
 **A non-collaborator and an unknown login both refuse.** A non-collaborator answers `200` with `read`, a bot account such as `dependabot[bot]` answers `200` with `none`, and an unknown login answers `404`. None of them is a failure, so the adapter answers false for each.
 
 **The route needs push access.** A token whose account lacks push access to the repository gets `403` with "Must have push access to view collaborator permission", whatever login it asks about. The client reports a `403` that is not a rate limit as an auth error, and the lookup returns it as a failure, never as a refusal, so the caller can tell a token that cannot ask from an author who was refused. No classic scope or fine-grained permission is documented for the route.
+
+## Outdated review comments
+
+GitHub marks a line comment outdated by no longer reporting its current line, and the replies of the thread carry the same mark, so it does not tell whether a comment is older than the change. Whether an outdated comment still reaches a run is the reaction layer's decision (architecture section 11B.4 step g). The adapter only reports facts about the comments it is asked about:
+
+- A comment is a reply when the pull request's review comments route sets `in_reply_to_id` on it.
+- The comment is anchored to its `commit_id`.
+- The change time comes from the activity log of the head repository, filtered to the head branch: `GET /repos/{head repository}/activity?ref=refs/heads/{head branch}`. The change time is the `timestamp` of the newest entry whose `before` is the anchor. The head repository is not always the base repository, because a fork's branch logs its pushes in the fork.
+
+The activity log needs read access to the head repository's Contents (`contents=read` for a fine-grained token or a GitHub App). The adapter reports no change time, and the read still succeeds, when the pull request has no head repository, when the log answers with an authentication or not-found error, or when no entry leaves the anchor, as after a base-branch change with no push. An outdated reply then reaches a run even if a person's push settled it, and the first comment of a thread does not, even if a run was live at the change.
+
+**An inline comment's time is its review's `submitted_at`, not its own `created_at`.** `created_at` is when a draft was saved, and a comment in a batched review is published only when the review is submitted. The debounce window and the comparison with the change time both read that time. A missing or malformed time normalizes to zero without failing the read, and an outdated comment with a zero time reaches no run.
 
 ## The merge write path
 

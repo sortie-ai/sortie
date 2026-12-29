@@ -43,7 +43,7 @@ func TestBuiltinPromptsRenderForEveryContinuationKey(t *testing.T) {
 			}
 			data := any(fields)
 			if len(fields) == 0 {
-				data = []any{map[string]any{"id": "v-id", "file": "v-file", "start_line": "v-start", "end_line": "v-end", "reviewer": "v-reviewer", "body": "v-body"}}
+				data = []any{map[string]any{"id": "v-id", "file": "v-file", "start_line": "v-start", "end_line": "v-end", "reviewer": "v-reviewer", "body": "v-body", "outdated": false}}
 			}
 			for turn := 1; turn <= 2; turn++ {
 				got, _, err := BuildReactionTurnPrompt(mustParseAnalyze(t, "plain"), map[string]any{"identifier": "ID-1", "title": "T"}, nil, turn, 3, map[string]any{k.name: data})
@@ -52,5 +52,31 @@ func TestBuiltinPromptsRenderForEveryContinuationKey(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestBuiltinReviewCommentHeading(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, want string
+		end        int
+		outdated   bool
+	}{
+		{name: "current", want: "(line 5)"},
+		{name: "outdated", want: "(line 5 of an earlier version)", outdated: true},
+		{name: "outdated range", want: "(line 5-7 of an earlier version)", end: 7, outdated: true},
+	}
+	for _, key := range []string{"review_comments", "bot_review_comments"} {
+		for _, tt := range tests {
+			t.Run(key+" "+tt.name, func(t *testing.T) {
+				t.Parallel()
+				comments := []map[string]any{{"reviewer": "alice", "file": "a.go", "start_line": 5, "end_line": tt.end, "body": "b", "outdated": tt.outdated}}
+				got, _, err := BuildReactionTurnPrompt(mustParseAnalyze(t, "plain"), map[string]any{"identifier": "ID-1", "title": "T"}, nil, 1, 3, map[string]any{key: comments})
+				want := "\n### alice on a.go " + tt.want + "\n"
+				if err != nil || !strings.Contains(got, want) {
+					t.Errorf("BuildReactionTurnPrompt(%q, outdated %t, end_line %d) = %q, %v, want it to contain %q", key, tt.outdated, tt.end, got, err, want)
+				}
+			})
+		}
 	}
 }

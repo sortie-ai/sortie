@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- On GitLab and GitHub, prompt templates can use the new `outdated` key of a review comment to see that its line numbers are from an earlier version of the file. ([#1731](https://github.com/sortie-ai/sortie/issues/1731))
+
 ### Removed
 
 - A workflow that names the `copilot-cli` or `opencode` agent kind is no longer converted to `agent-client-protocol` and now fails at startup and in `sortie validate` like any unknown agent kind, so name `agent-client-protocol`, set `agent.command` to `copilot --acp` or `opencode acp` with any path or wrapper you used before, and set the model, reasoning level, tool permissions and other settings again, because the old block no longer applies. ([#1603](https://github.com/sortie-ai/sortie/issues/1603))
@@ -16,6 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - On trackers whose search lags behind, such as Jira, a parked issue no longer starts again by itself. ([#1625](https://github.com/sortie-ai/sortie/issues/1625))
 - When an OpenCode Go plan runs out, Sortie now waits for the reset OpenCode reports, instead of using up `agent.max_sessions` on runs that do no work. ([#1677](https://github.com/sortie-ai/sortie/issues/1677))
 - The number of used sessions shown to agents and on running issues now matches the count that `agent.max_sessions` limits. ([#1751](https://github.com/sortie-ai/sortie/pull/1751))
+- On GitLab and GitHub, code review replies written after the commented line changed, and comments written while the agent was working on it, now reach the agent instead of being silently ignored. ([#1731](https://github.com/sortie-ai/sortie/issues/1731))
 
 ## [1.33.0] - 2026-12-17
 
