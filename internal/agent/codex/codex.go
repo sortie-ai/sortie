@@ -888,9 +888,12 @@ func (a *CodexAdapter) RunTurn(ctx context.Context, session domain.Session, para
 				if !inTurn {
 					continue
 				}
-				spend.MarkModelReached()
 				state.turnReading = &reading
+				// On a full context window Codex overwrites its counter with a
+				// marker that holds no input or output tokens, so a reading
+				// alone does not show output.
 				if isNew {
+					spend.MarkModelReached()
 					snapshot := state.acc.SetTurnProvisional(provisional)
 					emit(domain.AgentEvent{
 						Type:         domain.EventTokenUsage,

@@ -486,21 +486,19 @@ func induceNativeAsyncSignal(t *testing.T, coords Coordinates, fixture *sharedFi
 // induceProtocolLimit induces limit_reached with an oversize filler
 // sized from clientProtocolMaxLineBytesMirror, graded from the
 // runtime's own token or request limit error. A profile that states
-// failing_value sends its success prompt instead, to a stand-in whose first
-// reply is cut off at the output-token limit: an oversize request would
-// overflow a real model's context and fail the turn instead of completing it.
+// failing_value sends its success prompt instead, to a stand-in that cuts
+// every reply off at the output-token limit: a provider's overflow error can
+// name the same cause as an ordinary bad request, so an oversize request
+// would not induce a recognizable limit.
 func induceProtocolLimit(t *testing.T, coords Coordinates, fixture *sharedFixture) gradedObservation {
 	t.Helper()
 	fillerSize := clientProtocolMaxLineBytesMirror - limitReachedMargin
 	prompt := strings.Repeat("a", fillerSize) + "\n\nReply with exactly SORTIE_LIMIT_PROBE_DONE."
 	turn := "the oversize turn"
 	if _, statesStandIn := coords.Profile.FailingModelEnviron(""); statesStandIn {
-		coords = withScriptedUpstream(t, coords, []fakemodel.Response{
-			{Text: "sortie qualification partial reply", Truncated: true},
-			{Text: "sortie qualification complete reply"},
-		})
+		coords = withScriptedUpstream(t, coords, truncatedReplies())
 		prompt = coords.Profile.ProbePrompts[promptKeySuccess]
-		turn = "the turn whose reply stopped at the output-token limit"
+		turn = "the turn whose replies stopped at the output-token limit"
 	}
 	sessionID, err := launchProtocolOneTurn(t, coords, fixture, prompt)
 	var agentErr *domain.AgentError
@@ -520,16 +518,16 @@ func induceProtocolLimit(t *testing.T, coords Coordinates, fixture *sharedFixtur
 // entries unserved, which the stand-in reports.
 const truncatedReplyCount = 3
 
+func truncatedReplies() []fakemodel.Response {
+	return slices.Repeat([]fakemodel.Response{{Text: "sortie qualification partial reply", Truncated: true}}, truncatedReplyCount)
+}
+
 // induceNativeLimit induces limit_reached on a native surface against a
 // stand-in upstream that cuts every reply off at the output-token limit,
 // graded from the recognizer's limit member.
 func induceNativeLimit(t *testing.T, coords Coordinates, fixture *sharedFixture, surface evidence.Surface) gradedObservation {
 	t.Helper()
-	script := make([]fakemodel.Response, truncatedReplyCount)
-	for i := range script {
-		script[i] = fakemodel.Response{Text: "sortie qualification partial reply", Truncated: true}
-	}
-	coords = withScriptedUpstream(t, coords, script)
+	coords = withScriptedUpstream(t, coords, truncatedReplies())
 	prompt := coords.Profile.ProbePrompts[promptKeySuccess]
 	output, seededID, launchErr := launchNativeOneTurn(t, coords, fixture, surface, prompt)
 	argv, _ := coords.Profile.EntryArgs(surface, coords.Model, "", prompt)

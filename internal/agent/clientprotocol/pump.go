@@ -101,12 +101,20 @@ type activeTurn struct {
 
 	usageUpdateSeen bool
 
+	occupancy usagesource.ContextReport
+
 	// refusal is the usage-limit refusal the turn's notifications or prompt
 	// error showed, a copy the turn owns. retrying latches once the runtime
 	// announced a retry of a refused request, after which a notified refusal is
 	// no longer the turn's.
 	refusal  *usagesource.Refusal
 	retrying bool
+
+	// tokenLimit holds while the latest notification reporting that the turn
+	// ended at a token limit still stands; tokenLimitMessage is the runtime's
+	// own text for that report, empty when it kept none.
+	tokenLimit        bool
+	tokenLimitMessage string
 
 	// pulledWindows are the windows of the turn-end pull, nil when none ran or
 	// it failed.
@@ -687,15 +695,19 @@ func (p *pumpState) handleMessage(msg *jsonrpc.Message) {
 }
 
 // handleTurnNotification lets the declaration read a notification, in a turn or
-// outside one, hands on the amounts it reports, and records what it shows of a
-// retry or refusal in the active turn. A notification that shows none of these
-// is only logged.
+// outside one, hands on the amounts it reports, and records what else it shows
+// in the active turn. A notification the turn takes nothing from and that
+// reports no amount is only logged.
 func (p *pumpState) handleTurnNotification(msg *jsonrpc.Message) {
 	if !p.sessionIDKnown || p.declaration.TurnNotification == nil {
 		p.state.logger.Debug("unhandled notification", slog.String("method", msg.Method))
 		return
 	}
-	signal := p.declaration.TurnNotification(p.sessionID, msg.Method, msg.Params)
+	var occupancy usagesource.ContextReport
+	if p.activeTurn != nil {
+		occupancy = p.activeTurn.occupancy
+	}
+	signal := p.declaration.TurnNotification(p.sessionID, msg.Method, msg.Params, occupancy)
 	applied := p.applyTurnSignal(signal)
 	p.observeAmounts(signal.Amounts)
 	if !applied && len(signal.Amounts) == 0 {
@@ -703,11 +715,12 @@ func (p *pumpState) handleTurnNotification(msg *jsonrpc.Message) {
 	}
 }
 
-// applyTurnSignal records a retry or refusal in the active turn and reports
-// whether the turn took one; outside a turn it takes none.
+// applyTurnSignal records a retry, a refusal, a token-limit report, or a
+// finished compaction in the active turn and reports whether the turn took
+// one; outside a turn it takes none.
 func (p *pumpState) applyTurnSignal(signal usagesource.TurnSignal) bool {
 	turn := p.activeTurn
-	if turn == nil || (!signal.Retrying && signal.Refusal == nil) {
+	if turn == nil || (!signal.Retrying && signal.Refusal == nil && !signal.TokenLimit && signal.CompactionFailed == nil) {
 		return false
 	}
 	if signal.Retrying {
@@ -716,6 +729,16 @@ func (p *pumpState) applyTurnSignal(signal usagesource.TurnSignal) bool {
 	if signal.Refusal != nil && turn.refusal == nil && !turn.retrying {
 		refusal := *signal.Refusal
 		turn.refusal = &refusal
+	}
+	if signal.CompactionFailed != nil {
+		turn.occupancy.CompactionFailed = *signal.CompactionFailed
+	}
+	if signal.TokenLimit {
+		turn.tokenLimit = true
+		turn.tokenLimitMessage = signal.TokenLimitMessage
+		// The runtime announces the rejection in agent message text, which
+		// does not show the turn reaching the model.
+		turn.usageUpdateSeen = false
 	}
 	return true
 }
@@ -770,7 +793,9 @@ func (p *pumpState) handleResponse(msg *jsonrpc.Message) {
 
 	evidence := stopReasonEvidence(resp.StopReason)
 	if turn.refusal != nil && resp.StopReason != stopReasonCancelled {
-		evidence = refusalEvidence(*turn.refusal, refusalMessage(*turn.refusal))
+		evidence = p.refusalEvidence(*turn.refusal, refusalMessage(*turn.refusal))
+	} else if turn.tokenLimit && resp.StopReason != stopReasonCancelled {
+		evidence = tokenLimitEvidence(tokenLimitMessageText(turn.tokenLimitMessage))
 	}
 	bound, _ := spendLowerBound(resp.Meta)
 	if bound > 0 {
@@ -791,7 +816,8 @@ func (p *pumpState) handleResponse(msg *jsonrpc.Message) {
 
 // promptErrorEvidence maps a session/prompt error. The declaration's verdict
 // outranks the authentication-required code, which a runtime also uses for its
-// usage limits; a refusal a notification showed earlier does not.
+// usage limits. A refusal a notification showed earlier does not outrank that
+// code, but does outrank a token-limit verdict.
 func (p *pumpState) promptErrorEvidence(turn *activeTurn, e *jsonrpc.Error) agentcore.TurnEvidence {
 	message := fmt.Sprintf("session/prompt error %d: %s", e.Code, quoteJSONRPCError(e))
 
@@ -803,7 +829,9 @@ func (p *pumpState) promptErrorEvidence(turn *activeTurn, e *jsonrpc.Error) agen
 	case verdict.Refusal != nil:
 		refusal := *verdict.Refusal
 		turn.refusal = &refusal
-		return refusalEvidence(refusal, message)
+		return p.refusalEvidence(refusal, message)
+	case verdict.TokenLimit && turn.refusal == nil:
+		return tokenLimitEvidence(message)
 	case verdict.Transient:
 		return responseErrorEvidence(message)
 	case e.Code == errorCodeAuthRequired:
@@ -813,7 +841,7 @@ func (p *pumpState) promptErrorEvidence(turn *activeTurn, e *jsonrpc.Error) agen
 			TerminalMessage:   agentcore.CredentialRefusedMessage(quoteJSONRPCError(e)),
 		}
 	case turn.refusal != nil:
-		return refusalEvidence(*turn.refusal, message)
+		return p.refusalEvidence(*turn.refusal, message)
 	}
 	return responseErrorEvidence(message)
 }
@@ -827,9 +855,17 @@ func responseErrorEvidence(message string) agentcore.TurnEvidence {
 }
 
 // refusalEvidence carries a copy of the refusal's limit, so a reset filled in
-// later never reaches the refusal the turn keeps.
-func refusalEvidence(r usagesource.Refusal, message string) agentcore.TurnEvidence {
+// later never reaches the refusal the turn keeps. A session whose figures are a
+// lower bound makes requests it does not show, whatever the runtime is known to
+// show otherwise.
+func (p *pumpState) refusalEvidence(r usagesource.Refusal, message string) agentcore.TurnEvidence {
 	limit := r.Limit
+	if r.RetryAfter > 0 {
+		limit.ResetsAt = time.Now().UTC().Add(r.RetryAfter)
+	}
+	if p.state.liveSpendLowerBound {
+		limit.ShowsRequests = false
+	}
 	return agentcore.TurnEvidence{
 		Terminal:          agentcore.TerminalFailure,
 		TerminalErrorKind: domain.ErrUsageLimit,
@@ -843,6 +879,23 @@ func refusalMessage(r usagesource.Refusal) string {
 		return "usage-limit refusal"
 	}
 	return fmt.Sprintf("usage-limit refusal: %q", redact.Truncate(r.Message, messageTruncateLimit))
+}
+
+// tokenLimitEvidence is the failure a turn ends with when the runtime
+// reports that a token limit ended it.
+func tokenLimitEvidence(message string) agentcore.TurnEvidence {
+	return agentcore.TurnEvidence{
+		Terminal:          agentcore.TerminalFailure,
+		TerminalErrorKind: domain.ErrTurnTokenLimit,
+		TerminalMessage:   message,
+	}
+}
+
+func tokenLimitMessageText(message string) string {
+	if message == "" {
+		return agentcore.TokenLimitMessage
+	}
+	return fmt.Sprintf("%s: %q", agentcore.TokenLimitMessage, redact.Truncate(message, messageTruncateLimit))
 }
 
 // contextUntilStop returns a context that ends when stop closes or cancel is
@@ -1119,6 +1172,7 @@ func (p *pumpState) handleSessionUpdateMessage(msg *jsonrpc.Message) {
 	}
 
 	p.observeSessionUpdateAmounts(notif.Update.Remainder)
+	p.observeOwnRequest(notif.Update.Remainder)
 
 	sue, recognized := parseSessionUpdate(notif.Update.Remainder)
 	if !recognized {
@@ -1135,7 +1189,7 @@ func (p *pumpState) handleSessionUpdateMessage(msg *jsonrpc.Message) {
 	p.observeChildSession(notif.Update.Remainder)
 	p.observeModelReached(sue.kind)
 	if sue.kind == updateUsage {
-		p.observeUsageUpdate()
+		p.observeUsageUpdate(notif.Update.Remainder)
 	}
 
 	result := applySessionUpdate(p.tracker, sue, p.declaration.OtherToolCall)
@@ -1166,6 +1220,16 @@ func (p *pumpState) observeChildSession(update json.RawMessage) {
 	turn.children.note(p.declaration.ChildSession(p.sessionID, update))
 }
 
+// observeOwnRequest records that the active turn reached the model when update
+// shows a request the runtime made itself, whatever the update's variant.
+func (p *pumpState) observeOwnRequest(update json.RawMessage) {
+	turn := p.activeTurn
+	if turn == nil || p.declaration.OwnRequest == nil || !p.declaration.OwnRequest(update) {
+		return
+	}
+	turn.spend.MarkModelReached()
+}
+
 // observeSessionUpdateAmounts hands the amounts the declaration reads off a
 // session update to the ledger, whatever the update's variant.
 func (p *pumpState) observeSessionUpdateAmounts(update json.RawMessage) {
@@ -1184,9 +1248,23 @@ func (p *pumpState) observeAmounts(readings []usage.AmountReading) {
 	p.ledger.ObserveAmounts(readings, p.activeTurn != nil)
 }
 
-func (p *pumpState) observeUsageUpdate() {
-	if p.activeTurn != nil {
-		p.activeTurn.usageUpdateSeen = true
+func (p *pumpState) observeUsageUpdate(update json.RawMessage) {
+	turn := p.activeTurn
+	if turn == nil {
+		return
+	}
+	// The generated usageUpdate type reads an absent count as zero.
+	var report struct {
+		Used *int64 `json:"used"`
+		Size *int64 `json:"size"`
+	}
+	if json.Unmarshal(update, &report) == nil && report.Used != nil && report.Size != nil {
+		turn.occupancy.Used, turn.occupancy.Size = *report.Used, *report.Size
+	}
+	turn.usageUpdateSeen = true
+	// Another model request shows that the reported limit did not end the turn.
+	if p.declaration.UsageUpdateBeforeRequest {
+		turn.tokenLimit = false
 	}
 }
 
@@ -1264,7 +1342,8 @@ func (p *pumpState) observeModelReached(kind sessionUpdateKind) {
 // isRuntimeText reports whether agent message text arriving now is the runtime's
 // own: text after the client began ending the turn, which a runtime may write to
 // announce the cancellation, and under a declaration that sends a usage_update
-// before each model request, text ahead of the turn's first one.
+// before each model request, text ahead of the turn's first one or between a
+// token-limit report and the next one.
 func (p *pumpState) isRuntimeText() bool {
 	turn := p.activeTurn
 	if turn.pendingEnd != turnEndNone {
@@ -1423,7 +1502,7 @@ func (p *pumpState) finalizeTurnWithUsage(ev agentcore.TurnEvidence, observed *u
 
 // resetFromPulledWindows fills a zero reset of the turn's refusal with the one
 // the usage component chooses among the windows of the turn-end pull, under the
-// configured model. A reset the records already set is never replaced.
+// configured model. A reset already set is never replaced.
 func (p *pumpState) resetFromPulledWindows(turn *activeTurn, ev agentcore.TurnEvidence) {
 	if turn.refusal == nil || !turn.refusal.WindowReset || ev.TerminalErrorKind != domain.ErrUsageLimit ||
 		ev.UsageLimit == nil || !ev.UsageLimit.ResetsAt.IsZero() {

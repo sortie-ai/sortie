@@ -66,8 +66,9 @@ const eventMessage = "{{if .Message}}: {{.Message}}{{end}}"
 
 // Fragments shared by the attention templates.
 const (
-	parkedClears = "Clears when a poll tick finds `{{.Label}}` removed from the issue{{if .Unseen}} after Sortie has seen it there{{end}}" +
-		"{{if .State}}, or the issue moved out of {{.State}}{{end}}."
+	parkedClearsWhen = "Clears when a poll tick finds `{{.Label}}` removed from the issue{{if .Unseen}} after Sortie has seen it there{{end}}" +
+		"{{if .State}}, or the issue moved out of {{.State}}{{end}}"
+	parkedClears    = parkedClearsWhen + "."
 	parkedSeen      = "{{if .Unseen}} (not yet seen on the issue){{end}}"
 	budgetLeaves    = "or after the issue leaves the active tracker states."
 	triesOfMax      = "{{count .Tries}}{{if .HasMax}} of {{count .Max}}{{end}}"
@@ -191,6 +192,10 @@ var table = map[string]parts{
 		short: "Parked: no evidence of work",
 		long:  "Parked: the issue's runs ended without evidence of work as many times in a row as the limit allows. " + parkingLabel,
 	},
+	"parked_turn_token_limit": {
+		short: "Parked: model token limit reached",
+		long:  "Parked: a run stopped because its prompt, its conversation, or an answer reached a token limit of the model. " + parkingLabel,
+	},
 
 	"held_escalated_ci": {
 		short: "CI escalated on #{{.PR}}",
@@ -267,6 +272,13 @@ var table = map[string]parts{
 		why: "The issue's runs ended without evidence of work as many times in a row as `agent.max_consecutive_absences` allows, " +
 			"so Sortie parked it under the label `{{.Label}}`" + parkedSeen + ".",
 		clears: parkedClears,
+	},
+	"attn_parked_turn_token_limit": {
+		reason: "Parked: model token limit reached",
+		why: "A run stopped because its prompt, its conversation, or an answer reached a token limit of the model, " +
+			"so Sortie parked the issue under the label `{{.Label}}`" + parkedSeen + ".",
+		clears: parkedClearsWhen + "; the next run starts a new session, and a prompt that was too long by itself stops it again " +
+			"unless the issue, the prompt template, or the model changes.",
 	},
 	"attn_budget_tokens": {
 		reason: "Token budget reached",
@@ -666,6 +678,7 @@ var waitClauses = map[string]string{
 	"backoff":    "the last check did not complete; next check",
 	"retry_slot": "another run or retry holds the issue; next check",
 	"triage":     "it waits on its triage command; next check",
+	"parked":     "the issue is parked; next check",
 }
 
 // otherWaitClause leads the next-check clause of any other Wait value.

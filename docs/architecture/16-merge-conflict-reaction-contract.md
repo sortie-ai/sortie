@@ -34,7 +34,7 @@ Loop body per `ReactionKindMergeConflict` entry in `state.PendingReactions`:
 
 1. Delete the entry from the map (prevents reprocessing within the same tick).
 2. Type-assert `KindData` to `*MergeConflictReactionData`; on mismatch, log and skip.
-3. Drop the entry when its age, counted from the entry's creation or its last retry-slot deferral and never from the last recorded head, exceeds the configured `reactions.merge_conflicts.watch_window_ms` (default `1800000`, thirty minutes; `0` removes the bound). The window never drops an entry whose escalation stands (§11E.5).
+3. Drop the entry when its age, counted from the entry's creation, its last retry-slot deferral, or the next check its last wait `parked` set, and never from the last recorded head, exceeds the configured `reactions.merge_conflicts.watch_window_ms` (default `1800000`, thirty minutes; `0` removes the bound). The window never drops an entry whose escalation stands (§11E.5).
 4. Respect the `PendingRetryAt` poll throttle: if `now < PendingRetryAt`, re-enqueue and continue.
 5. If the entry holds a triage run that has not finished (Section 5.3.8), re-enqueue it ready for the next tick and continue. `GetMergeability` is not called and the pending-backoff counter is untouched.
 6. Call `GetMergeability`. On error, increment the pending-backoff counter, set `PendingRetryAt`, re-enqueue, count `sortie_merge_conflict_checks_total{result="error"}`, and continue.
@@ -43,17 +43,18 @@ Loop body per `ReactionKindMergeConflict` entry in `state.PendingReactions`:
    - `MergeabilityDirty`: apply the dirty-branch logic described in §11E.4 and §11E.5.
    - All other values (`clean`, `unstable`, `blocked`): cancel any in-flight triage run, whose fingerprint this branch is about to erase; delete the fingerprint row; delete the per-episode attempt counter (`delete(state.ReactionAttempts, rkey)`); re-enqueue at `now + poll_interval`; count `"clear"`. This closes the episode.
 
-An entry whose escalation stands (§11E.5) runs steps 1 to 6 and the switch of step 7 as above, and the dirty branch differs. A head whose fingerprint equals the escalation's subject re-enqueues the entry at `now + poll_interval` and does nothing else: no dispatch, no escalation action, no triage run, and no counter change. A head whose fingerprint differs from the subject ends the escalation, and the pass goes on from the head-change block as for an entry with none. A not-dirty read ends the escalation through the episode exit of step 7.
+An entry whose escalation stands (§11E.5) runs steps 1 to 6 and the switch of step 7 as above, and the dirty branch differs. A head whose fingerprint equals the escalation's subject re-enqueues the entry at `now + poll_interval` and does nothing else: no dispatch, no escalation action, no triage run, and no counter change. A head whose fingerprint differs from the subject ends the escalation, and the pass goes on through the guards of Section 11E.4 and the head-change block as for an entry with none. A not-dirty read ends the escalation through the episode exit of step 7.
 
 ### 11E.4 Fingerprint and deduplication
 
-Before any dispatch, the dirty branch applies three precondition guards, in order. All three run before any counter increment, so a deferral never burns an attempt:
+Before any dispatch, the dirty branch applies the precondition guards below, in order. Each runs before any counter increment, so a deferral never burns an attempt:
 
-- **Retry-slot guard**: consult the retry slot (Section 7.5) first, ahead of every other guard. A non-nil incumbent means the branch defers as a whole, re-enqueuing the pending entry with its watch window restarted, its creation time unchanged, and returning without touching the fingerprint, the counter, or `sortie_merge_conflict_checks_total`.
+- **Park guard**: while the issue is parked for a token limit (park reason `turn_token_limit`, Section 14.2), the branch defers as a whole, re-enqueuing the pending entry with the wait `parked`, its next check one `reactions.merge_conflicts.poll_interval_ms` ahead, and its watch window restarted from that check, its creation time unchanged, and returning without touching the fingerprint, the counter, or `sortie_merge_conflict_checks_total`. A park of another reason does not defer the branch.
+- **Retry-slot guard**: consult the retry slot (Section 7.5) next, ahead of the remaining guards. A non-nil incumbent means the branch defers as a whole, re-enqueuing the pending entry with its watch window restarted, its creation time unchanged, and returning without touching the fingerprint, the counter, or `sortie_merge_conflict_checks_total`.
 - **D1a**: if `status.HeadSHA == ""`, defer at poll interval (no rebase anchor).
 - **D1b**: if `status.BaseBranch == ""`, defer at poll interval (no rebase target). This is defense-in-depth: every wired adapter always populates `BaseBranch` (§11E.1), so D1b is a safety net rather than a normal-operation path on any of them.
 
-After all three guards pass, the fingerprint is computed as `sha256(headSHA)` and upserted into `reaction_fingerprints` with `kind = "merge-conflict"`. The reaction reuses the existing table; no migration is required. The fingerprint key `(issue_id, "merge-conflict")` is independent of the `"merge"` fingerprint the auto-merge reaction maintains.
+After the guards pass, the fingerprint is computed as `sha256(headSHA)` and upserted into `reaction_fingerprints` with `kind = "merge-conflict"`. The reaction reuses the existing table; no migration is required. The fingerprint key `(issue_id, "merge-conflict")` is independent of the `"merge"` fingerprint the auto-merge reaction maintains.
 
 When the stored fingerprint matches the computed value and is marked dispatched, the entry is re-enqueued at `now + poll_interval` with no increment and no dispatch. This dedup prevents a persistent same-head observation from firing multiple continuations while the rebase is in flight.
 

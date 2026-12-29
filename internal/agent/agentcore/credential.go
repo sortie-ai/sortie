@@ -160,6 +160,11 @@ func isTerminalVerificationError(err error) bool {
 	if agentErr.Kind == domain.ErrCredentialUnverified || agentErr.Kind == domain.ErrUsageLimit {
 		return true
 	}
+	// The verification prompt carries nothing of the issue, so a token limit
+	// here comes from the host's setup.
+	if agentErr.Kind == domain.ErrTurnTokenLimit {
+		return false
+	}
 	return !agentErr.Kind.RetryClassification().Retryable
 }
 

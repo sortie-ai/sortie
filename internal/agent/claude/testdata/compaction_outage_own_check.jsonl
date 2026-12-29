@@ -1,0 +1,3 @@
+{"type":"system","subtype":"status","status":null,"compact_result":"failed","compact_error":"API Error: 503 upstream unavailable. This is a server-side issue, usually temporary \u2014 try again in a moment. If it persists, check your inference gateway (127.0.0.1:19202)."}
+{"type":"assistant","error":"invalid_request","parent_tool_use_id":null,"message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"Prompt is too long"}]}}
+{"type":"result","subtype":"success","is_error":true,"terminal_reason":"blocking_limit","api_error_status":null,"num_turns":1,"result":"Prompt is too long","usage":{"input_tokens":0,"output_tokens":0},"model_usage_since_last_result":{}}

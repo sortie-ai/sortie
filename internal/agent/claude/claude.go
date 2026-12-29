@@ -149,6 +149,10 @@ type sessionState struct {
 
 	authRefused bool
 
+	compactResult  string
+	compactError   string
+	assistantError string
+
 	// rateLimit is the turn's latest rate_limit_event; it tells a
 	// subscription refusal from an API-key 429.
 	rateLimit *rawRateLimitInfo
@@ -169,6 +173,9 @@ func (s *sessionState) resetTurn() {
 	s.humanInputEnds = false
 	s.humanInputDetail = ""
 	s.authRefused = false
+	s.compactResult = ""
+	s.compactError = ""
+	s.assistantError = ""
 	s.rateLimit = nil
 }
 
@@ -321,6 +328,12 @@ func (a *ClaudeCodeAdapter) StartSession(ctx context.Context, params domain.Star
 					}
 					agentcore.EmitSessionStarted(emit, pid, state.claudeSessionID)
 					state.apiCallStart = time.Now()
+				case "status":
+					if event.CompactResult != "" {
+						state.compactResult = event.CompactResult
+						state.compactError = event.CompactError
+					}
+					agentcore.EmitNotification(emit, "")
 				case "api_retry":
 					agentcore.EmitNotification(emit, formatAPIRetry(event))
 				case "permission_denied":
@@ -341,6 +354,7 @@ func (a *ClaudeCodeAdapter) StartSession(ctx context.Context, params domain.Star
 				}
 
 			case "assistant":
+				state.assistantError = event.ErrorField
 				if event.ErrorField == authenticationFailedError {
 					state.authRefused = true
 				}
@@ -447,6 +461,11 @@ func (a *ClaudeCodeAdapter) StartSession(ctx context.Context, params domain.Star
 					} else if limit := usageLimitOf(lastResult, state.rateLimit); limit != nil {
 						ev.TerminalErrorKind = domain.ErrUsageLimit
 						ev.UsageLimit = limit
+					} else if state.endedAtTokenLimit(lastResult) {
+						ev.TerminalErrorKind = domain.ErrTurnTokenLimit
+						if strings.TrimSpace(lastResult.Result) == "" {
+							ev.TerminalMessage = agentcore.TokenLimitMessage
+						}
 					}
 				}
 			}
@@ -513,6 +532,25 @@ func usageLimitOf(result *rawEvent, info *rawRateLimitInfo) *domain.UsageLimit {
 		limit.ResetsAt = time.Unix(info.ResetsAt, 0).UTC()
 	}
 	return limit
+}
+
+// endedAtTokenLimit reports whether a failed result ended at a token limit
+// of the model.
+func (s *sessionState) endedAtTokenLimit(result *rawEvent) bool {
+	if !result.IsError {
+		return false
+	}
+	switch result.TerminalReason {
+	case "rapid_refill_breaker":
+		return true
+	case "prompt_too_long", "blocking_limit":
+		// A compaction that met a provider outage ends the run the same way,
+		// and the session works again once the provider is back. Only these
+		// two causes mean nothing was left to compact.
+		return s.compactResult != "failed" ||
+			s.compactError == "exhausted" || s.compactError == "too_few_groups"
+	}
+	return s.assistantError == "max_output_tokens"
 }
 
 // StopSession gracefully terminates the session's running subprocess, if any.

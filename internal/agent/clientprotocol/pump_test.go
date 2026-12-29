@@ -1019,19 +1019,60 @@ func TestEndUnrepliedSettlesARemoteTurnThroughItsRecordsRead(t *testing.T) {
 	}
 }
 
+func turnLines(t *testing.T) map[string]string {
+	t.Helper()
+	var lines map[string]string
+	if err := json.Unmarshal(waittest.File(t, "testdata/usage_limit/turn_lines.json"), &lines); err != nil {
+		t.Fatalf("json.Unmarshal(turn lines) error = %v", err)
+	}
+	return lines
+}
+
+func recognizingDeclaration(t *testing.T, declaration usagesource.Declaration, runtime string) usagesource.Declaration {
+	t.Helper()
+	known, err := usagesource.Declarations.Get(runtime)
+	if err != nil {
+		t.Fatalf("usagesource.Declarations.Get(%q) error = %v", runtime, err)
+	}
+	declaration.UsageUpdateBeforeRequest = known.UsageUpdateBeforeRequest
+	declaration.TurnNotification = known.TurnNotification
+	declaration.OwnRequest = known.OwnRequest
+	declaration.PromptError = known.PromptError
+	return declaration
+}
+
 func TestPumpRuntimeTextIsNotServedOutput(t *testing.T) {
 	t.Parallel()
 
 	const usageUpdateLine = `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-test","update":{"sessionUpdate":"usage_update","used":12000,"size":200000}}}`
+	const endTurn = `"result":{"stopReason":"end_turn"}`
+	wire := turnLines(t)
+	notifying, errorNaming := wire["notifyingRuntime"], wire["errorNamingRuntime"]
+	overBudget := []string{
+		`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-test","update":{"sessionUpdate":"usage_update","used":412434,"size":128000}}}`,
+		wire["overBudgetEvent"],
+		`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"sess-test","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Error: Request exceeds the model's prompt budget after reserving output (412434 tokens; limit 128000). Reduce context or compact before continuing."}}}}`,
+	}
+	answered := []string{usageUpdateLine, pulledUsageChunkLine}
 	tests := []struct {
-		name            string
-		lines           []string
-		afterCancel     []string
-		wantUnaccounted bool
+		name               string
+		runtime            string
+		lines              []string
+		replyWithoutCancel string
+		afterCancel        []string
+		wantKind           domain.AgentErrorKind
+		wantUnaccounted    bool
 	}{
-		{name: "text before the usage_update", lines: []string{pulledUsageChunkLine, usageUpdateLine}},
-		{name: "text after the usage_update", lines: []string{usageUpdateLine, pulledUsageChunkLine}, wantUnaccounted: true},
-		{name: "text after the cancel", lines: []string{usageUpdateLine}, afterCancel: []string{pulledUsageChunkLine}},
+		{name: "text before the usage_update", runtime: notifying, lines: []string{pulledUsageChunkLine, usageUpdateLine}, wantKind: domain.ErrTurnCancelled},
+		{name: "text after the usage_update", runtime: notifying, lines: []string{usageUpdateLine, pulledUsageChunkLine}, wantKind: domain.ErrTurnCancelled, wantUnaccounted: true},
+		{name: "text after the cancel", runtime: notifying, lines: []string{usageUpdateLine}, afterCancel: []string{pulledUsageChunkLine}, wantKind: domain.ErrTurnCancelled},
+		{name: "over budget with nothing before it", runtime: notifying, lines: overBudget, replyWithoutCancel: endTurn, wantKind: domain.ErrTurnTokenLimit},
+		{name: "model text, then over budget", runtime: notifying, lines: slices.Concat(answered, overBudget), replyWithoutCancel: endTurn, wantKind: domain.ErrTurnTokenLimit, wantUnaccounted: true},
+		{name: "over budget voided by a later request", runtime: notifying, lines: slices.Concat(overBudget, answered), replyWithoutCancel: endTurn, wantUnaccounted: true},
+		{name: "a refusal outranks over budget", runtime: notifying, lines: slices.Concat(overBudget, []string{wire["quotaEvent"]}), replyWithoutCancel: endTurn, wantKind: domain.ErrUsageLimit},
+		{name: "over budget with a cancelled stop reason", runtime: notifying, lines: overBudget, replyWithoutCancel: `"result":{"stopReason":"cancelled"}`, wantKind: domain.ErrTurnFailed},
+		{name: "compaction, then a refusal", runtime: errorNaming, lines: []string{wire["compaction"]}, replyWithoutCancel: `"error":` + wire["quotaError"], wantKind: domain.ErrUsageLimit, wantUnaccounted: true},
+		{name: "refusal with nothing before it", runtime: errorNaming, replyWithoutCancel: `"error":` + wire["quotaError"], wantKind: domain.ErrUsageLimit},
 	}
 
 	for _, tt := range tests {
@@ -1039,27 +1080,38 @@ func TestPumpRuntimeTextIsNotServedOutput(t *testing.T) {
 			t.Parallel()
 
 			synctest.Test(t, func(t *testing.T) {
-				declaration := scriptedSpendDeclaration(nil, nil, errors.New("journal unreadable"))
-				declaration.UsageUpdateBeforeRequest = true
+				declaration := recognizingDeclaration(t, scriptedSpendDeclaration(nil, nil, errors.New("journal unreadable")), tt.runtime)
 				state, out, inPw := newDeclaredSession(t, declaration, mustLedger(t, declaration, usage.RecordsRead{OK: true}))
 				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
 				outcomeCh := runTurnAsyncCtx(ctx, state, domain.RunTurnParams{Prompt: "go", OnEvent: func(domain.AgentEvent) {}})
 				promptID := out.awaitMethod(t, methodSessionPrompt)
 				for _, line := range tt.lines {
 					sendLine(t, inPw, line)
 				}
-				// The pump must classify every line before the cancel reaches it;
-				// with both ready, its select would pick one at random.
-				synctest.Wait()
-				cancel()
-				out.awaitMethod(t, methodSessionCancel)
-				for _, line := range tt.afterCancel {
-					sendLine(t, inPw, line)
+				if tt.replyWithoutCancel != "" {
+					sendLine(t, inPw, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,%s}`, promptID, tt.replyWithoutCancel))
+				} else {
+					// The pump must classify every line before the cancel reaches it;
+					// with both ready, its select would pick one at random.
+					synctest.Wait()
+					cancel()
+					out.awaitMethod(t, methodSessionCancel)
+					for _, line := range tt.afterCancel {
+						sendLine(t, inPw, line)
+					}
+					respondLine(t, inPw, promptID, promptResponse{StopReason: stopReasonCancelled})
 				}
-				respondLine(t, inPw, promptID, promptResponse{StopReason: stopReasonCancelled})
 
 				outcome := waittest.Receive(t, outcomeCh, "turn outcome")
 
+				var kind domain.AgentErrorKind
+				if agentErr, ok := errors.AsType[*domain.AgentError](outcome.err); ok {
+					kind = agentErr.Kind
+				}
+				if kind != tt.wantKind {
+					t.Errorf("RunTurn() error = %v, want kind %q", outcome.err, tt.wantKind)
+				}
 				if outcome.result.SpendUnaccounted != tt.wantUnaccounted {
 					t.Errorf("RunTurn() SpendUnaccounted = %v, want %v", outcome.result.SpendUnaccounted, tt.wantUnaccounted)
 				}
@@ -1528,10 +1580,13 @@ func TestPumpPromptErrorKind(t *testing.T) {
 	tests := []struct {
 		name     string
 		code     int
+		notified bool
 		wantKind domain.AgentErrorKind
 	}{
-		{"authentication required ends as a refused credential", -32000, domain.ErrCredentialUnverified},
-		{"any other code stays a response error", -32603, domain.ErrResponseError},
+		{"authentication required ends as a refused credential", -32000, false, domain.ErrCredentialUnverified},
+		{"any other code stays a response error", -32603, false, domain.ErrResponseError},
+		{"a token-limit verdict", -32001, false, domain.ErrTurnTokenLimit},
+		{"a notified refusal outranks a token-limit verdict", -32001, true, domain.ErrUsageLimit},
 	}
 
 	const runtimeText = "API key is invalid."
@@ -1539,13 +1594,22 @@ func TestPumpPromptErrorKind(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			state, outPr, inPw := newTestSession(t, domain.AgentConfig{}, clientProtocolMaxLineBytes)
-			out := newOutboundReader(outPr)
-			markSessionKnown(state)
+			declaration := scriptedSpendDeclaration(nil, nil, nil)
+			declaration.PromptError = func(e jsonrpc.Error) usagesource.PromptVerdict {
+				return usagesource.PromptVerdict{TokenLimit: e.Code == -32001}
+			}
+			declaration.TurnNotification = func(string, string, json.RawMessage, usagesource.ContextReport) usagesource.TurnSignal {
+				return usagesource.TurnSignal{Refusal: &usagesource.Refusal{}}
+			}
+			state, out, inPw := newDeclaredSession(t, declaration, nil)
 
 			var events []domain.AgentEvent
 			outcomeCh := runTurnAsync(state, domain.RunTurnParams{Prompt: "go", OnEvent: collectEvents(&events)})
-			respondErrorLine(t, inPw, out.awaitMethod(t, methodSessionPrompt), tt.code, runtimeText)
+			promptID := out.awaitMethod(t, methodSessionPrompt)
+			if tt.notified {
+				sendLine(t, inPw, `{"jsonrpc":"2.0","method":"test/refusal","params":{}}`)
+			}
+			respondErrorLine(t, inPw, promptID, tt.code, runtimeText)
 			outcome := waittest.Receive(t, outcomeCh, "turn outcome")
 
 			agentErr, ok := errors.AsType[*domain.AgentError](outcome.err)
@@ -1562,6 +1626,7 @@ func TestPumpPromptErrorKind(t *testing.T) {
 func TestPumpRefusalResetSourcing(t *testing.T) {
 	t.Parallel()
 
+	wire := turnLines(t)
 	base := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
 	later := base.Add(time.Hour)
 	window := func(key string, at time.Time) usage.WindowReading {
@@ -1581,6 +1646,9 @@ func TestPumpRefusalResetSourcing(t *testing.T) {
 		records   usagesource.Records
 		readErr   error
 		wantReset time.Time
+		goLimit   bool
+		partial   bool
+		wantShows bool
 	}{
 		{name: "exhausted window", refusal: fromWindow, windows: []usage.WindowReading{window("m1", base)}, wantReset: base},
 		{name: "no window reset", windows: []usage.WindowReading{window("m1", base)}},
@@ -1590,12 +1658,12 @@ func TestPumpRefusalResetSourcing(t *testing.T) {
 		{name: "failed pull", refusal: fromWindow, windows: []usage.WindowReading{window("m1", base)}, pullErr: errors.New("pull failed")},
 		{name: "failed records read", refusal: usagesource.Refusal{Name: "quota"}, records: record("quota", base), readErr: errors.New("unreadable")},
 		{name: "record of another refusal", refusal: usagesource.Refusal{Name: "quota"}, records: record("budget", base)},
+		{name: "the delay the refusal carries survives a failed records read", readErr: errors.New("unreadable"), goLimit: true, wantShows: true},
+		{name: "a lower-bound session does not claim to show every request", readErr: errors.New("unreadable"), goLimit: true, partial: true},
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
+		check := func(t *testing.T) {
 			declaration := scriptedSpendDeclaration(nil, nil, nil)
 			declaration.ReadRecords = func(context.Context, usagesource.PullRuntime) (usagesource.Records, error) {
 				return tt.records, tt.readErr
@@ -1605,16 +1673,29 @@ func TestPumpRefusalResetSourcing(t *testing.T) {
 				return tt.windows, tt.pullErr
 			}
 			declaration.PromptError = func(jsonrpc.Error) usagesource.PromptVerdict { return usagesource.PromptVerdict{Refusal: &tt.refusal} }
+			declaration.Live.Spend.LowerBound = tt.partial
+			sent, wantReset := `{"code":429,"message":"quota exhausted"}`, tt.wantReset
+			if tt.goLimit {
+				declaration.PromptError = recognizingDeclaration(t, declaration, wire["errorNamingRuntime"]).PromptError
+				sent, wantReset = wire["goLimitError"], time.Now().Add(2*time.Hour)
+			}
 			state, out, inPw := newDeclaredSession(t, declaration, mustLedger(t, declaration, usage.RecordsRead{OK: true}))
 			state.configuredModel = tt.model
+			newSessionLedger(t.Context(), state, declaration, false, nil)
 
 			outcomeCh := runTurnAsync(state, domain.RunTurnParams{Prompt: "go", OnEvent: func(domain.AgentEvent) {}})
-			respondErrorLine(t, inPw, out.awaitMethod(t, methodSessionPrompt), 429, "quota exhausted")
+			sendLine(t, inPw, fmt.Sprintf(`{"jsonrpc":"2.0","id":%s,"error":%s}`, out.awaitMethod(t, methodSessionPrompt), sent))
 			agentErr, ok := errors.AsType[*domain.AgentError](waittest.Receive(t, outcomeCh, "turn outcome").err)
 
-			if !ok || agentErr.Kind != domain.ErrUsageLimit || !agentErr.UsageLimit.ResetsAt.Equal(tt.wantReset) {
-				t.Errorf("RunTurn() error = %+v, want kind %q with ResetsAt %v", agentErr, domain.ErrUsageLimit, tt.wantReset)
+			if !ok || agentErr.Kind != domain.ErrUsageLimit || !agentErr.UsageLimit.ResetsAt.Equal(wantReset) {
+				t.Errorf("RunTurn() error = %+v, want kind %q with ResetsAt %v", agentErr, domain.ErrUsageLimit, wantReset)
+			} else if agentErr.UsageLimit.ShowsRequests != tt.wantShows {
+				t.Errorf("RunTurn() UsageLimit.ShowsRequests = %v, want %v", agentErr.UsageLimit.ShowsRequests, tt.wantShows)
 			}
+		}
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, check)
 		})
 	}
 }

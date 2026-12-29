@@ -10,11 +10,21 @@ import (
 )
 
 // The runtime's own names for the session error event and for the error types
-// that are a usage-limit refusal.
+// that are a usage-limit refusal or can report a token limit.
 const (
 	CopilotSessionErrorEvent = "session.error"
 	CopilotQuotaError        = "quota"
 	CopilotRateLimitError    = "rate_limit"
+	CopilotQueryError        = "query"
+)
+
+const (
+	copilotUsageEvent      = "assistant.usage"
+	copilotCompactionEvent = "session.compaction_complete"
+
+	// copilotContextLimit is both a session error type and the failure reason
+	// of a compaction.
+	copilotContextLimit = "context_limit"
 )
 
 var errNotObject = errors.New("session error data is not a JSON object")
@@ -26,6 +36,10 @@ type CopilotSessionError struct {
 
 	// Message is data.message, trimmed; empty when absent or not a JSON string.
 	Message string
+
+	// HasStatus reports that data.statusCode is present and not null, so a
+	// provider answered.
+	HasStatus bool
 }
 
 // CopilotRefusal is what a refusing session error means for the run.
@@ -48,9 +62,11 @@ func CopilotParseSessionError(data []byte) (CopilotSessionError, error) {
 	if members == nil {
 		return CopilotSessionError{}, fmt.Errorf("parse session error data: %w", errNotObject)
 	}
+	status := members["statusCode"]
 	return CopilotSessionError{
 		ErrorType: stringMember(members["errorType"]),
 		Message:   strings.TrimSpace(stringMember(members["message"])),
+		HasStatus: len(status) > 0 && string(status) != "null",
 	}, nil
 }
 

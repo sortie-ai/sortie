@@ -8,7 +8,7 @@ decision-makers: Serghei Iakovlev
 
 ## Context and Problem Statement
 
-Real workloads mix routine issues with hard ones. Operators want routine work on a cheaper model at a lower reasoning level and hard work on a stronger model at a higher one, chosen from one `WORKFLOW.md` by the same dispatch rules that already route issues. The model and the reasoning level are settings of an agent kind: both live in the settings block named for the kind (`claude-code:`, `codex:`, `copilot-cli:`, `opencode:`), where `effort` sits beside `model` and means the same thing in every block that reads it.
+Real workloads mix routine issues with hard ones. Operators want routine work on a cheaper model at a lower reasoning level and hard work on a stronger model at a higher one, chosen from one `WORKFLOW.md` by the same dispatch rules that already route issues. The model and the reasoning level are settings of an agent kind: both live in the settings block named for the kind (`claude-code:`, `codex:`, `agent-client-protocol:`), where `effort` sits beside `model` and means the same thing in every block that reads it.
 
 Before this decision a rule could choose only the agent kind and the prompt template. Every issue a kind ran used that kind's one top-level block, so sending two groups of issues to two models of the same kind meant running two workflows, or editing the workflow each time. The same limit blocked a second pattern: separate work profiles in one workflow, such as writing a specification, implementing it, and handling review, each on its own kind or model. Changing that is a change to the design of dispatch rules, so this record restates that design in full and replaces `0011-dispatch-rule-configuration.md`.
 
@@ -135,7 +135,7 @@ The operator learns one rule: an issue keeps its agent kind, template and rule u
 
 ### Session continuity across a settings change
 
-A change of settings between attempts does not by itself end a session: an attempt that resumes resumes with the settings it resolved. Every kind that reads `model` and `effort` continues the same conversation when a session is resumed under a different model or level, carrying the earlier history to the new model as context: the runtimes behind `copilot-cli` and `opencode` apply the model and level given at resume to the resumed session, `codex` sends the model and level on every turn of a thread, `agent-client-protocol` sets the level on the session's reasoning option each time a session opens, and `claude-code` already switches models inside one session. Continuity is owed to the conversation, not to the model, so the reason that freezes the kind does not extend to its settings.
+A change of settings between attempts does not by itself end a session: an attempt that resumes resumes with the settings it resolved. Every kind that reads `model` and `effort` continues the same conversation when a session is resumed under a different model or level, carrying the earlier history to the new model as context: `codex` sends the model and level on every turn of a thread, `agent-client-protocol` sets the level on the session's reasoning option each time a session opens, and `claude-code` already switches models inside one session. Continuity is owed to the conversation, not to the model, so the reason that freezes the kind does not extend to its settings.
 
 What this requires of an adapter is that it deliver the resolved settings on a resumed session as on a new one, on every turn or, where the runtime keeps a session configuration, each time a session opens and before its first turn, rather than rely on the runtime to remember them; a runtime may keep the model of a session but forget its level. Keys other than `model` and `effort` follow the same rule, as `mcp_config` always has.
 
@@ -193,10 +193,10 @@ Routing routine and hard work to different models of one kind:
 
 ```yaml
 agent:
-  kind: opencode
+  kind: claude-code
 
-opencode:
-  model: provider/strong-model
+claude-code:
+  model: strong-model
   effort: high
 
 dispatch:
@@ -204,13 +204,13 @@ dispatch:
     - name: low-cost
       match:
         labels: ["model:low-cost"]
-      opencode:
-        model: provider/cheap-model
+      claude-code:
+        model: cheap-model
         effort: null          # clear the inherited level; the cheap model may not offer it
     - name: hard
       match:
         labels: ["model:strong"]
-      opencode:
+      claude-code:
         effort: max           # model inherited from the top-level block
 ---
 Resolve {{ .issue.identifier }}: {{ .issue.title }}
@@ -240,10 +240,10 @@ dispatch:
     - name: implement
       match:
         labels: ["implement"]
-      agent: opencode
+      agent: codex
       template: ./prompts/implement.md
-      opencode:               # the whole opencode block; no top-level opencode block is needed
-        model: provider/coding-model
+      codex:                  # the whole codex block; no top-level codex block is needed
+        model: coding-model
         effort: high
 ---
 Resolve {{ .issue.identifier }}: {{ .issue.title }}

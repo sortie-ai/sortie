@@ -42,3 +42,39 @@ when the runtime retries the refusal (default 1).
 - gemini_daily_quota_answer.json: HTTP 429 with the free-tier daily quota
   body and no Retry-After header, as served by the Gemini sleuth repro
   (fake_google.py) in its daily mode.
+
+Token-limit and lookalike captures
+
+The captures below ran on 2026-12-28 against a local stand-in upstream.
+
+Runtimes and routes
+- Copilot CLI 1.0.129 over the protocol (copilot --acp --stdio):
+  copilot_prompt_over_budget, copilot_over_budget_after_compaction,
+  copilot_compaction_outage, copilot_context_limit, copilot_answer_cut,
+  copilot_answer_cut_once, and copilot_connection_refused.
+- Kiro CLI 3.1.0, the v3 engine with chat.disableAutoCompaction true:
+  kiro_v3_context_overflow.
+
+Real and stand-in
+- Real, the runtime's own output: the events after session/prompt, with the
+  members the adapters do not read dropped and identifiers replaced.
+- Assembled: the Error: chunk after each session.error repeats that event's
+  message, and the second and third cut replies of copilot_answer_cut repeat
+  the first with their own used value.
+- Stand-in: the provider's status and error text, including the 503 the
+  compaction request met and the 400 "prompt is too long" body, the scripted
+  replies with their finish reasons and token counts, the model name
+  scripted-model, and the request id req-scripted-0001. The refused
+  connection is a provider address with no server behind it.
+- The frames up to session/prompt are not from these runs. Each Copilot
+  capture takes them from copilot_quota.jsonl, so its handshake reports
+  Copilot CLI 1.0.105, and the Kiro capture takes them from
+  kiro_v3_monthly.jsonl.
+
+Single lines (turn_lines.json)
+The frames and prompt errors the pump tests send one at a time, and the names
+the two runtimes report in the handshake. quotaEvent is the session.error of
+copilot_quota.jsonl and overBudgetEvent that of copilot_prompt_over_budget.jsonl,
+with the session id replaced by sess-test and unread members dropped.
+compaction and the errors come from OpenCode 2.6.7 against a local
+stand-in on 2026-12-28; the stand-in wrote the status and error text.

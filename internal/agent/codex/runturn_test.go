@@ -27,14 +27,11 @@ import (
 	"github.com/sortie-ai/sortie/internal/waittest"
 )
 
-// nopWriteCloser is an io.WriteCloser that discards all writes.
 type nopWriteCloser struct{}
 
 func (nopWriteCloser) Write(p []byte) (int, error) { return len(p), nil }
 func (nopWriteCloser) Close() error                { return nil }
 
-// countingDoneContext records each evaluation of Done so a test can detect
-// whether a closed cancellation channel keeps a select loop running.
 type countingDoneContext struct {
 	context.Context
 	calls atomic.Int64
@@ -45,7 +42,6 @@ func (c *countingDoneContext) Done() <-chan struct{} {
 	return c.Context.Done()
 }
 
-// interruptTrackingWriteCloser observes best-effort turn/interrupt requests.
 type interruptTrackingWriteCloser struct {
 	interrupts chan struct{}
 	count      atomic.Int64
@@ -64,7 +60,6 @@ func (w *interruptTrackingWriteCloser) Write(p []byte) (int, error) {
 
 func (*interruptTrackingWriteCloser) Close() error { return nil }
 
-// loadFixture reads testdata/<name> and returns its bytes.
 func loadFixture(t *testing.T, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile("testdata/" + name)
@@ -98,9 +93,6 @@ func (s *signalingWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
-// peekRequestID extracts the id field from one line codex writes,
-// without decoding the rest. It returns 0 for a fire-and-forget
-// notification, which carries no id.
 func peekRequestID(line []byte) int64 {
 	var wire struct {
 		ID int64 `json:"id"`
@@ -126,14 +118,6 @@ func peekResponseID(line []byte) (int64, bool) {
 	return wire.ID, true
 }
 
-// scanOutboundLines reads r until EOF or a read error, calling onLine
-// with each newline-delimited line it finds, delimiter stripped. It
-// exists so a fixture peer can observe what codex writes without
-// reaching for bufio: the discriminator that turns a line into a
-// jsonrpc.Message is unexported outside the jsonrpc package, so no
-// helper here may reach it. Reading the two wire fields that identify
-// a response, as peekResponseID does, is the narrowest substitute
-// that keeps these fixtures out of the jsonrpc package's internals.
 func scanOutboundLines(r io.Reader, onLine func(line []byte)) {
 	var buf []byte
 	chunk := make([]byte, 4096)
@@ -156,19 +140,11 @@ func scanOutboundLines(r io.Reader, onLine func(line []byte)) {
 	}
 }
 
-// fixtureSegment is one alternating block of a flat JSONL fixture: a
-// run of notification or malformed lines with no id (id 0), or a
-// single response line keyed by the id jsonrpc.Conn will allocate for
-// the call it answers.
 type fixtureSegment struct {
 	id    int64
 	lines []string
 }
 
-// splitFixtureSegments splits fixtureData's non-empty lines into
-// fixtureSegments in order. A response line (a non-empty id with no
-// method) starts a new gated segment; every other line joins the
-// nearest notification segment.
 func splitFixtureSegments(fixtureData []byte) []fixtureSegment {
 	var segments []fixtureSegment
 	var junk []string
@@ -320,11 +296,6 @@ func makeTestStateWithStdin(t *testing.T, fixtureData []byte, recorder *capturin
 	return state
 }
 
-// makeTestStateWithMalformedBeforeResponse builds a sessionState like
-// makeTestState, except malformed is written only once the peer has
-// observed codex's turn/start write, immediately before response,
-// reproducing a line that fails to parse arriving on the wire between
-// a request and its response.
 func makeTestStateWithMalformedBeforeResponse(t *testing.T, malformed, response string) *sessionState {
 	t.Helper()
 
@@ -403,7 +374,6 @@ func adaptNewLedger(t *testing.T) *usage.Ledger {
 	return ledger
 }
 
-// fakeSession wraps state in a domain.Session suitable for RunTurn.
 func fakeSession(state *sessionState) domain.Session {
 	return domain.Session{
 		ID:       state.threadID,
@@ -412,7 +382,6 @@ func fakeSession(state *sessionState) domain.Session {
 	}
 }
 
-// collectEvents is an OnEvent callback that appends to a slice.
 func collectEvents(events *[]domain.AgentEvent) func(domain.AgentEvent) {
 	var mu sync.Mutex
 	return func(e domain.AgentEvent) {
@@ -422,8 +391,6 @@ func collectEvents(events *[]domain.AgentEvent) func(domain.AgentEvent) {
 	}
 }
 
-// firstEventOfType returns the first event with the given type, or the
-// zero value if none was found.
 func firstEventOfType(events []domain.AgentEvent, t domain.AgentEventType) (domain.AgentEvent, bool) {
 	for _, e := range events {
 		if e.Type == t {
@@ -480,7 +447,6 @@ func TestRunTurn_SuccessfulTurn(t *testing.T) {
 	}, result, err)
 }
 
-// filterEventsOfType returns every event of the given type, in order.
 func filterEventsOfType(events []domain.AgentEvent, typ domain.AgentEventType) []domain.AgentEvent {
 	var out []domain.AgentEvent
 	for _, e := range events {
@@ -491,14 +457,6 @@ func filterEventsOfType(events []domain.AgentEvent, typ domain.AgentEventType) [
 	return out
 }
 
-// TestRunTurn_TokenUsageUpdated drives RunTurn against a session
-// captured from codex 0.121.0 carrying two thread/tokenUsage/updated
-// notifications for the current turn followed by a turn/completed with
-// no usage member (the app-server protocol carries none there). It
-// asserts two token_usage events are emitted, the run-cumulative
-// snapshot after the second matches the notification's total minus the
-// zero baseline of a fresh thread, the turn_completed event carries the
-// same snapshot, and TurnResult.Usage equals it.
 func TestRunTurn_TokenUsageUpdated(t *testing.T) {
 	t.Parallel()
 
@@ -538,11 +496,6 @@ func TestRunTurn_TokenUsageUpdated(t *testing.T) {
 	agenttest.AssertUsageContract(t, events)
 }
 
-// TestAssertUsageReporting proves codex's registered usage-reporting
-// declaration (incremental, per_model) against the same fixture
-// TestRunTurn_TokenUsageUpdated pins: two thread/tokenUsage/updated
-// notifications for one turn, one per model API request, each
-// carrying the thread's resolved model.
 func TestAssertUsageReporting(t *testing.T) {
 	t.Parallel()
 
@@ -564,10 +517,6 @@ func TestAssertUsageReporting(t *testing.T) {
 	})
 }
 
-// TestRunTurn_TokenUsageUpdated_StampsStoredModel drives the same
-// token_usage_updated.jsonl fixture as TestRunTurn_TokenUsageUpdated,
-// with a stored model set on the session before the turn runs, and
-// asserts every collected token_usage event carries it.
 func TestRunTurn_TokenUsageUpdated_StampsStoredModel(t *testing.T) {
 	t.Parallel()
 
@@ -586,11 +535,6 @@ func TestRunTurn_TokenUsageUpdated_StampsStoredModel(t *testing.T) {
 	agenttest.AssertModelReported(t, events, "gpt-5.6-sol")
 }
 
-// TestRunTurn_ModelRerouted drives model_rerouted.jsonl surrounded by
-// two thread/tokenUsage/updated notifications of the same turn, one
-// before the reroute and one after, and asserts each token_usage event
-// carries the model stored at the time it was emitted rather than one
-// value across the whole slice.
 func TestRunTurn_ModelRerouted(t *testing.T) {
 	t.Parallel()
 
@@ -630,13 +574,6 @@ func TestRunTurn_ModelRerouted(t *testing.T) {
 	}
 }
 
-// TestRunTurn_ModelRerouted_MalformedPayload drives a model/rerouted
-// notification whose params fail to unmarshal, surrounded by two
-// thread/tokenUsage/updated notifications of the same turn. It asserts
-// the malformed notification still produces an EventNotification named
-// after the method (since no destination model could be parsed out of
-// it) and that the stored model is left unchanged, so the token_usage
-// event reported after it still carries the pre-reroute model.
 func TestRunTurn_ModelRerouted_MalformedPayload(t *testing.T) {
 	t.Parallel()
 
@@ -684,13 +621,6 @@ func TestRunTurn_ModelRerouted_MalformedPayload(t *testing.T) {
 	}
 }
 
-// TestRunTurn_ModelRerouted_EmptyToModel drives a model/rerouted
-// notification that parses but names no destination model, surrounded
-// by two thread/tokenUsage/updated notifications of the same turn. It
-// asserts the notification names the reroute generically rather than
-// blank, and that the stored model is left unchanged, so the
-// token_usage event reported after it still carries the pre-reroute
-// model.
 func TestRunTurn_ModelRerouted_EmptyToModel(t *testing.T) {
 	t.Parallel()
 
@@ -741,7 +671,6 @@ func TestRunTurn_ModelRerouted_EmptyToModel(t *testing.T) {
 func TestRunTurn_FirstTurnEmitsSessionStarted(t *testing.T) {
 	t.Parallel()
 
-	// turnCount=0 -> incremented to 1 inside RunTurn -> EventSessionStarted.
 	state := makeTestState(t, loadFixture(t, "runturn_success.jsonl"))
 	adapter, _ := NewCodexAdapter()
 	session := fakeSession(state)
@@ -768,7 +697,6 @@ func TestRunTurn_FirstTurnEmitsSessionStarted(t *testing.T) {
 func TestRunTurn_SubsequentTurnEmitsNotification(t *testing.T) {
 	t.Parallel()
 
-	// Pre-set turnCount=1 so the adapter sees this as the second turn.
 	state := makeTestState(t, loadFixture(t, "runturn_success.jsonl"))
 	state.turnCount = 1
 	adapter, _ := NewCodexAdapter()
@@ -816,21 +744,41 @@ func TestRunTurn_FailedTurnContextWindowExceeded(t *testing.T) {
 
 	dispositiontest.AssertDispositionContract(t, agentcore.TurnEvidence{
 		Terminal:          agentcore.TerminalFailure,
-		TerminalErrorKind: domain.ErrTurnFailed,
+		TerminalErrorKind: domain.ErrTurnTokenLimit,
 		TerminalMessage:   "Context window exceeded",
 	}, result, err)
+
+	for name, priorTurns := range map[string]int{"context_window_marker.jsonl": 0, "context_window_marker_used_thread.jsonl": 1} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := waittest.Context(t)
+			session := fakeSession(makeTestState(t, loadFixture(t, name)))
+			adapter, _ := NewCodexAdapter()
+			params := domain.RunTurnParams{Prompt: "do something", OnEvent: func(domain.AgentEvent) {}}
+			for range priorTurns {
+				if _, err := adapter.RunTurn(ctx, session, params); err != nil {
+					t.Fatalf("RunTurn(prior turn) error = %v", err)
+				}
+			}
+
+			result, err := adapter.RunTurn(ctx, session, params)
+
+			dispositiontest.AssertDispositionContract(t, agentcore.TurnEvidence{
+				Terminal:          agentcore.TerminalFailure,
+				TerminalErrorKind: domain.ErrTurnTokenLimit,
+				TerminalMessage:   "Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.",
+			}, result, err)
+			if result.SpendUnaccounted {
+				t.Error("SpendUnaccounted = true, want false")
+			}
+		})
+	}
 }
 
-// TestRunTurn_StdoutClosedBeforeTurnCompleted pins the channel-closed
-// abort arm: the disposition and kind are unchanged from before the
-// shared decision, and the arm now emits exactly one turn_failed event
-// where it emitted none before.
 func TestRunTurn_StdoutClosedBeforeTurnCompleted(t *testing.T) {
 	t.Parallel()
 
-	// Only the turn/start response, no turn/completed, so state.inbox
-	// is closed directly, right after turn/started, before turn/completed
-	// would arrive.
 	state := gatedTurnStartState(t, `{"id":1,"result":{"turn":{"id":"turn-001","status":"starting"}}}`)
 	adapter, _ := NewCodexAdapter()
 
@@ -873,8 +821,6 @@ func TestRunTurn_StdoutClosedBeforeTurnCompleted(t *testing.T) {
 func TestRunTurn_StdoutEOFBeforeTurnStartResponse(t *testing.T) {
 	t.Parallel()
 
-	// Empty fixture: the inbox closes before any turn/start response arrives.
-	// Tests the !ok path in the session-scoped response-wait loop.
 	state := makeTestState(t, nil)
 	adapter, _ := NewCodexAdapter()
 
@@ -885,14 +831,9 @@ func TestRunTurn_StdoutEOFBeforeTurnStartResponse(t *testing.T) {
 	requireAgentError(t, err, domain.ErrPortExit)
 }
 
-// TestRunTurn_TurnStartErrorResponse pins the turn/start error abort
-// arm: the disposition and kind are unchanged from before the shared
-// decision, and the arm now emits exactly one turn_failed event where
-// it emitted none before.
 func TestRunTurn_TurnStartErrorResponse(t *testing.T) {
 	t.Parallel()
 
-	// turn/start response carries an error; RunTurn should return ErrTurnFailed.
 	fixture := "{\"id\":1,\"error\":{\"code\":-32000,\"message\":\"thread not found\"}}\n"
 	state := makeTestState(t, []byte(fixture))
 	adapter, _ := NewCodexAdapter()
@@ -933,7 +874,6 @@ func TestRunTurn_CancelledContextReturnsError(t *testing.T) {
 		Prompt:  "go",
 		OnEvent: func(domain.AgentEvent) {},
 	})
-	// Call's context arm returns context.Canceled.
 	if err == nil {
 		t.Fatal("expected error with cancelled context, got nil")
 	}
@@ -988,7 +928,6 @@ func TestRunTurn_CancelledMainLoopWaitsForCompletion(t *testing.T) {
 		t.Errorf("turn/interrupt request count = %d, want 1", got)
 	}
 
-	// A terminal event must still be received and mapped after cancellation.
 	turnCompletedMsg := jsonrpc.Message{Kind: jsonrpc.KindNotification, Method: "turn/completed", Params: json.RawMessage(`{"turn":{"id":"turn-001","status":"interrupted"}}`)}
 	state.inbox.Put(turnCompletedMsg)
 
@@ -999,12 +938,6 @@ func TestRunTurn_CancelledMainLoopWaitsForCompletion(t *testing.T) {
 	requireAgentError(t, got.err, domain.ErrTurnCancelled)
 }
 
-// TestRunTurn_CancelledMainLoopReportsCancelledDespiteCompletedStatus drives
-// the same cancel-then-interrupt sequence as
-// TestRunTurn_CancelledMainLoopWaitsForCompletion, but the app-server's
-// turn/completed notification, delivered after cancellation, reports status
-// completed rather than interrupted. The disposition must still be a
-// cancellation, and no turn_completed event may reach the stream.
 func TestRunTurn_CancelledMainLoopReportsCancelledDespiteCompletedStatus(t *testing.T) {
 	t.Parallel()
 
@@ -1118,7 +1051,6 @@ func TestRunTurn_AgentMessageTextEmitsNotification(t *testing.T) {
 		t.Fatalf("RunTurn() error = %v", err)
 	}
 
-	// item/completed with agentMessage type and non-empty text emits EventNotification.
 	notifs := 0
 	for _, e := range events {
 		if e.Type == domain.EventNotification {
@@ -1152,16 +1084,11 @@ func TestRunTurn_MiscNotifications(t *testing.T) {
 			t.Errorf("notification message = %q, want blank", e.Message)
 		}
 	}
-	// The unknown method, the plan update and the two output deltas.
 	if n := countBlankPings(events); n != 4 {
 		t.Errorf("blank pings = %d, want 4", n)
 	}
 }
 
-// TestRunTurn_MCPServerStartupFailureWarnsWithoutFailingTurn asserts that
-// a failed mcpServer/startupStatus/updated notification is logged at
-// warn, naming the server and the reported reason, and does not fail
-// the turn or the session.
 func TestRunTurn_MCPServerStartupFailureWarnsWithoutFailingTurn(t *testing.T) {
 	var logs bytes.Buffer
 	prevDefault := slog.Default()
@@ -1195,12 +1122,6 @@ func TestRunTurn_MCPServerStartupFailureWarnsWithoutFailingTurn(t *testing.T) {
 	}
 }
 
-// runTurnFixtureWithServerRequest builds a turn/start response, a
-// turn/started notification, and one server request (a method carrying
-// both "id" and "method") for the given method and request id, followed
-// by the given trailing lines (e.g. a turn/completed notification, or
-// none when the request is expected to end the attempt before any more
-// input is read).
 func runTurnFixtureWithServerRequest(requestID int64, method string, trailing ...string) []byte {
 	var fixture strings.Builder
 	fmt.Fprintf(&fixture,
@@ -1218,10 +1139,6 @@ func runTurnFixtureWithServerRequest(requestID int64, method string, trailing ..
 
 const turnCompletedLine = `{"method":"turn/completed","params":{"turn":{"id":"turn-001","status":"completed"}}}`
 
-// TestRunTurn_PermissionRequestDeniedContinues drives the two current-form
-// permission requests through the turn loop and asserts the exact bytes
-// written back to the app-server for that request id, and that the turn
-// continues to turn/completed rather than ending.
 func TestRunTurn_PermissionRequestDeniedContinues(t *testing.T) {
 	t.Parallel()
 
@@ -1268,10 +1185,6 @@ func TestRunTurn_PermissionRequestDeniedContinues(t *testing.T) {
 	}
 }
 
-// TestRunTurn_LegacyPermissionRequestDeniedContinues drives the two legacy
-// ReviewDecision-form permission requests through the turn loop and asserts
-// the exact denial payload the schema declares, and that the turn
-// continues rather than ending.
 func TestRunTurn_LegacyPermissionRequestDeniedContinues(t *testing.T) {
 	t.Parallel()
 
@@ -1350,11 +1263,6 @@ func TestRunTurn_PermissionRequestEmitsNotification(t *testing.T) {
 	}
 }
 
-// TestRunTurn_HumanInputRequestEndsAttempt drives each ClassHumanInput
-// method through the turn loop and asserts the exact bytes written back
-// for that request id, and that the attempt ends with the
-// human-input-required outcome rather than continuing or reading further
-// input.
 func TestRunTurn_HumanInputRequestEndsAttempt(t *testing.T) {
 	t.Parallel()
 
@@ -1417,11 +1325,6 @@ func TestRunTurn_HumanInputRequestEndsAttempt(t *testing.T) {
 	}
 }
 
-// TestRunTurn_CancelledReturnsWithinBoundWhenTurnCompletedNeverArrives
-// pins the post-cancellation bound: after the best-effort turn/interrupt,
-// the loop must return once read_timeout_ms elapses rather than reading
-// until stdout closes. The runtime's own turn/completed never arrives in
-// this test.
 func TestRunTurn_CancelledReturnsWithinBoundWhenTurnCompletedNeverArrives(t *testing.T) {
 	t.Parallel()
 
@@ -1547,7 +1450,6 @@ func TestRunTurn_StdoutEOFBetweenTurns(t *testing.T) {
 
 	state.conn.Close()
 
-	// The second call must return ErrPortExit immediately.
 	_, err := adapter.RunTurn(context.Background(), session, domain.RunTurnParams{
 		Prompt:  "second turn",
 		OnEvent: func(domain.AgentEvent) {},
@@ -1558,7 +1460,6 @@ func TestRunTurn_StdoutEOFBetweenTurns(t *testing.T) {
 func TestStopSession_NilState(t *testing.T) {
 	t.Parallel()
 
-	// State with nil proc and nil waitCh; StopSession should return nil.
 	state := &sessionState{
 		stdin:  nopWriteCloser{},
 		waitCh: nil,
@@ -1646,14 +1547,6 @@ func TestStopSession_WithActiveReaderGoroutine(t *testing.T) {
 	}
 }
 
-// TestHandshakeIsolation_PreTurnMessagesDoNotReachFirstTurn drives one
-// jsonrpc.Conn through initializeHandshake, authenticateIfNeeded, and
-// startThread, then reproduces what the handshake phase leaves queued
-// in the inbox before the turn phase begins: a notification and a line
-// that fails to parse, and calls drainHandshakeMessages before
-// running one turn on the same connection. It asserts the turn
-// completes normally and the pre-turn messages produce no event and do
-// not fail the turn.
 func TestHandshakeIsolation_PreTurnMessagesDoNotReachFirstTurn(t *testing.T) {
 	t.Parallel()
 
@@ -1706,11 +1599,6 @@ func TestHandshakeIsolation_PreTurnMessagesDoNotReachFirstTurn(t *testing.T) {
 	}
 }
 
-// TestRunTurn_StdoutParseFailureBeforeResponse pins that a line which
-// fails to parse arriving between the turn/start write and its
-// response ends the turn as domain.ErrPortExit, the same disposition
-// TestRunTurn_StdoutParseFailure pins for a malformed line arriving
-// after the response.
 func TestRunTurn_StdoutParseFailureBeforeResponse(t *testing.T) {
 	t.Parallel()
 
@@ -1746,9 +1634,6 @@ func TestRunTurn_StdoutParseFailureBeforeResponse(t *testing.T) {
 	}
 }
 
-// TestAuthenticateIfNeeded_LoginWaitEOF drives the login wait past a
-// clean end of stream and asserts it returns the pinned text rather
-// than timing out on its 30s readTimeout default.
 func TestAuthenticateIfNeeded_LoginWaitEOF(t *testing.T) {
 	// No t.Parallel(): uses t.Setenv.
 	t.Setenv("CODEX_API_KEY", "test-key")
@@ -1777,9 +1662,6 @@ func TestAuthenticateIfNeeded_LoginWaitEOF(t *testing.T) {
 	}
 }
 
-// TestAuthenticateIfNeeded_LoginWaitReadError drives the login wait
-// past a read failure (rather than a clean end of stream) and asserts
-// it returns the pinned text naming the underlying error.
 func TestAuthenticateIfNeeded_LoginWaitReadError(t *testing.T) {
 	// No t.Parallel(): uses t.Setenv.
 	t.Setenv("CODEX_API_KEY", "test-key")
@@ -1801,10 +1683,6 @@ func TestAuthenticateIfNeeded_LoginWaitReadError(t *testing.T) {
 	}
 }
 
-// TestStartThread_NotificationWaitEOF drives the thread/started wait
-// past a clean end of stream and asserts it returns the thread ID
-// with a nil error, rather than waiting for the 30s readTimeout
-// default.
 func TestStartThread_NotificationWaitEOF(t *testing.T) {
 	t.Parallel()
 
@@ -1883,12 +1761,6 @@ func TestRunTurn_NullIDApprovalRequestIsNotAnswered(t *testing.T) {
 	}
 }
 
-// TestRunTurn_CancelledApprovalRequestReportsCancelled covers the
-// ctx.Err() check inside the request-recognition path: an
-// orchestrator-initiated cancellation observed while a non-null-id
-// approval request is pending must report the turn cancelled and
-// return without answering the request, matching the adapter's
-// existing treatment of an interrupted turn.
 func TestRunTurn_CancelledApprovalRequestReportsCancelled(t *testing.T) {
 	t.Parallel()
 

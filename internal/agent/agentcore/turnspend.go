@@ -21,10 +21,11 @@ type TurnSpend struct {
 	amounts      []domain.ReportedAmount
 }
 
-// MarkModelReached records that the runtime served this turn output: a
-// message or delta, a reasoning item, a tool call, a sub-agent task
-// event, or a usage figure of this turn. A request-start announcement,
-// the user's own or a replayed message, and session setup are not output.
+// MarkModelReached records that this turn reached the model, as shown by a
+// message or delta, a reasoning item, a tool call, a sub-agent task event,
+// a usage figure reporting tokens of this turn, or a compaction the runtime
+// announced. A usage figure holding no tokens, a request-start announcement,
+// the user's own or a replayed message, and session setup do not show it.
 func (s *TurnSpend) MarkModelReached() {
 	s.modelReached = true
 }
