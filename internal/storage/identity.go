@@ -141,8 +141,10 @@ type IdentityStore interface {
 	// CreatePrincipal stores p with the identities that resolve to it, all or
 	// nothing. It returns ErrPrincipalName, ErrIdentityLinked, or ErrNameTaken,
 	// the first that applies in this order, so the later of two simultaneous
-	// first sign-ins of one person finds the user by the identity. The actor of
-	// a first sign-in is p itself.
+	// first sign-ins of one person finds the user by the identity. A kind that
+	// is not one of the Principal constants is an error, because an
+	// administrator of such a kind would let the last real one be removed. The
+	// actor of a first sign-in is p itself.
 	CreatePrincipal(ctx context.Context, p Principal, identities []ExternalIdentity, at time.Time, by Attribution) error
 	// GetPrincipal also returns a disabled principal.
 	GetPrincipal(ctx context.Context, id string) (Principal, bool, error)

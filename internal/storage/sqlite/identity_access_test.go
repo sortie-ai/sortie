@@ -291,4 +291,11 @@ func TestIdentityNamesAndLinks(t *testing.T) {
 	if _, found, err := s.GetPrincipal(ctx, "p-6"); err != nil || found {
 		t.Errorf("GetPrincipal(p-6) = found %t, %v, want found false, nil", found, err)
 	}
+
+	if err := create("p-7", "robot", "dave"); err == nil {
+		t.Errorf("CreatePrincipal(kind robot) = nil, want error")
+	}
+	if _, found, err := s.GetPrincipal(ctx, "p-7"); err != nil || found {
+		t.Errorf("GetPrincipal(p-7) = found %t, %v, want found false, nil", found, err)
+	}
 }

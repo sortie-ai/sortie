@@ -132,6 +132,9 @@ func (s *Store) CreatePrincipal(ctx context.Context, p storage.Principal, identi
 	if err := checkWrite(at, by); err != nil {
 		return fail(err)
 	}
+	if p.Kind != storage.PrincipalUser && p.Kind != storage.PrincipalService {
+		return fail(fmt.Errorf("unknown principal kind %q", p.Kind))
+	}
 	nameKey, err := storage.PrincipalNameKey(p.Name)
 	if err != nil {
 		return fail(err)
