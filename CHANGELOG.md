@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Removed
+
+- A workflow that names the `copilot-cli` or `opencode` agent kind is no longer converted to `agent-client-protocol` and now fails at startup and in `sortie validate` like any unknown agent kind, so name `agent-client-protocol`, set `agent.command` to `copilot --acp` or `opencode acp` with any path or wrapper you used before, and set the model, reasoning level, tool permissions and other settings again, because the old block no longer applies. ([#1603](https://github.com/sortie-ai/sortie/issues/1603))
+
 ### Fixed
 
 - An issue whose agent reaches the model's context or output limit now waits for a person when Sortie recognizes the limit, instead of running again and spending quota. ([#1625](https://github.com/sortie-ai/sortie/issues/1625))
