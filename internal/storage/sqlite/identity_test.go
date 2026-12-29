@@ -123,6 +123,12 @@ func TestIdentityOnlySetupCreatesTheOneFirstAdministrator(t *testing.T) {
 	if err := s.ExchangeSetupToken(ctx, token.Hash, plain, "hunter2", identityEpoch); err == nil {
 		t.Errorf("ExchangeSetupToken(plain-text password hash) = nil, want error")
 	}
+	for _, id := range []string{"", storage.HostPrincipalID} {
+		admin := storage.Principal{ID: id, Name: "eve"}
+		if err := s.ExchangeSetupToken(ctx, token.Hash, admin, argonHash("eve"), identityEpoch); err == nil {
+			t.Fatalf("ExchangeSetupToken(ID %q) = nil, want error", id)
+		}
+	}
 	assertAuthMode(t, s, storage.AuthModeOff)
 
 	admins := []storage.Principal{{ID: "a-id", Name: "alice"}, {ID: "b-id", Name: "bob"}}

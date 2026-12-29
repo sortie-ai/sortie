@@ -443,6 +443,10 @@ func principalNameTaken(ctx context.Context, tx *sql.Tx, kind, nameKey string) (
 
 // insertPrincipal appends no audit event.
 func insertPrincipal(ctx context.Context, tx *sql.Tx, p storage.Principal, nameKey string) error {
+	switch p.ID {
+	case "", storage.LocalPrincipalID, storage.HostPrincipalID, storage.NetworkPrincipalID:
+		return fmt.Errorf("insert principal: reserved ID %q", p.ID)
+	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO principals (id, kind, name, name_key, disabled_at, declared)
 		VALUES (?, ?, ?, ?, ?, ?)`,
