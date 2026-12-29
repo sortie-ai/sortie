@@ -18,7 +18,7 @@ readonly CI_LABEL_DESCRIPTION="Nightly integration test failures"
 
 readonly AGENT_LABEL_NAME="area:agent-adapter"
 readonly AGENT_LABEL_COLOR="0E8A16"
-readonly AGENT_LABEL_DESCRIPTION="Agent interface, Claude Code adapter, Copilot adapter, mock"
+readonly AGENT_LABEL_DESCRIPTION="Agent interface, Claude Code adapter, mock"
 
 readonly TRACKER_LABEL_NAME="area:tracker-adapter"
 readonly TRACKER_LABEL_COLOR="006B75"

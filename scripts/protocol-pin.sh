@@ -14,7 +14,7 @@ SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 
 readonly REPORT_LABEL_NAME="area:agent-adapter"
 readonly REPORT_LABEL_COLOR="0E8A16"
-readonly REPORT_LABEL_DESCRIPTION="Agent interface, Claude Code adapter, Copilot adapter, mock"
+readonly REPORT_LABEL_DESCRIPTION="Agent interface, Claude Code adapter, mock"
 
 readonly FAULT_COLOR=15548997
 readonly NOTIFY_COLOR=3447003

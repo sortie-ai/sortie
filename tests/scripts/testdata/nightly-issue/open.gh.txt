@@ -25,7 +25,7 @@ area:agent-adapter
 --color
 0E8A16
 --description
-Agent interface, Claude Code adapter, Copilot adapter, mock
+Agent interface, Claude Code adapter, mock
 --force
 === call ===
 api
