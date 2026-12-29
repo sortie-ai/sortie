@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -156,6 +157,44 @@ func TestGateNetworkCannotReachAdminRoute(t *testing.T) {
 
 	if ran {
 		t.Error("handler of an admin route ran for the network principal")
+	}
+}
+
+func TestGateHandsCallerToOperatorActions(t *testing.T) {
+	t.Parallel()
+
+	got := map[string]orchestrator.Caller{}
+	srv := New(Params{
+		Auth:       legacyChain(),
+		SnapshotFn: fixedSnapshot(orchestrator.RuntimeSnapshotResult{}),
+		RefreshFn:  acceptingRefresh(),
+		RetryNowFn: func(_ context.Context, _ string, by orchestrator.Caller) orchestrator.RetryNowResult {
+			got["retry"] = by
+			return orchestrator.RetryNowResult{}
+		},
+		CheckNowFn: func(_ context.Context, _, _ string, by orchestrator.Caller) orchestrator.CheckNowResult {
+			got["check"] = by
+			return orchestrator.CheckNowResult{}
+		},
+		AcknowledgeFn: func(_ context.Context, _ string, by orchestrator.Caller) orchestrator.AcknowledgeResult {
+			got["acknowledge"] = by
+			return orchestrator.AcknowledgeResult{}
+		},
+		Logger: slog.New(slog.DiscardHandler),
+	})
+
+	for _, route := range []string{
+		"/api/v1/retries/{identifier}/run",
+		"/api/v1/reactions/{identifier}/{kind}/check",
+		"/api/v1/attention/{id}/acknowledge",
+	} {
+		serveRequest(srv.Handler(), routeRequest(t, srv, route, loopbackHost, remotePeer))
+	}
+
+	network := orchestrator.Caller{PrincipalID: storage.NetworkPrincipalID, AuthMethod: "network_trust"}
+	want := map[string]orchestrator.Caller{"retry": network, "check": network, "acknowledge": network}
+	if !maps.Equal(got, want) {
+		t.Errorf("callers of the operator actions = %+v, want %+v", got, want)
 	}
 }
 
