@@ -42,7 +42,7 @@ jobs:
           persist-credentials: false
 
       - name: Install lychee
-        uses: sortie-ai/shared-workflows/.github/actions/setup-lychee@6d471deb70b0fee52d42366fb84f76b95d8f957a # v1.2.0
+        uses: sortie-ai/shared-workflows/.github/actions/setup-lychee@5bacbcfc473e44b27fd0a308337688701b17eb69 # v1.2.1
 
       - name: Check links and anchors
         env:
