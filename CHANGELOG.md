@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Removed
 
-- A workflow that names the `copilot-cli` or `opencode` agent kind is no longer converted to `agent-client-protocol` and now fails at startup and in `sortie validate` like any unknown agent kind, so name `agent-client-protocol`, set `agent.command` to `copilot --acp` or `opencode acp`, and set your tool permissions again, because limits in the old block no longer apply and `--allow-all` lets Copilot CLI use every tool. ([#1603](https://github.com/sortie-ai/sortie/issues/1603))
+- A workflow that names the `copilot-cli` or `opencode` agent kind is no longer converted to `agent-client-protocol` and now fails at startup and in `sortie validate` like any unknown agent kind, so name `agent-client-protocol`, set `agent.command` to `copilot --acp` or `opencode acp` with any path or wrapper you used before, and set the model, reasoning level, tool permissions and other settings again, because the old block no longer applies. ([#1603](https://github.com/sortie-ai/sortie/issues/1603))
 
 ### Fixed
 
