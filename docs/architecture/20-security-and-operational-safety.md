@@ -103,8 +103,20 @@ The HTTP server serves one listener whose trust is configured. Every request res
 - Roles are nested. `viewer` MAY call every `GET` route, the change stream and `/metrics` included. `operator` holds `viewer` and MAY call every state-changing route. `admin` holds `operator` and MAY manage principals, credentials, and bindings.
 - A binding grants one role to one principal on one scope of the scope tree. The authorizer evaluates `can(principal, action, scope)`. A binding written before team and workflow scopes exist MUST name the root deployment scope, and the schema change that introduces identity creates the root scope row when it is absent. A binding subject MAY be a group asserted by an identity provider.
 - An administrator is any principal that holds `admin` on the root scope, a person or a service account.
-- Users, credentials, sessions, invites, bindings, and the authentication state live in the store and nowhere else (Section 19.4). Every write MUST record its acting principal, and every log line about a request MUST carry the principal and the authentication method. A nullable on-behalf-of subject is reserved on those records for a hub.
+- Users, credentials, sessions, invites, bindings, the authentication state, and the audit trail live in the store and nowhere else (Section 19.4).
 - Disabling a user ends that user's sessions and personal tokens on the next request.
+
+#### Audit trail
+
+- Every action by which a caller changes an identity record, an acknowledgement, or the schedule of an issue MUST append one audit event: the time, the acting principal, the action, and what it acted on. A sign-in, a sign-out, a retry run on request, and a reaction check on request are such actions. A request that changes nothing, such as a repeated acknowledgement, leaves no event.
+- An event MUST commit in the same transaction as the stored change it describes.
+- A reconciliation of the `access` declaration appends events with no acting principal, because it has no caller.
+- A refused request, a write of a last-use time, and a change of a failed-login counter leave no event, so a stranger cannot fill the store.
+- Events are append-only. No operation of Sortie changes or deletes one.
+- An event names principals by identifier. It MUST NOT hold a secret, a hash of a secret, the name of a user, or the subject of an external identity. Removing a principal keeps its row, so its identifier resolves to a name inside the store.
+- `GET /api/v1/audit` serves the events. An administrator reads every event, and any other principal reads only the events it caused. The events of `network` belong to no single person, so only an administrator reads them.
+- The attention acknowledgement also names its acting principal. A nullable on-behalf-of subject is reserved on it and on the audit event for a hub.
+- The log is not the audit trail. A log line about a request MUST carry the identifier of the principal and the authentication method. No log line and no metric carries the name of a user or the subject of an external identity.
 
 #### The authenticator chain
 

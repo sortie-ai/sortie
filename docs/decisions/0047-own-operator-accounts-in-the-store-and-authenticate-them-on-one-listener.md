@@ -39,7 +39,15 @@ A caller is a **principal**. A principal is a `user`, a `service`, or one of the
 
 Three roles are nested. `viewer` may read every `GET` route, the change stream and `/metrics` included. `operator` holds `viewer` and may call every state-changing route. `admin` holds `operator` and manages principals, credentials, and bindings. A **binding** grants a role to a principal on a scope of the scope tree, and the check is `can(principal, action, scope)`. Every binding written before team and workflow scopes exist names the root deployment scope, and the schema change that introduces identity creates the root scope row when it does not exist. A binding subject may later be a group asserted by an identity provider.
 
-Identity rows live in the deployment's store and nowhere else: principals, password and token credentials, sessions, invites, bindings, the root scope row, the authentication state, and the failed-login counters. Every write records the acting principal, so the attention acknowledgement gains an actor. Log lines carry the principal and the authentication method. A nullable on-behalf-of subject is reserved on those records for a hub and for aggregators that act for another party.
+Identity rows live in the deployment's store and nowhere else: principals, password and token credentials, sessions, invites, bindings, the root scope row, the authentication state, the failed-login counters, and the audit trail.
+
+### Audit trail
+
+Every action by which a caller changes an identity record, an acknowledgement, or the schedule of an issue appends one **audit event** to the store: the time, the acting principal, the action, and what it acted on. A sign-in and a sign-out are such actions. The event commits in the same transaction as the stored change, so neither exists without the other. A reconciliation of an `access` declaration appends events with no acting principal, because it has no caller. A refused request, a last-use time, and a failed-login counter leave no event, so a stranger cannot fill the store. The attention acknowledgement also names its actor, and a nullable on-behalf-of subject is reserved on both records for a hub and for aggregators that act for another party.
+
+Sortie only appends events and never changes or deletes one, so a removed binding and a cleared acknowledgement keep their history. An event names principals by identifier and holds neither a secret nor a person's name. Removing a principal ends its access and keeps its row, so the store can always name the author. An administrator reads every event, and any other principal reads only the events it caused. The events of `network` belong to no single person, so only an administrator reads them.
+
+The log is not the audit trail, because log files rotate and their copies leave the access control of the deployment. A log line about a request carries the identifier of the principal and the authentication method. No log line and no metric carries the name of a user or the subject of an external identity.
 
 ### The authenticator chain
 
@@ -103,7 +111,7 @@ A proxy-assertion authenticator may precede native OIDC. It verifies a signed JW
 
 ### Configuration
 
-The process-level configuration, or the front matter of the single workflow in the shortcut form, carries `server.trust_network`, `server.allowed_hosts`, `server.trusted_proxies`, `server.public_url`, `server.data_dir`, `server.tls.cert_file`, `server.tls.key_file`, `server.allow_insecure_transport`, `server.metrics_anonymous`, and `access`. All of them require a restart.
+The process-level configuration, or the front matter of the single workflow in the shortcut form, carries `server.trust_network`, `server.allowed_hosts`, `server.trusted_proxies`, `server.public_url`, `server.tls.cert_file`, `server.tls.key_file`, `server.allow_insecure_transport`, `server.metrics_anonymous`, and `access`. `server.data_dir` belongs to the process-level configuration only and is not accepted in workflow front matter. All of these keys require a restart.
 
 ### Considered Options in Detail
 
@@ -119,7 +127,7 @@ The process-level configuration, or the front matter of the single workflow in t
 - A new store that is reachable beyond loopback requires setup before it serves a state-changing route, and the first caller to reach the port gains nothing.
 - One chain and one principal model serve people, CI, scrapers, execution hosts, and a hub, and handlers never branch on a mode.
 - Single sign-on, declarative provisioning, team and workflow scopes, and a proxy assertion arrive as additions to the same rows and the same chain.
-- Every write names its actor, and every log line names the principal and method.
+- Every change a caller makes stays attributable after the changed record is gone, and people's names stay out of logs and metrics.
 - The first release needs no new dependency, because argon2id and peer credentials come from libraries the module already depends on directly.
 
 ### Negative
@@ -128,6 +136,7 @@ The process-level configuration, or the front matter of the single workflow in t
 - A store that existed before this decision and is reachable beyond loopback keeps serving every network peer as `operator` until its operator enables authentication. Sortie warns at every start and shows a banner, and nothing more.
 - A default nginx that rewrites `Host` to a loopback name without `X-Forwarded-For` still matches `local` in mode `off`, which is today's exposure. Mode `on` closes it, and the documentation says so.
 - The container example that runs with no persistent store looks like a new installation at every start, so its users meet the setup step until the example persists the store or sets `server.trust_network`.
+- The audit trail grows for the life of the store, because Sortie never deletes an event.
 - Windows has no host socket. Recovery there runs the command line with the coordinator stopped.
 - Native OIDC will need dependencies that the module does not carry, which the single sign-on work adds under the project's rule on dependencies.
 
@@ -143,3 +152,4 @@ The decision holds while all of the following are true:
 6. Disabling a user ends that user's sessions and personal tokens on the next request, and an open event stream closes within its re-check interval after its credential fails.
 7. Creating the first administrator, or reconciling a declared service account bound to `admin`, enters mode `on` in the same transaction, and the setup token stops working in that transaction. The API refuses to remove the last administrator, and only the host socket returns the deployment to mode `off`. Creating the first administrator without a setup token, the host socket, or an `access` declaration is refused, `local` included.
 8. The identity rows exist only in the store, a declared `access` entry reconciles into hashed rows at every start, and a declaration whose revision is lower than the applied one, or equal with a different resolved digest, stops the coordinator from starting. No agent or hook environment carries a variable the declaration names.
+9. Each action that the audit trail covers commits with exactly one event, and the event survives the removal of the record it describes. A principal without `admin` reads only the events it caused. No log line and no metric carries the name of a user.

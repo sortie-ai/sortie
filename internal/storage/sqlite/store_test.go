@@ -58,6 +58,15 @@ func TestOpen_WALEnabled(t *testing.T) {
 	if mode != "wal" {
 		t.Fatalf("journal_mode = %q, want %q", mode, "wal")
 	}
+
+	const synchronousFull = 2
+	var synchronous int
+	if err := s.db.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&synchronous); err != nil {
+		t.Fatalf("query synchronous: %v", err)
+	}
+	if synchronous != synchronousFull {
+		t.Errorf("synchronous = %d, want %d", synchronous, synchronousFull)
+	}
 }
 
 // TestOpen_BasicCRUD is a smoke test for the modernc.org/sqlite driver.

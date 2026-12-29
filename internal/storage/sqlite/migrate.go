@@ -10,8 +10,9 @@ import (
 )
 
 // Migrate applies all pending schema migrations in order. It creates the
-// schema_migrations tracking table if it does not exist. Each migration runs
-// inside its own transaction for atomicity. Already-applied migrations are
+// schema_migrations tracking table if it does not exist. A store with no
+// applied migration takes all of them in one transaction, and any other store
+// runs each pending migration in its own. Already-applied migrations are
 // skipped, making Migrate safe to call on every startup. Migrate must be
 // called before any other [Store] operations.
 func (s *Store) Migrate(ctx context.Context) error {
@@ -43,11 +44,14 @@ func (s *Store) Migrate(ctx context.Context) error {
 		}
 	}
 
+	if len(applied) == 0 {
+		return s.applyMigrations(ctx, migrations...)
+	}
 	for _, m := range migrations {
 		if _, ok := applied[m.Version]; ok {
 			continue
 		}
-		if err := s.applyMigration(ctx, m); err != nil {
+		if err := s.applyMigrations(ctx, m); err != nil {
 			return err
 		}
 	}
@@ -75,26 +79,36 @@ func (s *Store) appliedVersions(ctx context.Context) (map[int]struct{}, error) {
 	return applied, nil
 }
 
-func (s *Store) applyMigration(ctx context.Context, m Migration) error {
+// applyMigrations runs the statements of every migration in list and then
+// records their versions, all in one transaction. The versions come last
+// because the identity migration reads a recorded version as proof that an
+// earlier release created the store.
+func (s *Store) applyMigrations(ctx context.Context, list ...Migration) error {
+	first, last := list[0].Version, list[len(list)-1].Version
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("begin migration %d (%s): %w", m.Version, m.Description, err)
+		return fmt.Errorf("begin migrations %d to %d: %w", first, last, err)
 	}
 	defer tx.Rollback() //nolint:errcheck // rollback on error path; no-op after commit
 
-	if err := execStatements(ctx, tx, m.SQL); err != nil {
-		return fmt.Errorf("execute migration %d (%s): %w", m.Version, m.Description, err)
+	for _, m := range list {
+		if err := execStatements(ctx, tx, m.SQL); err != nil {
+			return fmt.Errorf("execute migration %d (%s): %w", m.Version, m.Description, err)
+		}
 	}
 
-	if _, err := tx.ExecContext(ctx,
-		"INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
-		m.Version, time.Now().UTC().Format(time.RFC3339),
-	); err != nil {
-		return fmt.Errorf("record migration %d (%s): %w", m.Version, m.Description, err)
+	for _, m := range list {
+		if _, err := tx.ExecContext(ctx,
+			"INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+			m.Version, time.Now().UTC().Format(time.RFC3339),
+		); err != nil {
+			return fmt.Errorf("record migration %d (%s): %w", m.Version, m.Description, err)
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit migration %d (%s): %w", m.Version, m.Description, err)
+		return fmt.Errorf("commit migrations %d to %d: %w", first, last, err)
 	}
 	return nil
 }

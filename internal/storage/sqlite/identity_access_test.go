@@ -1,0 +1,301 @@
+package sqlite
+
+import (
+	"crypto/sha256"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/sortie-ai/sortie/internal/storage"
+	"github.com/sortie-ai/sortie/internal/waittest"
+)
+
+const accessUserID, accessUserName = "p-user", "Uma"
+
+func storeAccessLink(t *testing.T, s *Store, purpose, userID, label string) [sha256.Size]byte {
+	t.Helper()
+	link := storage.SingleUseToken{Hash: identityHash(label), Purpose: purpose, PrincipalID: userID, ExpiresAt: identityEpoch.Add(24 * time.Hour)}
+	by := storage.Attribution{Actor: storage.HostPrincipalID}
+	if err := s.ReplaceSingleUseToken(waittest.Context(t), link, identityEpoch, by); err != nil {
+		t.Fatalf("ReplaceSingleUseToken(%q, %q) = %v, want nil", purpose, userID, err)
+	}
+	return link.Hash
+}
+
+func givePassword(t *testing.T, s *Store, userID, passwordHash string) {
+	t.Helper()
+	link := storeAccessLink(t, s, storage.PurposeInvite, userID, "invite-"+userID)
+	if _, err := s.ExchangeInvite(waittest.Context(t), link, passwordHash, identityEpoch); err != nil {
+		t.Fatalf("ExchangeInvite(invite of %q) = %v, want nil", userID, err)
+	}
+}
+
+func accessSession(label string, expiresAt time.Time) storage.AuthSession {
+	return storage.AuthSession{
+		IDHash: identityHash(label), PrincipalID: accessUserID, Method: "password",
+		CreatedAt: identityEpoch, LastUsedAt: identityEpoch, ExpiresAt: expiresAt,
+	}
+}
+
+func assertSessionFound(t *testing.T, s *Store, label string, now time.Time, want bool) {
+	t.Helper()
+	_, found, err := s.GetAuthSession(waittest.Context(t), identityHash(label), now)
+	if err != nil || found != want {
+		t.Errorf("GetAuthSession(%q) = found %t, %v, want found %t, nil", label, found, err, want)
+	}
+}
+
+func assertTokenFound(t *testing.T, s *Store, label string, now time.Time, want bool) storage.APIToken {
+	t.Helper()
+	token, found, err := s.GetAPIToken(waittest.Context(t), identityHash(label), now)
+	if err != nil || found != want {
+		t.Errorf("GetAPIToken(%q) = found %t, %v, want found %t, nil", label, found, err, want)
+	}
+	return token
+}
+
+func assertFailures(t *testing.T, s *Store, want int, wantAt time.Time) {
+	t.Helper()
+	password, found, err := s.GetPassword(waittest.Context(t), accessUserName)
+	if err != nil || !found {
+		t.Fatalf("GetPassword(%q) = found %t, %v, want found true, nil", accessUserName, found, err)
+	}
+	if password.Failures != want || !password.LastFailureAt.Equal(wantAt) {
+		t.Errorf("GetPassword(%q) = %d failures at %v, want %d at %v", accessUserName, password.Failures, password.LastFailureAt, want, wantAt)
+	}
+}
+
+func TestIdentityAccessEnds(t *testing.T) {
+	t.Parallel()
+
+	const admin, user = "p-admin", accessUserID
+	s := mustOpenStore(t)
+	ctx := waittest.Context(t)
+	now := identityEpoch.Add(time.Hour)
+	later := now.Add(time.Hour)
+	by := storage.Attribution{Actor: admin}
+
+	createFirstAdministrator(t, s, admin, "Ada")
+	createUser(t, s, user, accessUserName)
+	givePassword(t, s, user, argonHash("first"))
+	binding := storage.RoleBinding{PrincipalID: user, ScopeID: storage.RootScopeID, Role: storage.RoleOperator}
+	if err := s.SaveRoleBinding(ctx, binding, identityEpoch, by); err != nil {
+		t.Fatalf("SaveRoleBinding(%+v) = %v, want nil", binding, err)
+	}
+	for label, expiresAt := range map[string]time.Time{"live": later, "expired": now, "signed-out": later} {
+		if err := s.CreateAuthSession(ctx, accessSession(label, expiresAt), argonHash("first")); err != nil {
+			t.Fatalf("CreateAuthSession(%q) = %v, want nil", label, err)
+		}
+	}
+	for _, token := range []storage.APIToken{
+		{ID: "live", RoleCap: storage.RoleViewer},
+		{ID: "expired", ExpiresAt: now},
+		{ID: "revoked"},
+	} {
+		token.PrincipalID, token.Name, token.Prefix, token.Hash = user, token.ID, "sk_", identityHash(token.ID)
+		if err := s.CreateAPIToken(ctx, token, identityEpoch, by); err != nil {
+			t.Fatalf("CreateAPIToken(%q) = %v, want nil", token.ID, err)
+		}
+	}
+	if err := s.DeleteAuthSession(ctx, identityHash("signed-out"), identityEpoch, by); err != nil {
+		t.Fatalf("DeleteAuthSession(signed-out) = %v, want nil", err)
+	}
+	if err := s.RevokeAPIToken(ctx, user, "revoked", identityEpoch, by); err != nil {
+		t.Fatalf("RevokeAPIToken(revoked) = %v, want nil", err)
+	}
+
+	assertSessionFound(t, s, "live", now, true)
+	assertSessionFound(t, s, "expired", now, false)
+	assertSessionFound(t, s, "signed-out", now, false)
+	assertTokenFound(t, s, "expired", now, false)
+	assertTokenFound(t, s, "revoked", now, false)
+	if err := s.RevokeAPIToken(ctx, admin, "live", now, by); err != nil {
+		t.Errorf("RevokeAPIToken(another owner, live) = %v, want nil", err)
+	}
+	if got := assertTokenFound(t, s, "live", now, true); got.PrincipalID != user || got.RoleCap != storage.RoleViewer {
+		t.Errorf("GetAPIToken(live) = owner %q cap %q, want owner %q cap %q", got.PrincipalID, got.RoleCap, user, storage.RoleViewer)
+	}
+
+	var zero time.Time
+	undated := accessSession("undated", later)
+	undated.CreatedAt = zero
+	for name, call := range map[string]func() error{
+		"GetAuthSession": func() error {
+			_, _, err := s.GetAuthSession(ctx, identityHash("live"), zero)
+			return err
+		},
+		"GetAPIToken": func() error {
+			_, _, err := s.GetAPIToken(ctx, identityHash("live"), zero)
+			return err
+		},
+		"RevokeAPIToken":    func() error { return s.RevokeAPIToken(ctx, user, "live", zero, by) },
+		"DisablePrincipal":  func() error { return s.DisablePrincipal(ctx, user, zero, by) },
+		"CreateAuthSession": func() error { return s.CreateAuthSession(ctx, undated, argonHash("first")) },
+	} {
+		if err := call(); err == nil {
+			t.Errorf("%s(zero time) = nil, want error", name)
+		}
+	}
+	assertTokenFound(t, s, "live", now, true)
+
+	reset := storeAccessLink(t, s, storage.PurposeReset, user, "reset-used")
+	if _, err := s.ExchangeInvite(ctx, reset, argonHash("second"), now); err != nil {
+		t.Fatalf("ExchangeInvite(reset) = %v, want nil", err)
+	}
+	assertSessionFound(t, s, "live", now, false)
+	err := s.CreateAuthSession(ctx, accessSession("old-password", later), argonHash("first"))
+	if !errors.Is(err, storage.ErrPasswordChanged) {
+		t.Errorf("CreateAuthSession(old password) = %v, want %v", err, storage.ErrPasswordChanged)
+	}
+	if err := s.CreateAuthSession(ctx, accessSession("new", later), argonHash("second")); err != nil {
+		t.Fatalf("CreateAuthSession(new password) = %v, want nil", err)
+	}
+	assertSessionFound(t, s, "new", now, true)
+
+	setDisabledAt := func(value string) {
+		t.Helper()
+		if _, err := s.db.ExecContext(ctx, `UPDATE principals SET disabled_at = ? WHERE id = ?`, value, user); err != nil {
+			t.Fatalf("set disabled_at of %q to %q: %v", user, value, err)
+		}
+	}
+	setDisabledAt(identityTime(now))
+	assertSessionFound(t, s, "new", now, false)
+	assertTokenFound(t, s, "live", now, false)
+	setDisabledAt("")
+	assertSessionFound(t, s, "new", now, true)
+	assertTokenFound(t, s, "live", now, true)
+
+	unused := storeAccessLink(t, s, storage.PurposeReset, user, "reset-unused")
+	if err := s.DisablePrincipal(ctx, user, now, by); err != nil {
+		t.Fatalf("DisablePrincipal(%q) = %v, want nil", user, err)
+	}
+	assertEnded := func() {
+		t.Helper()
+		assertSessionFound(t, s, "new", now, false)
+		assertTokenFound(t, s, "live", now, false)
+		if _, err := s.ExchangeInvite(ctx, unused, argonHash("third"), now); !errors.Is(err, storage.ErrTokenSpent) {
+			t.Errorf("ExchangeInvite(unused link) = %v, want %v", err, storage.ErrTokenSpent)
+		}
+	}
+	assertEnded()
+	if _, found, err := s.GetPassword(ctx, accessUserName); err != nil || found {
+		t.Errorf("GetPassword(disabled) = found %t, %v, want found false, nil", found, err)
+	}
+	if got, err := s.ListRoleBindings(ctx, user); err != nil || len(got) != 0 {
+		t.Errorf("ListRoleBindings(disabled) = %+v, %v, want none, nil", got, err)
+	}
+	err = s.CreateAuthSession(ctx, accessSession("after", later), argonHash("second"))
+	if !errors.Is(err, storage.ErrUnknownPrincipal) {
+		t.Errorf("CreateAuthSession(disabled) = %v, want %v", err, storage.ErrUnknownPrincipal)
+	}
+	err = s.CreateAPIToken(ctx, storage.APIToken{ID: "after", PrincipalID: user, Hash: identityHash("after")}, now, by)
+	if !errors.Is(err, storage.ErrUnknownPrincipal) {
+		t.Errorf("CreateAPIToken(disabled) = %v, want %v", err, storage.ErrUnknownPrincipal)
+	}
+	got, found, err := s.GetPrincipal(ctx, user)
+	if err != nil || !found || got.Name != accessUserName || got.DisabledAt.IsZero() {
+		t.Errorf("GetPrincipal(disabled) = %+v, %t, %v, want name Uma and a disable time", got, found, err)
+	}
+
+	setDisabledAt("")
+	assertFailures(t, s, 0, time.Time{})
+	assertEnded()
+}
+
+func TestIdentityFailedSignInCountedOnce(t *testing.T) {
+	t.Parallel()
+
+	const user = accessUserID
+	s := mustOpenStore(t)
+	ctx := waittest.Context(t)
+	createUser(t, s, user, accessUserName)
+	givePassword(t, s, user, argonHash("first"))
+	assertFailures(t, s, 0, time.Time{})
+	at := identityEpoch.Add(time.Minute)
+
+	var counted [8]bool
+	errs := callTogether(t, len(counted), func(i int) error {
+		var err error
+		counted[i], err = s.CountFailedSignIn(ctx, user, 0, at)
+		return err
+	})
+
+	wins := 0
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("CountFailedSignIn(%q, 0) call %d = %v, want nil error", user, i, err)
+		}
+		if counted[i] {
+			wins++
+		}
+	}
+	if wins != 1 {
+		t.Errorf("CountFailedSignIn(%q, 0) counted %d of %d calls, want 1", user, wins, len(counted))
+	}
+	assertFailures(t, s, 1, at)
+
+	if err := s.ClearFailedSignIns(ctx, user); err != nil {
+		t.Fatalf("ClearFailedSignIns(%q) = %v, want nil", user, err)
+	}
+	assertFailures(t, s, 0, time.Time{})
+}
+
+func TestIdentityNamesAndLinks(t *testing.T) {
+	t.Parallel()
+
+	s := mustOpenStore(t)
+	ctx := waittest.Context(t)
+	create := func(id, kind, name string, identities ...storage.ExternalIdentity) error {
+		p := storage.Principal{ID: id, Kind: kind, Name: name}
+		return s.CreatePrincipal(ctx, p, identities, identityEpoch, storage.Attribution{Actor: id})
+	}
+
+	for _, tt := range []struct {
+		id, kind, name string
+		wantErr        error
+	}{
+		{"p-1", storage.PrincipalUser, "Alice", nil},
+		{"p-2", storage.PrincipalUser, "alice", storage.ErrNameTaken},
+		{"p-3", storage.PrincipalService, "ALICE", nil},
+	} {
+		if err := create(tt.id, tt.kind, tt.name); !errors.Is(err, tt.wantErr) {
+			t.Errorf("CreatePrincipal(%s %q) = %v, want %v", tt.kind, tt.name, err, tt.wantErr)
+		}
+	}
+
+	linked := storage.ExternalIdentity{Issuer: "https://idp.example/a", Subject: "bc"}
+	ids := []string{"p-4", "p-5"}
+	errs := callTogether(t, len(ids), func(i int) error {
+		return create(ids[i], storage.PrincipalUser, "bob", linked)
+	})
+	winner, loser := 0, 1
+	if errs[0] != nil {
+		winner, loser = 1, 0
+	}
+	if errs[winner] != nil || !errors.Is(errs[loser], storage.ErrIdentityLinked) {
+		t.Fatalf("simultaneous CreatePrincipal(bob) = %v, want one nil and one %v", errs, storage.ErrIdentityLinked)
+	}
+	got, found, err := s.GetLinkedPrincipal(ctx, linked)
+	if err != nil || !found || got.ID != ids[winner] {
+		t.Errorf("GetLinkedPrincipal(%+v) = %q, %t, %v, want %q", linked, got.ID, found, err, ids[winner])
+	}
+
+	joined := storage.ExternalIdentity{Issuer: "https://idp.example/ab", Subject: "c"}
+	if got, found, err := s.GetLinkedPrincipal(ctx, joined); err != nil || found {
+		t.Errorf("GetLinkedPrincipal(%+v) = %q, %t, %v, want not found", joined, got.ID, found, err)
+	}
+
+	if err := create("p-6", storage.PrincipalUser, "carol", storage.ExternalIdentity{Issuer: linked.Issuer}); err == nil {
+		t.Errorf("CreatePrincipal(empty subject) = nil, want error")
+	}
+	if _, found, err := s.GetPrincipal(ctx, "p-6"); err != nil || found {
+		t.Errorf("GetPrincipal(p-6) = found %t, %v, want found false, nil", found, err)
+	}
+
+	if err := create("p-7", "robot", "dave"); err == nil {
+		t.Errorf("CreatePrincipal(kind robot) = nil, want error")
+	}
+	if _, found, err := s.GetPrincipal(ctx, "p-7"); err != nil || found {
+		t.Errorf("GetPrincipal(p-7) = found %t, %v, want found false, nil", found, err)
+	}
+}
