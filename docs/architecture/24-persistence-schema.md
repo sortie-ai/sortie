@@ -4,7 +4,7 @@
 
 Each deployment keeps its durable state in one store, which its coordinator alone writes (Section 3.4, Section 19.4). The store is an embedded SQLite database by default, or a PostgreSQL database the operator selects. In a deployment with one workflow, the SQLite file path defaults to `.sortie.db` in the same directory as `WORKFLOW.md` and can be overridden with the `db_path` front matter field (see Section 5.3.6). On startup, the coordinator opens or creates the database and runs all pending schema migrations before beginning normal operation. The last price tables accepted from a download (Section 13.5) are files beside the database file, outside the schema.
 
-Callers reach durable state through backend-neutral storage contracts, one per storage domain: the records the domain stores and the operations on them, with no SQL and no database driver. The SQLite store implements the contracts in a component of its own, which holds everything specific to SQLite: the database driver, the connection setup, the SQL dialect, and the schema migrations. Any other backend implements the same contracts the same way, as a sibling component that holds its own, so adding one changes neither the contracts nor their callers. The database is opened at one place, which applies the pending migrations when the orchestrator starts and applies none when a process that only reads opens the database read-only. Only that place depends on a store implementation; every other component depends on the contracts. An operation that must see or change two domains at one instant is a single operation of one contract, which every implementation carries out atomically: appending a finished run with its turn records and events, recording a stage hop with the deletion of the issue's retry entry, and listing the live passes with the retry entries.
+Callers reach durable state through backend-neutral storage contracts, one per storage domain: the records the domain stores and the operations on them, with no SQL and no database driver. The SQLite store implements the contracts in a component of its own, which holds everything specific to SQLite: the database driver, the connection setup, the SQL dialect, and the schema migrations. Any other backend implements the same contracts the same way, as a sibling component that holds its own, so adding one changes neither the contracts nor their callers. The database is opened at one place, which applies the pending migrations when the orchestrator starts and applies none when a process that only reads opens the database read-only. Only that place depends on a store implementation; every other component depends on the contracts. An operation that must see or change two domains at one instant is a single operation of one contract, which every implementation carries out atomically: appending a finished run with its turn records and events, recording a stage hop with the deletion of the issue's retry entry, listing the live passes with the retry entries, and every write of the identity records that appends an audit event, which commits that event with everything the write changes (Section 15.8).
 
 ### 19.2 Tables
 
@@ -63,11 +63,11 @@ Note: `timer_handle` is runtime-only and is not stored.
 | `total_tokens`      | INTEGER | Accumulated total tokens, 0 for pre-migration rows |
 | `cache_read_tokens` | INTEGER | Accumulated cache-read tokens, 0 for pre-migration rows |
 | `cache_write_tokens` | INTEGER | Accumulated cache-write tokens, 0 for pre-migration rows |
-| `tokens_measured`   | INTEGER | `1` when the five token columns above carry a figure the coding agent's runtime reported; `0` when the run's spend is unknown and all five are zero |
+| `tokens_measured`   | INTEGER | `1` when the token columns above carry a figure the coding agent's runtime reported; `0` when the run's spend is unknown and all of them are zero |
 | `unaccounted_turns` | INTEGER | Turns that issued a model request no token figure was proven to account for; a non-zero count makes `total_tokens` a lower bound |
 | `configured_model`  | TEXT    | The `model` the attempt's resolved settings block carried; empty when unset, which leaves the runtime's own default, and on a row written before the column existed |
 | `configured_effort` | TEXT    | The `effort` the attempt's resolved settings block carried, empty by the same rule |
-| `reported_model`    | TEXT    | The model the runtime reported running, from the last token-usage event that named one; empty when it reported none. The `ci_failed` row leaves all three columns empty |
+| `reported_model`    | TEXT    | The model the runtime reported running, from the last token-usage event that named one; empty when it reported none. The `ci_failed` row leaves `configured_model`, `configured_effort`, and `reported_model` empty |
 | `stage_previous`    | TEXT    | Source rule of the stage hop the run's selection carried into its `stage.previous`; empty when none. Reaction recovery restores it |
 | `stage_previous_outcome` | TEXT | Outcome of that hop, `succeeded` or `no_change`; empty when `stage_previous` is empty |
 | `chain_id` | TEXT | Stage chain identifier of the run; empty on a row written before the column existed, or on a `ci_failed` row whose pending reaction was recovered from such a row |
@@ -110,7 +110,7 @@ A `cancelled` run records the reason the orchestrator cancelled it in `error`, s
 
 `usage_limited` records a run that a provider usage limit refused before it did any work: the refusal carried a reset time after the exit, no turn of the run has unaccounted spend, the run records no output token, and either its token figure is measured or its runtime is known to show every model request it makes in a turn. Sortie decided the stop, so the status is neither `failed` nor `cancelled`. Every other refused run records the status it would record without the refusal, normally `failed`. A missing token figure alone is never read as zero. The per-issue session count (`agent.max_sessions`), the exhausted-issue rebuild, and the served count of used sessions skip `usage_limited` rows, while the run count of an issue's history totals includes them.
 
-A row with `tokens_measured = 0` always carries zero in all five token columns, `cache_write_tokens` included; the invariant runs in one direction only, because a measured run can legitimately report a zero spend. Every writer sets `tokens_measured` explicitly rather than relying on the column's default: the SQL default is `1`, but the Go zero value of the corresponding struct field is `false`, so a writer that omits the field records an unmeasured run rather than inheriting the default. The column default of `1` exists solely to answer for rows written before the column existed, whose provenance is not recoverable and are treated as measured.
+A row with `tokens_measured = 0` always carries zero in every token column, `cache_write_tokens` included; the invariant runs in one direction only, because a measured run can legitimately report a zero spend. Every writer sets `tokens_measured` explicitly rather than relying on the column's default: the SQL default is `1`, but the Go zero value of the corresponding struct field is `false`, so a writer that omits the field records an unmeasured run rather than inheriting the default. The column default of `1` exists solely to answer for rows written before the column existed, whose provenance is not recoverable and are treated as measured.
 
 The token columns mirror those on `session_metadata`. The per-issue token budget (`agent.max_tokens`) sums `total_tokens` less `cache_read_tokens` per row, each row floored at zero, so prompt-cache reads never count toward it; `sortie stats` reads `estimated_cost_usd` and `cost_status` and prices nothing. The in-flight lane that stops a run mid-turn adds the running session's own live in-memory uncached tokens to that sum, rather than waiting for the session's own row to land. The `session_metadata` write cadence changed to throttled-incremental during a running session (at most one write per issue per two seconds, on the orchestrator event loop) so the `cost_budget` tool can read in-flight spend before the session's `run_history` row exists. Some writes are exempt from that bound. The write that carries the usage figure reaching the configured token warning threshold lands immediately, so the tool's reading of the warning condition is never held back by the throttle. A change in the running session's unaccounted-turn count is likewise written immediately, into the session's existing row only. Every in-flight write carries the session's live estimate beside its token figures, so the `cost_budget` tool reads the issue's cost as the recorded costs of its `run_history` rows plus that estimate without reading any rate.
 
@@ -229,7 +229,7 @@ A run's turn records are written once, at worker exit, in the same transaction a
 | `unmeasured_sessions` | INTEGER | Cumulative count of ended sessions whose usage was never recorded. The migration sets an existing `agent_totals` row to the number of `run_history` rows with `tokens_measured = 0`; a `run_history` row written before `tokens_measured` existed reads `1` there and is not counted |
 | `updated_at`        | TEXT    | ISO-8601 timestamp                |
 
-`unmeasured_sessions` names what the five token columns above already exclude: a session whose worker entered an agent turn and never got a usage figure, whatever the reason. It is incremented once per such session at the same write that updates the token columns, so a restart restores both together and neither can drift ahead of the other.
+`unmeasured_sessions` names what the token columns above already exclude: a session whose worker entered an agent turn and never got a usage figure, whatever the reason. It is incremented once per such session at the same write that updates the token columns, so a restart restores both together and neither can drift ahead of the other.
 
 **`reaction_fingerprints`**: cross-restart reaction deduplication
 
@@ -465,8 +465,10 @@ One row per issue, holding current state rather than history. The orchestrator w
 | ----------------- | ---------------- | --------------------------------------------------------------------------------------- |
 | `item_id`         | TEXT PRIMARY KEY | The `id` of the attention item (§13.7.2)                                                |
 | `acknowledged_at` | TEXT NOT NULL    | RFC 3339 with nanoseconds, in UTC; when the item was first acknowledged                 |
+| `actor`           | TEXT NOT NULL    | Principal ID of the caller that acknowledged the item; empty when it is not known       |
+| `on_behalf_of`    | TEXT             | ID of the party the actor acts for; `NULL` when it acts for itself                      |
 
-One row per acknowledged item, holding current state rather than history. The orchestrator writes the row on its event loop when it records an acknowledgement, inserting the row or replacing the row with the same `item_id`; it saves the row before it changes the in-memory map, so every acknowledgement a client was told about survives a restart. A repeat request writes nothing, which keeps the first time. The poll tick deletes the rows of every item the state no longer derives, in one statement, and only on a tick whose candidate fetch succeeded (Section 8.1). The startup load reads every row before the event loop starts, and a row with an empty `item_id` or a time that does not parse is skipped. The table references no other table, because no budget hold survives a restart: the first tick that reads the candidate issues rebuilds it.
+One row per acknowledged item, holding current state rather than history. The orchestrator writes the row on its event loop when it records an acknowledgement, inserting the row or replacing the row with the same `item_id`; it saves the row before it changes the in-memory map, so every acknowledgement a client was told about survives a restart. A repeat request writes nothing, which keeps the first time. The poll tick deletes the rows of every item the state no longer derives, in one statement, and only on a tick whose candidate fetch succeeded (Section 8.1). The startup load reads every row before the event loop starts, and a row with an empty `item_id` or a time that does not parse is skipped. A row written before the `actor` column existed has an empty `actor`, and `on_behalf_of` is reserved for a hub. `item_id` references no other table, because no budget hold survives a restart: the first tick that reads the candidate issues rebuilds it.
 
 **`live_passes`**: the passes the orchestrator holds outside the retry queue
 
@@ -488,7 +490,7 @@ One row per issue and kind, holding current state rather than history, so an iss
 | `seq`         | INTEGER NOT NULL | The event's number within the run (§13.9); the primary key is (`dispatch_id`, `seq`)                    |
 | `at`          | TEXT NOT NULL    | RFC 3339 timestamp with nanoseconds, in UTC, of the event                                              |
 | `event`       | TEXT NOT NULL    | The normalized event type                                                                              |
-| `payload`     | TEXT NOT NULL    | The event's retained members other than the three above, as a JSON object: the masked and cut `message`, and the type's own members (§13.9). `text` is never stored |
+| `payload`     | TEXT NOT NULL    | The event's retained members other than those above, as a JSON object: the masked and cut `message`, and the type's own members (§13.9). `text` is never stored |
 | `completed_at`| TEXT NOT NULL    | The run's `run_history.completed_at`, repeated on each row so pruning reads no other table            |
 | `size`        | INTEGER NOT NULL | The byte length of `at`, `event`, and `payload` together, the measure of the 2 GiB bound                |
 
@@ -512,10 +514,152 @@ Every write of `run_events` updates `bytes` in its own transaction, so the figur
 
 An outdated comment submitted before `at` reaches no run (Section 11B.4 step g). The migration that creates the table writes the row, and nothing changes it afterwards. A copy of the store to another backend MUST carry the row, or comments that wait at the copy are lost.
 
+The tables below hold the identity records and the audit trail (Section 19.4). Every time in them is UTC text of fixed width with microsecond precision, as in `2026-01-31T15:04:05.000000Z`, so text order is time order. Unless an entry states otherwise, an empty time means that the thing it times has not happened, and an empty `expires_at` means no expiry. No column has a default, so an insert that omits a `NOT NULL` column fails instead of storing "no expiry" or "not declared". No column holds a plaintext secret: a token or a session identifier is stored as its SHA-256 hash in 64 lowercase hexadecimal characters, and a password as an argon2id hash. Hashes, issuers, subjects, and name keys compare exactly. A missing `auth_state` row, and a time or a digest that does not parse, fail the read, so a damaged store authenticates nobody. An unknown kind, role, purpose, or method grants nothing.
+
+**`scopes`**: the nodes of the scope tree that role bindings name
+
+| Column | Type    | Notes                                                          |
+| ------ | ------- | -------------------------------------------------------------- |
+| `id`   | TEXT PK | Scope ID; `root` is the deployment scope, the root of the tree |
+
+The migration that introduces identity writes the `root` row, and nothing changes it afterwards.
+
+**`auth_state`**: the authentication state of the deployment
+
+| Column            | Type                           | Notes                                                                                      |
+| ----------------- | ------------------------------ | ------------------------------------------------------------------------------------------ |
+| `id`              | INTEGER PRIMARY KEY, CHECK = 1 | The table holds one row                                                                    |
+| `mode`            | TEXT NOT NULL                  | `off` or `on` (Section 15.8)                                                               |
+| `legacy_trust`    | INTEGER NOT NULL               | `1` when an earlier release created the store, `0` otherwise                               |
+| `access_revision` | INTEGER NOT NULL               | The `access` revision last applied; `0` until a declaration is applied                     |
+| `access_digest`   | TEXT NOT NULL                  | SHA-256 of the resolved declaration at `access_revision`, as 64 lowercase hexadecimal characters; empty until a declaration is applied |
+
+The migration that introduces identity writes the row with `mode` `off`, `access_revision` `0`, and an empty `access_digest`, and takes `legacy_trust` from the recorded migration versions (Section 19.3). Nothing changes `legacy_trust` afterwards, because the marker records history. A copy of the store to another backend MUST carry the row, because the row of a new destination store has mode `off` and no marker, which turns authentication off and refuses the clients that a legacy-trust store serves.
+
+**`principals`**: a row per user and per service account
+
+| Column        | Type             | Notes                                                                      |
+| ------------- | ---------------- | -------------------------------------------------------------------------- |
+| `id`          | TEXT PK          | Random text, never reused                                                  |
+| `kind`        | TEXT NOT NULL    | `user` or `service`                                                        |
+| `name`        | TEXT NOT NULL    | The name as given, under the name rule of Section 19.4                     |
+| `name_key`    | TEXT NOT NULL    | The lowercase form of `name`, under which the name is unique and looked up |
+| `disabled_at` | TEXT NOT NULL    | When the principal was disabled; empty while it is enabled                 |
+| `declared`    | INTEGER NOT NULL | `1` when an `access` declaration owns the record                           |
+
+A unique index over (`kind`, `name_key`) makes a name unique within a kind, so a user and a service account may share one. The name rule checks the characters of the name as given and only then lowercases it, because lowercasing turns the Kelvin sign into an ASCII `k`. A principal created with external identities is stored with all of them or not at all. No operation deletes a row, so an identifier in an audit event always resolves.
+
+Disabling a principal is one transaction that sets `disabled_at`, deletes the principal's `auth_sessions` rows and unused `single_use_tokens` rows, and sets `revoked_at` on its unrevoked `api_tokens` rows, so a later re-enable revives none of them. Its password and role bindings stay. Disabling a disabled principal keeps the first time. Every credential lookup requires an enabled principal.
+
+**`role_bindings`**: the role a principal holds on a scope
+
+| Column         | Type             | Notes                                             |
+| -------------- | ---------------- | ------------------------------------------------- |
+| `principal_id` | TEXT NOT NULL    | `principals.id`                                   |
+| `scope_id`     | TEXT NOT NULL    | `scopes.id`                                       |
+| `role`         | TEXT NOT NULL    | `viewer`, `operator`, or `admin`                  |
+| `declared`     | INTEGER NOT NULL | `1` when an `access` declaration owns the binding |
+
+A unique index over (`principal_id`, `scope_id`) keeps one binding per principal and scope, and saving another replaces it. The table has no primary key. A disabled principal keeps its rows, and a read of its bindings returns none. An administrator is an enabled principal that holds `admin` on `root`. Outside a reconciliation of the `access` declaration, saving or deleting a binding and disabling a principal are refused when they would leave no administrator, and saving a binding is refused when it would create the first one, which takes a setup token, the host socket, or an `access` declaration (Section 15.8). Each check and its write are one operation.
+
+**`external_identities`**: the identities of an identity provider or a trusted proxy that resolve to a principal
+
+| Column         | Type          | Notes                                                                                 |
+| -------------- | ------------- | ------------------------------------------------------------------------------------- |
+| `issuer`       | TEXT PK       | Who vouches for the subject; never empty; the primary key is composite with `subject` |
+| `subject`      | TEXT PK       | The subject as the issuer names it; never empty                                       |
+| `principal_id` | TEXT NOT NULL | `principals.id`                                                                       |
+
+A link is written in the transaction that creates its principal, and never by e-mail. A pair that is already linked is refused before a taken name is, so the later of two simultaneous first sign-ins of one person finds the user by the identity. A lookup also returns a disabled principal, so a disabled person is refused and not taken for a first sign-in.
+
+**`passwords`**: the password credential of a user
+
+| Column            | Type             | Notes                                                                                    |
+| ----------------- | ---------------- | ---------------------------------------------------------------------------------------- |
+| `principal_id`    | TEXT PK          | `principals.id`                                                                          |
+| `hash`            | TEXT NOT NULL    | argon2id in its encoded form, which starts with `$argon2id$`; any other value is refused |
+| `failures`        | INTEGER NOT NULL | Sign-ins counted as failed since the last success                                        |
+| `last_failure_at` | TEXT NOT NULL    | When the latest failure was counted; empty when `failures` is `0`                        |
+
+The exchange of a setup token, an invite, or a reset writes the password and starts `failures` at `0`. A sign-in reads it by the name of an enabled user. A failure is counted before the password is checked, and only while `failures` still holds the value the sign-in read, so guesses sent at once cannot share a count; a match clears it. Counting and clearing leave no audit event.
+
+**`single_use_tokens`**: the setup token and the invites and resets of users
+
+| Column         | Type          | Notes                                                                 |
+| -------------- | ------------- | --------------------------------------------------------------------- |
+| `token_hash`   | TEXT PK       | SHA-256 of the token                                                  |
+| `purpose`      | TEXT NOT NULL | `setup`, `invite`, or `reset`                                         |
+| `principal_id` | TEXT NOT NULL | The user who sets a password with it; empty for a setup token         |
+| `expires_at`   | TEXT NOT NULL | Empty for a setup token; on an invite or a reset, empty means expired |
+| `used_at`      | TEXT NOT NULL | When the token was exchanged; empty while it is unused                |
+
+A unique index over `principal_id`, restricted to unused rows, admits one unused token per user and one unused setup token, and a new token replaces the unused one. A used row stays, so a used value is never accepted again, `SORTIE_SETUP_TOKEN` included. A setup token is refused while an administrator exists. An invite or a reset is issued and exchanged only for an enabled user, and exchanged only before `expires_at`. An exchange spends the token by a conditional write inside its transaction, so of two exchanges only one succeeds. The exchange of a setup token creates the user, its password, and its `admin` binding on `root`, and turns `mode` to `on`, all or nothing. The exchange of an invite or a reset sets the user's password and ends the user's sessions, all or nothing.
+
+**`auth_sessions`**: the sessions of signed-in operators, not of agents
+
+| Column         | Type          | Notes                                                  |
+| -------------- | ------------- | ------------------------------------------------------ |
+| `id_hash`      | TEXT PK       | SHA-256 of the opaque session identifier               |
+| `principal_id` | TEXT NOT NULL | `principals.id`                                        |
+| `method`       | TEXT NOT NULL | How the operator signed in                             |
+| `created_at`   | TEXT NOT NULL | When the session started                               |
+| `last_used_at` | TEXT NOT NULL | Last use, to which the caller applies the idle timeout |
+| `expires_at`   | TEXT NOT NULL | Absolute expiry                                        |
+
+A session is stored only for an enabled principal. A password sign-in, and the sign-in after a token exchange, store it only while the password hash they verified or stored is still the stored one, because the reset that replaces a hash has already ended the other sessions; a sign-in through an external identity has no password to compare. A read returns a session only before `expires_at` and while its principal is enabled. A sign-out deletes the row, as a disable and a reset delete the principal's rows.
+
+**`api_tokens`**: the bearer tokens of users and service accounts
+
+| Column         | Type             | Notes                                                   |
+| -------------- | ---------------- | ------------------------------------------------------- |
+| `id`           | TEXT PK          | Public identifier, not derived from the token           |
+| `principal_id` | TEXT NOT NULL    | The owner, `principals.id`                              |
+| `name`         | TEXT NOT NULL    | The name of the token                                   |
+| `prefix`       | TEXT NOT NULL    | Type prefix of the token                                |
+| `token_hash`   | TEXT NOT NULL    | SHA-256 of the whole token; unique among unrevoked rows |
+| `role_cap`     | TEXT NOT NULL    | Highest role the token grants; empty for no cap         |
+| `expires_at`   | TEXT NOT NULL    | When the token expires; empty when it does not          |
+| `last_used_at` | TEXT NOT NULL    | Last use; empty until the first one                     |
+| `revoked_at`   | TEXT NOT NULL    | When the token was revoked; empty while it is not       |
+| `declared`     | INTEGER NOT NULL | `1` when an `access` declaration owns the token         |
+
+A token is created only for an enabled principal. A lookup by hash returns it unless it is revoked, has expired, or belongs to a disabled principal. A revocation names the owner and the public identifier, and leaves a token of another owner as it is. A revoked token keeps its row. Section 15.8 specifies the effective grant and how often `last_used_at` is written.
+
+**`audit_events`**: the audit trail of Section 15.8
+
+| Column         | Type                              | Notes                                                                                      |
+| -------------- | --------------------------------- | ------------------------------------------------------------------------------------------ |
+| `id`           | INTEGER PRIMARY KEY AUTOINCREMENT | Orders the events                                                                          |
+| `at`           | TEXT NOT NULL                     | When the action happened                                                                   |
+| `actor`        | TEXT                              | Principal ID of the caller, `local`, `host`, and `network` included; `NULL` when no caller acted, and never empty |
+| `on_behalf_of` | TEXT                              | ID of the party the actor acts for; `NULL` when it acts for itself; reserved for a hub and for aggregators |
+| `action`       | TEXT NOT NULL                     | What happened                                                                              |
+| `principal_id` | TEXT NOT NULL                     | The principal acted on, or the owner of the thing acted on                                 |
+| `object_id`    | TEXT NOT NULL                     | What was acted on, when it is not the principal itself                                     |
+| `detail`       | TEXT NOT NULL                     | A role, a purpose, or a reaction kind                                                      |
+
+The actions on identity records fill these columns as follows. An empty cell is the empty string.
+
+| `action`                                                | `principal_id`                                  | `object_id`                  | `detail`                           |
+| ------------------------------------------------------- | ----------------------------------------------- | ---------------------------- | ---------------------------------- |
+| `principal_created`, `principal_disabled`               | The principal                                   |                              |                                    |
+| `role_binding_saved`, `role_binding_deleted`            | The principal it binds                          | The scope                    | The role that was given or removed |
+| `single_use_token_issued`, `single_use_token_exchanged` | The user, or empty when a setup token is issued |                              | The purpose                        |
+| `signed_in`, `signed_out`                               | The principal of the session                    |                              |                                    |
+| `api_token_created`, `api_token_revoked`                | The owner                                       | The public `id` of the token |                                    |
+
+For an acknowledgement, a retry run on request, or a reaction check on request, `object_id` holds what a person recognizes once the record is gone, such as the issue identifier, and `detail` the reaction kind.
+
+The actor of a sign-in and of an exchange is the principal whose credential it accepts, the first administrator included. The actor of a first sign-in that creates a user is that user. The setup token that the coordinator generates at start has no caller and leaves no event. A call that changes an identity record for a caller appends one event, whatever else it ends or replaces, except a change of a failed-login counter or of a last-use time. A call that changes nothing or fails appends none. An exchange and the sign-in after it leave one each, because they are separate transactions.
+
+`id` orders the events, not `at`, which the caller sets before the transaction and which a clock step can move back. A page holds the newest events below the lowest `id` of the page before. An `id` never changes and no event is deleted, so pages repeat no event and miss none that was stored when the first page was read. An index on (`actor`, `id`) serves the pages of one principal. On PostgreSQL an event of a write that does not lock the `auth_state` row (Section 19.4) can commit after one with a higher `id`, so a reader MUST NOT ask only for events above the highest `id` it has seen, because it would miss that one.
+
 ### 19.3 Migration Strategy
 
 - Migrations belong to each store. They are written in that store's SQL dialect, ship inside it, are numbered sequentially, and are applied in order at startup by the place that opens the database. Every store carries the same tables. The storage contracts define no table and no migration.
 - Applied migrations are tracked in a `schema_migrations` table. The `applied_at` of the migration that creates `reaction_activity` marks the start of the passes whose reaction activity is recorded (Section 19.2).
+- A store with no recorded version is new. It takes every migration in one transaction, which records their versions after the last statement, so a first start that stops before the commit records none and its retry reads the store as new again. A store with a recorded version takes each missing migration, and records its version, in a transaction of that migration's own.
+- The migration that introduces identity reads a recorded version as the legacy-trust marker: a version that `schema_migrations` holds as the migration runs means that an earlier release created the store, and the marker is set (Section 15.8). A new store has recorded nothing at that moment, so it carries no marker.
 - Migrations are additive (new columns/tables) where possible; destructive migrations require explicit versioning.
 - The migration that adds the recorded cost leaves the pricing of the rows written before it to the first start that applies it, which prices them once under the rates in force at that start and never again (Section 19.2).
 - The migration that adds provenance, completeness, and reported amounts adds nullable columns with no default and backfills nothing, so a row written before it reads as provenance unknown and has no amount row (Section 19.2).
@@ -529,15 +673,17 @@ A store belongs to one deployment and has one writer, the deployment's active co
 - **Single-writer guard.** On SQLite the active coordinator holds an exclusive lock on the database file, and a second coordinator refuses to start. On PostgreSQL the active coordinator holds a writer lease, a row whose expiry the database server's clock decides, and renews it. A standby waits until the lease expires and then takes it. Every coordinator write carries the lease generation, so a write from a coordinator that lost its lease fails. A connection-bound advisory lock alone does not satisfy this guard.
 - **Readers.** `sortie stats` and the tool server that serves the session tools open the store as readers on either backend. A reader never takes the writer lock or the lease and never writes. On SQLite it opens the file read-only; on PostgreSQL it connects with read-only access.
 - **Scope key.** Every issue-keyed record carries the globally unique workflow identifier (Section 3.4), so two workflows whose trackers number issues identically never share a row. Records also carry the scope they belong to wherever a cap, budget, credential, or role binding is enforced per scope.
-- **Identity.** Identity records live in the store, never in process memory or local files, so a standby coordinator serves them after takeover and a revocation takes effect everywhere at once. A `$VAR` reference reconciled into a hashed store row is not a credential kept in a local file (Section 15.8). The records are, conceptually:
-  - Principals: a row for each user and each service account. The well-known `local`, `host`, and `network` principals have no row.
-  - Credentials: a password hash for a user, and for an API token its SHA-256 hash, public identifier, type prefix, owner, role cap, optional expiry, `last_used_at`, and whether a declaration owns it. No secret is stored in plaintext.
-  - Sessions: the hash of an opaque session identifier, its principal, the authentication method, and its creation, last-use, and absolute-expiry times.
-  - Invites and the setup token: the hash of a single-use token, its purpose, its expiry, and its use. A setup token's plaintext is never stored.
-  - Role bindings: a principal, a role, and a scope. A binding subject may later be a group of an identity provider.
-  - Scopes: the root deployment scope row, which the schema change that introduces identity creates when it is absent, and the team and workflow scopes below it as they exist.
-  - Authentication state: the stored mode `on` or `off`, the legacy-trust marker that records that the store predates authentication, and the `access` revision last applied with a digest of the resolved declaration. Entering mode `on` and creating the first administrator (any principal with `admin` on the root scope, a declared service account included) are one transaction, and mode `on` persists when no administrator remains until the host socket turns it off.
-  - Failed-login counters per account, which drive back-off, and links from an external identity to a principal by the pair of issuer and subject.
-  - Attribution: every record written on behalf of a caller names the acting principal, the attention acknowledgement included, and carries a nullable on-behalf-of subject reserved for a hub.
+- **Identity.** Identity records live in the store, never in process memory or local files, so a standby coordinator serves them after takeover and a revocation takes effect everywhere at once. A `$VAR` reference reconciled into a hashed store row is not a credential kept in a local file (Section 15.8). Section 19.2 describes the tables. The records are:
+  - Principals (`principals`): a row for each user and each service account, with its name, its disabled state, and whether a declaration owns it. The well-known `local`, `host`, and `network` principals have no row. A name is 1 to 254 characters from `A-Z`, `a-z`, `0-9`, and `._@+-`, starts with a letter or a digit, and is not `local`, `host`, `network`, `sortie`, or `system` in any case. The last two are reserved because, beside an action in the audit trail, they would read as Sortie itself. It is unique within its kind without regard to case, and a disabled principal keeps it. A principal's row is never deleted.
+  - Credentials: a password hash for a user (`passwords`), and for an API token (`api_tokens`) its SHA-256 hash, public identifier, type prefix, owner, role cap, optional expiry, `last_used_at`, and whether a declaration owns it. No secret is stored in plaintext.
+  - Sessions (`auth_sessions`): the hash of an opaque session identifier, its principal, the authentication method, and its creation, last-use, and absolute-expiry times.
+  - Invites and the setup token (`single_use_tokens`): the hash of a single-use token, its purpose, its expiry, and its use. A setup token's plaintext is never stored.
+  - Role bindings (`role_bindings`): a principal, a role, a scope, and whether a declaration owns the binding. A binding subject may later be a group of an identity provider.
+  - Scopes (`scopes`): the root deployment scope row, which the schema change that introduces identity creates when it is absent, and the team and workflow scopes below it as they exist.
+  - Authentication state (`auth_state`): the stored mode `on` or `off`, the legacy-trust marker that records that the store predates authentication, and the `access` revision last applied with a digest of the resolved declaration. Entering mode `on` and creating the first administrator (any principal with `admin` on the root scope, a declared service account included) are one transaction, and mode `on` persists when no administrator remains until the host socket turns it off.
+  - Failed-login counters per account (`passwords`), which drive back-off, and links from an external identity to a principal by the pair of issuer and subject (`external_identities`).
+  - Audit events (`audit_events`): the time, the acting principal, the action, and what it acted on, for each action that Section 15.8 names, with a nullable on-behalf-of subject reserved for a hub. An event is written in the transaction of the change it describes, and no operation changes or deletes it.
+  - Attribution: the attention acknowledgement (`attention_acknowledgements`) names its acting principal and carries the same nullable on-behalf-of subject. The history of every other record is in the audit events.
+- **Identity writes.** Writes that read or change more than one identity record, the audit event they append not counted, MUST NOT overlap. Otherwise two calls both pass a check that only one may pass, a session outlives the reset of its password, or a uniqueness error replaces the error that the contract names. The one connection of the SQLite store ensures this. A store with several connections MUST begin each such transaction with a statement that only locks the `auth_state` row, which always exists, because at Read Committed a statement that waits for a lock still reads other rows as they were before the wait.
 - **Execution leases.** Each dispatched session has a lease row naming the execution host that holds it. Execution hosts never write the store; the coordinator writes these rows.
 - **Moving to PostgreSQL.** The supported path is an offline copy. With the coordinator stopped, the copy moves every table of the SQLite store into an empty PostgreSQL database in one transaction and verifies row counts and checksums; the operator then starts the coordinator with PostgreSQL selected. No process writes both stores, and no online migration exists.

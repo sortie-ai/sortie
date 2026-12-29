@@ -176,6 +176,9 @@ var migration054SQL string
 //go:embed sql/055_outdated_comment_cutover.sql
 var migration055SQL string
 
+//go:embed sql/056_operator_identity.sql
+var migration056SQL string
+
 // reactionActivityMigration is the version of the migration that creates the
 // reaction_activity table.
 const reactionActivityMigration = 38
@@ -236,4 +239,5 @@ var migrations = []Migration{
 	{Version: 53, Description: "moment a run began its last turn, on run history and parks", SQL: migration053SQL},
 	{Version: 54, Description: "turn records of a run and their per-model tokens", SQL: migration054SQL},
 	{Version: 55, Description: "moment from which outdated review comments reach a run", SQL: migration055SQL},
+	{Version: 56, Description: "operator identity records and the audit trail", SQL: migration056SQL},
 }

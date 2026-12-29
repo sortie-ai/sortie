@@ -8,17 +8,25 @@ import (
 	"github.com/sortie-ai/sortie/internal/storage"
 )
 
-func listAcknowledgementTimes(t *testing.T, s *Store) map[string]time.Time {
+func listAcknowledgements(t *testing.T, s *Store) map[string]storage.AttentionAcknowledgement {
 	t.Helper()
 	rows, err := s.ListAttentionAcknowledgements(context.Background())
 	if err != nil {
 		t.Fatalf("ListAttentionAcknowledgements: %v", err)
 	}
-	times := make(map[string]time.Time, len(rows))
+	byID := make(map[string]storage.AttentionAcknowledgement, len(rows))
 	for _, row := range rows {
-		times[row.ItemID] = row.AcknowledgedAt
+		byID[row.ItemID] = row
 	}
-	return times
+	return byID
+}
+
+func assertAcknowledgement(t *testing.T, got map[string]storage.AttentionAcknowledgement, want storage.AttentionAcknowledgement) {
+	t.Helper()
+	row, ok := got[want.ItemID]
+	if !ok || !row.AcknowledgedAt.Equal(want.AcknowledgedAt) || row.Attribution != want.Attribution {
+		t.Errorf("ListAttentionAcknowledgements()[%q] = %+v, want %+v", want.ItemID, row, want)
+	}
 }
 
 func TestAttentionAcknowledgementRoundTrip(t *testing.T) {
@@ -26,26 +34,28 @@ func TestAttentionAcknowledgementRoundTrip(t *testing.T) {
 
 	ctx := context.Background()
 	s := mustOpenStore(t)
-	saved := map[string]time.Time{
-		"464f9ff8ea54c4c6cfb43af394234d57": time.Date(2026, 2, 24, 20, 13, 5, 0, time.UTC),
-		"0b8e1c52a7d94f3e8a61c9d27f4b5e30": time.Date(2026, 2, 24, 21, 0, 0, 0, time.UTC),
-		"9c3d7a10e5b84f26b1a0d8e47c2f6a95": time.Date(2026, 2, 25, 8, 30, 0, 0, time.UTC),
+	saved := []storage.AttentionAcknowledgement{
+		{ItemID: "464f9ff8ea54c4c6cfb43af394234d57", AcknowledgedAt: time.Date(2026, 2, 24, 20, 13, 5, 0, time.UTC)},
+		{ItemID: "0b8e1c52a7d94f3e8a61c9d27f4b5e30", AcknowledgedAt: time.Date(2026, 2, 24, 21, 0, 0, 0, time.UTC)},
+		{
+			ItemID:         "9c3d7a10e5b84f26b1a0d8e47c2f6a95",
+			AcknowledgedAt: time.Date(2026, 2, 25, 8, 30, 0, 0, time.UTC),
+			Attribution:    storage.Attribution{Actor: "operator-1", OnBehalfOf: "hub-user-7"},
+		},
 	}
-	for id, at := range saved {
-		if err := s.SaveAttentionAcknowledgement(ctx, storage.AttentionAcknowledgement{ItemID: id, AcknowledgedAt: at}); err != nil {
-			t.Fatalf("SaveAttentionAcknowledgement(%q): %v", id, err)
+	for _, ack := range saved {
+		if err := s.SaveAttentionAcknowledgement(ctx, ack); err != nil {
+			t.Fatalf("SaveAttentionAcknowledgement(%q): %v", ack.ItemID, err)
 		}
 	}
 
-	got := listAcknowledgementTimes(t, s)
+	got := listAcknowledgements(t, s)
 
 	if len(got) != len(saved) {
 		t.Fatalf("ListAttentionAcknowledgements() returned %d rows, want %d", len(got), len(saved))
 	}
-	for id, want := range saved {
-		if at, ok := got[id]; !ok || !at.Equal(want) {
-			t.Errorf("ListAttentionAcknowledgements()[%q] = %v, want %v", id, at, want)
-		}
+	for _, want := range saved {
+		assertAcknowledgement(t, got, want)
 	}
 
 	if err := s.DeleteAttentionAcknowledgements(ctx, []string{
@@ -55,13 +65,31 @@ func TestAttentionAcknowledgementRoundTrip(t *testing.T) {
 		t.Fatalf("DeleteAttentionAcknowledgements: %v", err)
 	}
 
-	got = listAcknowledgementTimes(t, s)
+	got = listAcknowledgements(t, s)
 
-	keep := "9c3d7a10e5b84f26b1a0d8e47c2f6a95"
 	if len(got) != 1 {
-		t.Fatalf("ListAttentionAcknowledgements() after delete = %v, want only %q", got, keep)
+		t.Fatalf("ListAttentionAcknowledgements() after delete = %v, want only %q", got, saved[2].ItemID)
 	}
-	if at, ok := got[keep]; !ok || !at.Equal(saved[keep]) {
-		t.Errorf("ListAttentionAcknowledgements()[%q] after delete = %v, want %v", keep, at, saved[keep])
+	assertAcknowledgement(t, got, saved[2])
+}
+
+func TestAttentionAcknowledgementSurvivesUpgrade(t *testing.T) {
+	t.Parallel()
+
+	s := openTestStore(t)
+	migrateToVersion(t, s, schemaVersionV1330)
+	want := storage.AttentionAcknowledgement{
+		ItemID:         "464f9ff8ea54c4c6cfb43af394234d57",
+		AcknowledgedAt: time.Date(2026, 2, 24, 20, 13, 5, 123456789, time.UTC),
 	}
+	if _, err := s.db.ExecContext(context.Background(),
+		"INSERT INTO attention_acknowledgements (item_id, acknowledged_at) VALUES (?, ?)",
+		want.ItemID, "2026-02-24T20:13:05.123456789Z",
+	); err != nil {
+		t.Fatalf("insert acknowledgement of an earlier release: %v", err)
+	}
+
+	migrateOrFatal(t, s)
+
+	assertAcknowledgement(t, listAcknowledgements(t, s), want)
 }

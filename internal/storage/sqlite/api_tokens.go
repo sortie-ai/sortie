@@ -1,0 +1,138 @@
+package sqlite
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/sortie-ai/sortie/internal/storage"
+)
+
+var _ storage.APITokenStore = (*Store)(nil)
+
+// CreateAPIToken implements [storage.APITokenStore].
+func (s *Store) CreateAPIToken(ctx context.Context, token storage.APIToken, at time.Time, by storage.Attribution) error {
+	if err := checkWrite(at, by); err != nil {
+		return fmt.Errorf("create api token %q: %w", token.ID, err)
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin create api token %q: %w", token.ID, err)
+	}
+	defer tx.Rollback() //nolint:errcheck // rollback on error path; no-op after commit
+
+	_, found, err := enabledPrincipalKind(ctx, tx, token.PrincipalID)
+	if err != nil {
+		return fmt.Errorf("create api token %q for principal %q: %w", token.ID, token.PrincipalID, err)
+	}
+	if !found {
+		return fmt.Errorf("create api token %q for principal %q: %w", token.ID, token.PrincipalID, storage.ErrUnknownPrincipal)
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO api_tokens (id, principal_id, name, prefix, token_hash, role_cap, expires_at, last_used_at, revoked_at, declared)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?)`,
+		token.ID, token.PrincipalID, token.Name, token.Prefix, hex.EncodeToString(token.Hash[:]), token.RoleCap,
+		identityTime(token.ExpiresAt), identityTime(token.LastUsedAt), token.Declared,
+	); err != nil {
+		return fmt.Errorf("insert api token %q for principal %q: %w", token.ID, token.PrincipalID, err)
+	}
+
+	if err := appendAuditEvent(ctx, tx, storage.AuditEvent{
+		At:          at,
+		Attribution: by,
+		Action:      storage.AuditAPITokenCreated,
+		PrincipalID: token.PrincipalID,
+		ObjectID:    token.ID,
+	}); err != nil {
+		return fmt.Errorf("create api token %q for principal %q: %w", token.ID, token.PrincipalID, err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit create api token %q for principal %q: %w", token.ID, token.PrincipalID, err)
+	}
+	return nil
+}
+
+// GetAPIToken implements [storage.APITokenStore].
+func (s *Store) GetAPIToken(ctx context.Context, hash [sha256.Size]byte, now time.Time) (storage.APIToken, bool, error) {
+	if now.IsZero() {
+		return storage.APIToken{}, false, errors.New("get api token: zero time")
+	}
+
+	token := storage.APIToken{Hash: hash}
+	var expiresAt, lastUsedAt string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT api_tokens.id, api_tokens.principal_id, api_tokens.name, api_tokens.prefix, api_tokens.role_cap,
+			api_tokens.expires_at, api_tokens.last_used_at, api_tokens.declared
+		FROM api_tokens
+		JOIN principals ON principals.id = api_tokens.principal_id
+		WHERE api_tokens.token_hash = ? AND api_tokens.revoked_at = ''
+			AND (api_tokens.expires_at = '' OR api_tokens.expires_at > ?)
+			AND principals.disabled_at = ''`,
+		hex.EncodeToString(hash[:]), identityTime(now),
+	).Scan(&token.ID, &token.PrincipalID, &token.Name, &token.Prefix, &token.RoleCap,
+		&expiresAt, &lastUsedAt, &token.Declared)
+	if errors.Is(err, sql.ErrNoRows) {
+		return storage.APIToken{}, false, nil
+	}
+	if err != nil {
+		return storage.APIToken{}, false, fmt.Errorf("get api token: %w", err)
+	}
+
+	var expiresErr, lastUsedErr error
+	token.ExpiresAt, expiresErr = parseIdentityTime(expiresAt)
+	token.LastUsedAt, lastUsedErr = parseIdentityTime(lastUsedAt)
+	if err := errors.Join(expiresErr, lastUsedErr); err != nil {
+		return storage.APIToken{}, false, fmt.Errorf("get api token %q: %w", token.ID, err)
+	}
+	return token, true, nil
+}
+
+// RevokeAPIToken implements [storage.APITokenStore].
+func (s *Store) RevokeAPIToken(ctx context.Context, principalID, id string, at time.Time, by storage.Attribution) error {
+	if err := checkWrite(at, by); err != nil {
+		return fmt.Errorf("revoke api token %q: %w", id, err)
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin revoke api token %q: %w", id, err)
+	}
+	defer tx.Rollback() //nolint:errcheck // rollback on error path; no-op after commit
+
+	update, err := tx.ExecContext(ctx,
+		`UPDATE api_tokens SET revoked_at = ?
+		WHERE id = ? AND principal_id = ? AND revoked_at = ''`,
+		identityTime(at), id, principalID)
+	if err != nil {
+		return fmt.Errorf("revoke api token %q of principal %q: %w", id, principalID, err)
+	}
+	revoked, err := update.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("revoke api token %q of principal %q: %w", id, principalID, err)
+	}
+	if revoked == 0 {
+		return nil
+	}
+
+	if err := appendAuditEvent(ctx, tx, storage.AuditEvent{
+		At:          at,
+		Attribution: by,
+		Action:      storage.AuditAPITokenRevoked,
+		PrincipalID: principalID,
+		ObjectID:    id,
+	}); err != nil {
+		return fmt.Errorf("revoke api token %q of principal %q: %w", id, principalID, err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit revoke api token %q of principal %q: %w", id, principalID, err)
+	}
+	return nil
+}

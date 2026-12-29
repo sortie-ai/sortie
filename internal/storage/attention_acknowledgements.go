@@ -10,6 +10,7 @@ import (
 type AttentionAcknowledgement struct {
 	ItemID         string
 	AcknowledgedAt time.Time // stored as RFC 3339 with nanoseconds, UTC
+	Attribution
 }
 
 // AttentionAcknowledgementStore records the acknowledged attention items.

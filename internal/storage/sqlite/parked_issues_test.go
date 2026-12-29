@@ -25,7 +25,7 @@ func TestMigrate_Migration014AppliesFromVersion13(t *testing.T) {
 		if m.Version > 13 {
 			continue
 		}
-		if err := s.applyMigration(ctx, m); err != nil {
+		if err := s.applyMigrations(ctx, m); err != nil {
 			t.Fatalf("apply migration %d: %v", m.Version, err)
 		}
 	}

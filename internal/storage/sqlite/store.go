@@ -62,7 +62,9 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	// setting for WAL. FULL (the default) adds an extra fsync after
 	// every transaction commit; NORMAL skips that sync while remaining
 	// safe from corruption. Only power-loss durability is reduced,
-	// which is acceptable for retry queues, run history, and metrics.
+	// which is acceptable for retry queues, run history, metrics, and
+	// identity records, although a disable or a revoke committed just
+	// before a power loss then has to be repeated.
 	if _, err := db.ExecContext(ctx, "PRAGMA synchronous=NORMAL"); err != nil {
 		db.Close() //nolint:errcheck,gosec // best-effort cleanup on open failure
 		return nil, fmt.Errorf("set synchronous=NORMAL: %w", err)

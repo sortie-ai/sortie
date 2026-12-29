@@ -1,0 +1,165 @@
+package storage
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"strings"
+	"time"
+)
+
+// RootScopeID is the ID of the deployment scope, the root of the scope tree.
+const RootScopeID = "root"
+
+const (
+	AuthModeOff = "off"
+	AuthModeOn  = "on"
+)
+
+// Roles. Each holds the one before it.
+const (
+	RoleViewer   = "viewer"
+	RoleOperator = "operator"
+	RoleAdmin    = "admin"
+)
+
+const (
+	PrincipalUser    = "user"
+	PrincipalService = "service"
+)
+
+// IDs of the principals that have no row.
+const (
+	LocalPrincipalID   = "local"
+	HostPrincipalID    = "host"
+	NetworkPrincipalID = "network"
+)
+
+var (
+	ErrPrincipalName     = errors.New("principal name breaks the name rule")
+	ErrNameTaken         = errors.New("principal name is taken")
+	ErrIdentityLinked    = errors.New("external identity is already linked")
+	ErrUnknownPrincipal  = errors.New("unknown principal")
+	ErrUnknownScope      = errors.New("unknown scope")
+	ErrPasswordChanged   = errors.New("password has changed")
+	ErrSetupRequired     = errors.New("the first administrator requires setup")
+	ErrSetupComplete     = errors.New("setup is complete")
+	ErrLastAdministrator = errors.New("no administrator would remain")
+	ErrTokenSpent        = errors.New("token is not usable")
+)
+
+// Attribution names the caller of an operation.
+type Attribution struct {
+	Actor      string // ID of the acting principal; empty when there is none or it is not known
+	OnBehalfOf string // ID of the party the actor acts for, in the actor's own terms and never a name; empty when there is none
+}
+
+// AuthState is the authentication state of the deployment.
+type AuthState struct {
+	Mode           string
+	LegacyTrust    bool              // an earlier release created the store
+	AccessRevision int64             // 0 until an access declaration is applied
+	AccessDigest   [sha256.Size]byte // of the resolved declaration at AccessRevision
+}
+
+// Principal is a user or a service account.
+type Principal struct {
+	ID         string // random text, never reused
+	Kind       string
+	Name       string    // as given; unique within Kind by PrincipalNameKey
+	DisabledAt time.Time // zero while enabled
+	Declared   bool      // an access declaration owns the record
+}
+
+// RoleBinding grants a principal one role on one scope.
+type RoleBinding struct {
+	PrincipalID string
+	ScopeID     string
+	Role        string
+	Declared    bool
+}
+
+// ExternalIdentity is a subject an identity provider or a trusted proxy
+// vouches for. Both parts are required and compared exactly.
+type ExternalIdentity struct {
+	Issuer  string
+	Subject string
+}
+
+const maxPrincipalNameLength = 254
+
+// PrincipalNameKey returns the form under which name is unique and looked up,
+// or ErrPrincipalName.
+func PrincipalNameKey(name string) (string, error) {
+	if len(name) == 0 || len(name) > maxPrincipalNameLength {
+		return "", ErrPrincipalName
+	}
+	for i := range len(name) {
+		c := name[i]
+		letterOrDigit := 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9'
+		if !letterOrDigit && (i == 0 || !strings.ContainsRune("._@+-", rune(c))) {
+			return "", ErrPrincipalName
+		}
+	}
+
+	// Lower-casing comes after the character check because strings.ToLower
+	// turns the Kelvin sign into an ASCII k.
+	key := strings.ToLower(name)
+	if isReservedPrincipalName(key) {
+		return "", ErrPrincipalName
+	}
+	return key, nil
+}
+
+func isReservedPrincipalName(key string) bool {
+	switch key {
+	case LocalPrincipalID, HostPrincipalID, NetworkPrincipalID:
+		return true
+	// Beside an action in the audit trail, these would read as Sortie itself.
+	case "sortie", "system":
+		return true
+	}
+	return false
+}
+
+// IdentityStore records who may act on the deployment. An administrator is an
+// enabled principal with RoleAdmin on RootScopeID, whether or not it can sign
+// in yet.
+//
+// Writes that read or change more than one record beside their audit event,
+// here or in SingleUseTokenStore, AuthSessionStore, or APITokenStore, never
+// overlap. Two of them cannot both pass a check that only one may pass, and the
+// later one gets the error named at its method, not a uniqueness error of the
+// database.
+//
+// A write of these contracts that changes a record appends one AuditEvent in the
+// same transaction. A write that changes nothing or returns an error appends
+// none. The caller is by, and its Actor is required. A sign-in and an exchange
+// take no by, because the credential they accept says who acts.
+type IdentityStore interface {
+	GetAuthState(ctx context.Context) (AuthState, error)
+	// CreatePrincipal stores p with the identities that resolve to it, all or
+	// nothing. It returns ErrPrincipalName, ErrIdentityLinked, or ErrNameTaken,
+	// the first that applies in this order, so the later of two simultaneous
+	// first sign-ins of one person finds the user by the identity. The actor of
+	// a first sign-in is p itself.
+	CreatePrincipal(ctx context.Context, p Principal, identities []ExternalIdentity, at time.Time, by Attribution) error
+	// GetPrincipal also returns a disabled principal.
+	GetPrincipal(ctx context.Context, id string) (Principal, bool, error)
+	// GetLinkedPrincipal also returns a disabled principal, so a disabled
+	// person is refused and not taken for a first sign-in.
+	GetLinkedPrincipal(ctx context.Context, identity ExternalIdentity) (Principal, bool, error)
+	// DisablePrincipal ends the principal's sessions, API tokens, and unused
+	// single-use tokens for good. Disabling twice keeps the first time. It
+	// returns ErrUnknownPrincipal or ErrLastAdministrator.
+	DisablePrincipal(ctx context.Context, id string, at time.Time, by Attribution) error
+	// SaveRoleBinding replaces the principal's binding on the scope. It returns
+	// ErrUnknownPrincipal, ErrUnknownScope, ErrLastAdministrator, or, when it
+	// would create the first administrator, ErrSetupRequired.
+	SaveRoleBinding(ctx context.Context, b RoleBinding, at time.Time, by Attribution) error
+	// DeleteRoleBinding returns ErrLastAdministrator. An absent binding is a
+	// no-op.
+	DeleteRoleBinding(ctx context.Context, principalID, scopeID string, at time.Time, by Attribution) error
+	// ListRoleBindings returns nothing for a disabled principal.
+	ListRoleBindings(ctx context.Context, principalID string) ([]RoleBinding, error)
+}

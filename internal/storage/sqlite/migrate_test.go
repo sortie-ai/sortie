@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
@@ -9,7 +10,10 @@ import (
 	"time"
 
 	"github.com/sortie-ai/sortie/internal/storage"
+	"github.com/sortie-ai/sortie/internal/waittest"
 )
+
+const schemaVersionV1330 = 54
 
 func openTestStore(t *testing.T) *Store {
 	t.Helper()
@@ -26,6 +30,77 @@ func migrateOrFatal(t *testing.T, s *Store) {
 	t.Helper()
 	if err := s.Migrate(context.Background()); err != nil {
 		t.Fatalf("Migrate: %v", err)
+	}
+}
+
+func failFirstStart(t *testing.T, s *Store) {
+	t.Helper()
+	ctx := waittest.Context(t)
+	if _, err := s.db.ExecContext(ctx, "CREATE TABLE scopes (id TEXT PRIMARY KEY)"); err != nil {
+		t.Fatalf("create conflicting table: %v", err)
+	}
+	if err := s.Migrate(ctx); err == nil {
+		t.Fatal("Migrate() over a conflicting scopes table = nil, want an error")
+	}
+	var recorded int
+	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations").Scan(&recorded); err != nil {
+		t.Fatalf("count schema_migrations: %v", err)
+	}
+	if recorded != 0 {
+		t.Fatalf("schema_migrations rows after a failed first Migrate() = %d, want 0", recorded)
+	}
+	if _, err := s.db.ExecContext(ctx, "DROP TABLE scopes"); err != nil {
+		t.Fatalf("drop conflicting table: %v", err)
+	}
+}
+
+func TestMigrate_LegacyTrustMarksOnlyAStoreOfAnEarlierRelease(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name            string
+		prepare         func(t *testing.T, s *Store)
+		wantLegacyTrust bool
+	}{
+		{name: "new store", prepare: func(*testing.T, *Store) {}},
+		{name: "retry of a failed first start", prepare: failFirstStart},
+		{
+			name:            "store of an earlier release without any run",
+			prepare:         func(t *testing.T, s *Store) { migrateToVersion(t, s, schemaVersionV1330) },
+			wantLegacyTrust: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := waittest.Context(t)
+			s, err := Open(ctx, filepath.Join(t.TempDir(), "sortie.db"))
+			if err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			t.Cleanup(func() { closeStore(t, s) })
+			tt.prepare(t, s)
+
+			migrateOrFatal(t, s)
+
+			state, err := s.GetAuthState(ctx)
+			if err != nil {
+				t.Fatalf("GetAuthState: %v", err)
+			}
+			if state.Mode != storage.AuthModeOff || state.LegacyTrust != tt.wantLegacyTrust {
+				t.Errorf("GetAuthState() = (Mode %q, LegacyTrust %t), want (%q, %t)",
+					state.Mode, state.LegacyTrust, storage.AuthModeOff, tt.wantLegacyTrust)
+			}
+			var roots int
+			if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM scopes WHERE id = ?", storage.RootScopeID).Scan(&roots); err != nil {
+				t.Fatalf("count root scopes: %v", err)
+			}
+			if roots != 1 {
+				t.Errorf("scopes rows with id %q = %d, want 1", storage.RootScopeID, roots)
+			}
+		})
 	}
 }
 
@@ -950,7 +1025,7 @@ func migrateToVersion(t *testing.T, s *Store, version int) {
 		if m.Version > version {
 			break
 		}
-		if err := s.applyMigration(ctx, m); err != nil {
+		if err := s.applyMigrations(ctx, m); err != nil {
 			t.Fatalf("apply migration %d: %v", m.Version, err)
 		}
 	}
