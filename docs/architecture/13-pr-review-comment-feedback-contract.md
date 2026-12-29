@@ -19,7 +19,7 @@ SCM adapters use the `*Adapter` suffix rather than `*Provider`. The distinction 
 
 - A failed read returns a `*SCMError`.
 - The adapter reports facts and decides nothing. The reaction layer decides which outdated comments reach a run (Section 11B.4 step g).
-- The change time is that of the change to the thread's code, so a later push does not move it.
+- The change time is that of the change to the thread's code, so a later push does not move it. When the branch returns to the commit a thread is anchored to and leaves it again, the latest departure counts.
 - A wrapper around an SCM adapter MUST forward the capability. A wrapper that hides it loses outdated comments without an error.
 
 **Gitea adapter.** A Gitea SCM adapter registers under kind `gitea`, at parity with the GitHub adapter. It normalizes Gitea's native `REQUEST_CHANGES` review state to the `CHANGES_REQUESTED` decision this contract uses, skips dismissed reviews, and deduplicates comments by identifier. Gitea users carry no `type: Bot` marker, so `FetchPendingReviews` on Gitea cannot exclude a bot-authored changes-requested review the way the GitHub adapter's platform-marker check does; on Gitea, the reaction-layer username allowlist (§11D) is the only classification signal that separates automated-reviewer feedback from human feedback, and it now applies on every provider rather than only where the platform exposes no bot marker. The platform reports the two diff sides as separate line fields rather than one signed offset, so a comment carries the line of the side it is anchored to, and `outdated` stays false because the route exposes no invalidation signal.
