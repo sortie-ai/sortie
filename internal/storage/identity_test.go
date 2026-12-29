@@ -28,7 +28,6 @@ func TestPrincipalNameKey(t *testing.T) {
 		{name: "space", input: "al ice", wantErr: true},
 		{name: "slash", input: "a/b", wantErr: true},
 		{name: "non-ASCII letter", input: "zoé", wantErr: true},
-		{name: "reserved local", input: "local", wantErr: true},
 		{name: "reserved host in mixed case", input: "Host", wantErr: true},
 		{name: "reserved network in upper case", input: "NETWORK", wantErr: true},
 		{name: "reserved sortie", input: "Sortie", wantErr: true},

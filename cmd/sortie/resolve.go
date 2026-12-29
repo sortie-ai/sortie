@@ -5,8 +5,11 @@ import (
 	"log/slog"
 	"math"
 	"net"
+	"net/url"
 	"path/filepath"
+	"strings"
 
+	"github.com/sortie-ai/sortie/internal/auth"
 	"github.com/sortie-ai/sortie/internal/config"
 	"github.com/sortie-ai/sortie/internal/logging"
 )
@@ -161,6 +164,74 @@ func resolveServerHost(hostFlag string, hostFlagSet bool, serverSection map[stri
 		return "", fmt.Errorf("invalid server.host value %q: not a valid IP address", hostStr)
 	}
 	return hostStr, nil
+}
+
+// resolveServerAuth reads the authentication keys of the server extension
+// section, where a null value reads as absent. A wrong value returns a
+// *[config.ConfigError] on its key.
+func resolveServerAuth(section map[string]any) (auth.Settings, error) {
+	var settings auth.Settings
+
+	if raw := section["trust_network"]; raw != nil {
+		trust, ok := raw.(bool)
+		if !ok {
+			return auth.Settings{}, &config.ConfigError{Field: "server.trust_network", Message: fmt.Sprintf("expected boolean, got %T", raw)}
+		}
+		settings.TrustNetwork = trust
+	}
+
+	if raw := section["allowed_hosts"]; raw != nil {
+		entries, ok := raw.([]any)
+		if !ok {
+			return auth.Settings{}, &config.ConfigError{Field: "server.allowed_hosts", Message: fmt.Sprintf("expected list, got %T", raw)}
+		}
+		// An empty list counts as set.
+		settings.AllowedHostsSet = true
+		for i, entry := range entries {
+			host, isString := entry.(string)
+			name, parsed := auth.ParseHost(host)
+			if !isString || strings.Contains(host, ":") || !parsed {
+				return auth.Settings{}, &config.ConfigError{
+					Field:   fmt.Sprintf("server.allowed_hosts[%d]", i),
+					Message: "expected a host name without scheme, port, or path",
+				}
+			}
+			settings.Hosts = appendHostName(settings.Hosts, name)
+		}
+	}
+
+	if raw := section["public_url"]; raw != nil {
+		name, ok := publicURLHost(raw)
+		if !ok {
+			return auth.Settings{}, &config.ConfigError{Field: "server.public_url", Message: "expected an absolute http or https URL with a host"}
+		}
+		settings.Hosts = appendHostName(settings.Hosts, name)
+	}
+
+	return settings, nil
+}
+
+// publicURLHost returns the host name of an absolute http or https URL, empty
+// when the host is an address.
+func publicURLHost(raw any) (name string, ok bool) {
+	text, ok := raw.(string)
+	if !ok {
+		return "", false
+	}
+	parsed, err := url.Parse(text)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return "", false
+	}
+	return auth.ParseHost(parsed.Host)
+}
+
+// appendHostName appends name unless it is empty, which stands for an address,
+// or localhost, both of which are served without being listed.
+func appendHostName(hosts []string, name string) []string {
+	if name == "" || name == "localhost" {
+		return hosts
+	}
+	return append(hosts, name)
 }
 
 // hasServerPortExtension reports whether the server extension section

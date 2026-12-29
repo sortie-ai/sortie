@@ -9,6 +9,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - On GitLab and GitHub, prompt templates can use the new `outdated` key of a review comment to see that its line numbers are from an earlier version of the file. ([#1731](https://github.com/sortie-ai/sortie/issues/1731))
+- The new `server.trust_network`, `server.allowed_hosts`, and `server.public_url` settings choose whether clients without a credential are served and which host names Sortie answers to. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
+
+### Changed
+
+- A new installation, including a container without a volume for its store, now answers API requests without a credential with `401`, even from the same machine, until setup is complete or you set `server.trust_network: true`. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
+- On a new installation, a client or Prometheus that Sortie serves without a credential now gets `403` under a DNS name other than `localhost` until you add that name to `server.allowed_hosts`, and an existing installation does the same once you set that list. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
+- An existing installation that is reachable beyond loopback now warns at every start that it serves clients without a credential. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
+- `Retry now` and `Check now` on the dashboard, and the same requests through the API, now fail with an error when Sortie cannot write to its database, instead of going ahead with no record of the request. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
+- On Linux and macOS, a new database file is now readable only by the account that runs Sortie, and an existing one that every local account can read is reported with a warning at every start. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
 
 ### Removed
 
@@ -21,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - When an OpenCode Go plan runs out, Sortie now waits for the reset OpenCode reports, instead of using up `agent.max_sessions` on runs that do no work. ([#1677](https://github.com/sortie-ai/sortie/issues/1677))
 - The number of used sessions shown to agents and on running issues now matches the count that `agent.max_sessions` limits. ([#1751](https://github.com/sortie-ai/sortie/pull/1751))
 - On GitLab and GitHub, code review replies written after the commented line changed, and comments written while the agent was working on it, now reach the agent instead of being silently ignored. ([#1731](https://github.com/sortie-ai/sortie/issues/1731))
+- `sortie stats` and the agent tools that read run history now open the right database when its path contains `#`, `%`, or `?`, or starts with `//`. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
 
 ## [1.33.0] - 2026-12-17
 

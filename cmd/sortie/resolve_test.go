@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"unicode"
 
+	"github.com/sortie-ai/sortie/internal/auth"
 	"github.com/sortie-ai/sortie/internal/config"
 	"github.com/sortie-ai/sortie/internal/logging"
 )
@@ -952,6 +954,61 @@ func TestResolveServerHost(t *testing.T) {
 			}
 			if (gotErr != nil) != tt.wantErr {
 				t.Errorf("resolveServerHost() err = %v, wantErr %v", gotErr, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestResolveServerAuth(t *testing.T) {
+	t.Parallel()
+
+	allowed := func(entries ...any) map[string]any { return map[string]any{"allowed_hosts": entries} }
+	publicURL := func(value any) map[string]any { return map[string]any{"public_url": value} }
+	tests := []struct {
+		name      string
+		section   map[string]any
+		wantField string
+		want      auth.Settings
+	}{
+		{name: "trust_network string", section: map[string]any{"trust_network": "true"}, wantField: "server.trust_network"},
+		{name: "trust_network number", section: map[string]any{"trust_network": 1}, wantField: "server.trust_network"},
+		{name: "allowed_hosts not a list", section: map[string]any{"allowed_hosts": "sortie.example.com"}, wantField: "server.allowed_hosts"},
+		{name: "allowed host not a string", section: allowed("sortie.example.com", 42), wantField: "server.allowed_hosts[1]"},
+		{name: "allowed host with a port", section: allowed("sortie.example.com:443"), wantField: "server.allowed_hosts[0]"},
+		{name: "allowed host with a colon that parses", section: allowed("[::1]"), wantField: "server.allowed_hosts[0]"},
+		{name: "allowed host with a path", section: allowed("sortie.example.com/ui"), wantField: "server.allowed_hosts[0]"},
+		{name: "public_url not a string", section: publicURL(42), wantField: "server.public_url"},
+		{name: "public_url empty", section: publicURL(""), wantField: "server.public_url"},
+		{name: "public_url without a scheme", section: publicURL("sortie.example.com"), wantField: "server.public_url"},
+		{name: "public_url of another scheme", section: publicURL("ftp://sortie.example.com"), wantField: "server.public_url"},
+		{name: "public_url without a host", section: publicURL("https://"), wantField: "server.public_url"},
+		{name: "public_url with a malformed host", section: publicURL("https://sortie..example.com"), wantField: "server.public_url"},
+		{name: "empty allowed_hosts counts as set", section: map[string]any{"allowed_hosts": []any{}}, want: auth.Settings{AllowedHostsSet: true}},
+		{
+			name:    "names of an allowed host and of public_url",
+			section: map[string]any{"trust_network": true, "allowed_hosts": []any{"proxy.example.com"}, "public_url": "https://sortie.example.com/ui"},
+			want:    auth.Settings{TrustNetwork: true, Hosts: []string{"proxy.example.com", "sortie.example.com"}, AllowedHostsSet: true},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := resolveServerAuth(tt.section)
+
+			if tt.wantField != "" {
+				var configErr *config.ConfigError
+				if !errors.As(err, &configErr) || configErr.Field != tt.wantField {
+					t.Fatalf("resolveServerAuth(%v) = %+v, %v, want *config.ConfigError on %q", tt.section, got, err, tt.wantField)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolveServerAuth(%v) unexpected error: %v", tt.section, err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("resolveServerAuth(%v) = %+v, want %+v", tt.section, got, tt.want)
 			}
 		})
 	}

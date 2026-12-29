@@ -2,7 +2,7 @@
   "openapi": "3.2.1",
   "info": {
     "title": "Sortie JSON API",
-    "description": "Read and control a running Sortie orchestrator. The API serves its current state, run history, usage statistics and prices, accepts a few operator actions, and streams changes and agent events as they happen.\n\n## Errors\n\nA failed request returns an `error` object with a machine-readable `code` and a human-readable `message`, unless the route documents its own response body. Treat a code you do not know by its HTTP status.\n\n## Compatibility\n\nWithin `v1`, a release only adds to the API.\n\n- Ignore response members, enumerated values and event names you do not know.\n- Anything to be removed is first marked `deprecated` and stays, unchanged, for at least 60 days.\n- A fix for a security or correctness defect in the contract is the only change made without that notice, and the changelog announces it.\n- A route marked `x-stability-level` is not yet stable and may change in any release.\n- Message and display text may be reworded in any release, so branch on codes and enumerated values.",
+    "description": "Read and control a running Sortie orchestrator. The API serves its current state, run history, usage statistics and prices, accepts a few operator actions, and streams changes and agent events as they happen.\n\n## Authentication\n\nThe health probes are served to every caller without a credential. Every other route of this API identifies its caller first.\n\n- A caller with a credential sends an API token as `Authorization: Bearer \u003ctoken\u003e`.\n- While authentication is off, a caller without a credential is served as an `operator` when `server.trust_network` is `true`, or when the database comes from an earlier release that had no authentication.\n- Such a caller must name an IP address, `localhost`, or a name from `server.allowed_hosts` or `server.public_url` in the `Host` header. A database from an earlier release is exempt until `server.allowed_hosts` is set.\n- A `GET` request needs the `viewer` role, and every other request needs the `operator` role.\n- `401` means that the request needs a credential.\n- `403` means that the caller may not make the request: its role is too low, the host name is not allowed without a credential, or a page on another origin sent the request. The error `code` says which.\n\n## Errors\n\nA failed request returns an `error` object with a machine-readable `code` and a human-readable `message`, unless the route documents its own response body. Treat a code you do not know by its HTTP status.\n\n## Compatibility\n\nWithin `v1`, a release only adds to the API.\n\n- Ignore response members, enumerated values and event names you do not know.\n- Anything to be removed is first marked `deprecated` and stays, unchanged, for at least 60 days.\n- A fix for a security or correctness defect in the contract is the only change made without that notice, and the changelog announces it.\n- A route marked `x-stability-level` is not yet stable and may change in any release.\n- Message and display text may be reworded in any release, so branch on codes and enumerated values.",
     "license": {
       "name": "Apache-2.0",
       "url": "https://www.apache.org/licenses/LICENSE-2.0"
@@ -54,6 +54,16 @@
             },
             "description": "OK"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
           "403": {
             "content": {
               "application/json": {
@@ -104,7 +114,13 @@
             },
             "description": "Service Unavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/events": {
@@ -243,8 +259,44 @@
               }
             },
             "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/prices": {
@@ -265,6 +317,26 @@
             },
             "description": "OK"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
           "503": {
             "content": {
               "application/json": {
@@ -275,7 +347,13 @@
             },
             "description": "Service Unavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/reactions/{identifier}/{kind}/check": {
@@ -314,6 +392,16 @@
             },
             "description": "Accepted"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
           "403": {
             "content": {
               "application/json": {
@@ -344,6 +432,16 @@
             },
             "description": "Conflict"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
           "503": {
             "content": {
               "application/json": {
@@ -354,7 +452,13 @@
             },
             "description": "Service Unavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/refresh": {
@@ -375,6 +479,16 @@
             },
             "description": "Accepted"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
           "403": {
             "content": {
               "application/json": {
@@ -394,8 +508,24 @@
               }
             },
             "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/retries/{identifier}/run": {
@@ -425,6 +555,16 @@
               }
             },
             "description": "Accepted"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
           },
           "403": {
             "content": {
@@ -456,6 +596,16 @@
             },
             "description": "Conflict"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
           "503": {
             "content": {
               "application/json": {
@@ -466,7 +616,13 @@
             },
             "description": "Service Unavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/runs": {
@@ -582,6 +738,26 @@
             },
             "description": "Bad Request"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
           "503": {
             "content": {
               "application/json": {
@@ -592,7 +768,13 @@
             },
             "description": "Service Unavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/runs/issues": {
@@ -676,6 +858,26 @@
             },
             "description": "Bad Request"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
           "503": {
             "content": {
               "application/json": {
@@ -686,7 +888,13 @@
             },
             "description": "Service Unavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/runs/{dispatch_id}/events": {
@@ -717,6 +925,26 @@
             },
             "description": "OK"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
           "404": {
             "content": {
               "application/json": {
@@ -737,7 +965,13 @@
             },
             "description": "Service Unavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/state": {
@@ -757,8 +991,44 @@
               }
             },
             "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/stats": {
@@ -821,6 +1091,26 @@
             },
             "description": "Bad Request"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
           "503": {
             "content": {
               "application/json": {
@@ -831,7 +1121,13 @@
             },
             "description": "Service Unavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/stats/span": {
@@ -881,6 +1177,26 @@
             },
             "description": "Bad Request"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
           "503": {
             "content": {
               "application/json": {
@@ -891,7 +1207,13 @@
             },
             "description": "Service Unavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/{identifier}": {
@@ -922,6 +1244,26 @@
             },
             "description": "OK"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
           "404": {
             "content": {
               "application/json": {
@@ -942,7 +1284,13 @@
             },
             "description": "Service Unavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {}
+        ]
       }
     },
     "/livez": {
@@ -7381,6 +7729,13 @@
           "path"
         ],
         "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "description": "An API token.",
+        "scheme": "bearer",
+        "type": "http"
       }
     }
   },

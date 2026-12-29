@@ -91,13 +91,14 @@ func (s *Server) routeRunEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRunEvents(w http.ResponseWriter, r *http.Request) {
+	logger := s.requestLogger(r)
 	start := time.Now()
 	dispatchID := r.PathValue("dispatch_id")
 
 	events, running := s.runningEvents(dispatchID)
 	if !running {
 		if s.runHistory == nil {
-			writeHistoryUnavailable(w, s.logger)
+			writeHistoryUnavailable(w, logger)
 			return
 		}
 		stored, err := s.runHistory.RunEvents(r.Context(), dispatchID, 0)
@@ -106,7 +107,7 @@ func (s *Server) handleRunEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(stored) == 0 {
-			writeErrorJSON(w, s.logger, http.StatusNotFound,
+			writeErrorJSON(w, logger, http.StatusNotFound,
 				"run_events_not_retained",
 				"the events of this run are not retained")
 			return
@@ -118,9 +119,9 @@ func (s *Server) handleRunEvents(w http.ResponseWriter, r *http.Request) {
 	if len(events) > 0 {
 		resp.FirstSeq = &events[0].Seq
 	}
-	writeJSON(w, s.logger, http.StatusOK, resp)
+	writeJSON(w, logger, http.StatusOK, resp)
 
-	s.logger.Debug("request served",
+	logger.Debug("request served",
 		slog.String("method", r.Method),
 		slog.String("path", r.URL.Path),
 		slog.Int("status", http.StatusOK),

@@ -29,6 +29,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sortie-ai/sortie/internal/auth"
 	"github.com/sortie-ai/sortie/internal/config"
 	"github.com/sortie-ai/sortie/internal/domain"
 	"github.com/sortie-ai/sortie/internal/logging"
@@ -881,7 +882,27 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
 		}
 	}
 
+	var chain *auth.Chain
 	if serverEnabled {
+		// The writing handle has one connection, so a read of the
+		// authentication state on it would wait behind any open transaction.
+		// A stop signal during startup must reach the normal shutdown instead
+		// of failing these calls as a broken database.
+		startCtx := context.WithoutCancel(ctx)
+		states, err := openStoreReadOnly(startCtx, dbPath)
+		if err != nil {
+			br.logger.Error("failed to open database for authentication", slog.Any("error", err))
+			ln.Close() //nolint:errcheck,gosec // best-effort cleanup after a failed start
+			return 1
+		}
+		defer states.Close() //nolint:errcheck // best-effort cleanup at shutdown
+		chain = auth.NewChain(states, br.serverAuth, br.logger)
+		if err := chain.WarnAtStart(startCtx, ln.Addr()); err != nil {
+			br.logger.Error("failed to read authentication state", slog.Any("error", err))
+			ln.Close() //nolint:errcheck,gosec // best-effort cleanup after a failed start
+			return 1
+		}
+
 		promMetrics = server.NewPromMetrics(Version, runtime.Version())
 		orchMetrics = promMetrics
 	}
@@ -982,6 +1003,7 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
 			CheckNowFn:       o.CheckNowFunc(),
 			WorkflowShapeFn:  o.WorkflowShape,
 			HealthFn:         o.Health,
+			Auth:             chain,
 			Logger:           br.logger,
 			Addr:             addr,
 			Version:          Version,

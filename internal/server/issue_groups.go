@@ -95,20 +95,21 @@ func (s *Server) routeIssueGroups(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleIssueGroups(w http.ResponseWriter, r *http.Request) {
+	logger := s.requestLogger(r)
 	start := time.Now()
 
 	if s.runHistory == nil {
-		writeHistoryUnavailable(w, s.logger)
+		writeHistoryUnavailable(w, logger)
 		return
 	}
 
 	q, err := parseIssueGroupsQuery(r.URL.Query())
 	if err != nil {
-		s.logger.Debug("run history request rejected",
+		logger.Debug("run history request rejected",
 			slog.String("path", r.URL.Path),
 			slog.Any("error", err),
 		)
-		writeErrorJSON(w, s.logger, http.StatusBadRequest, "invalid_parameter", err.Error())
+		writeErrorJSON(w, logger, http.StatusBadRequest, "invalid_parameter", err.Error())
 		return
 	}
 
@@ -153,9 +154,9 @@ func (s *Server) handleIssueGroups(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	writeJSON(w, s.logger, http.StatusOK, issueGroupsResponse{Groups: groups, NextCursor: next})
+	writeJSON(w, logger, http.StatusOK, issueGroupsResponse{Groups: groups, NextCursor: next})
 
-	s.logger.Debug("request served",
+	logger.Debug("request served",
 		slog.String("method", r.Method),
 		slog.String("path", r.URL.Path),
 		slog.Int("status", http.StatusOK),
@@ -228,7 +229,7 @@ func (s *Server) buildIssueGroup(ctx context.Context, key IssueGroupKey, q Issue
 // client has gone, and with 503 otherwise.
 func (s *Server) groupReadFailed(w http.ResponseWriter, r *http.Request, err error) {
 	if r.Context().Err() != nil {
-		s.logger.Debug("run history request canceled",
+		s.requestLogger(r).Debug("run history request canceled",
 			slog.String("path", r.URL.Path),
 			slog.Any("error", err),
 		)

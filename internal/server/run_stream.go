@@ -182,7 +182,7 @@ func (st *eventStream) deliver() string {
 		}
 		page, running, err := st.readRun(sub)
 		if err != nil {
-			st.s.logger.Warn("run events read failed",
+			st.s.requestLogger(st.r).Warn("run events read failed",
 				slog.String("dispatch_id", sub.dispatchID),
 				slog.Any("error", err),
 			)

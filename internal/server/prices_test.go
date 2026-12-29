@@ -92,6 +92,7 @@ func TestPricesRoute(t *testing.T) {
 			t.Parallel()
 
 			srv := New(Params{
+				Auth:               legacyChain(),
 				SnapshotFn:         fixedSnapshot(orchestrator.RuntimeSnapshotResult{}),
 				RefreshFn:          acceptingRefresh(),
 				Logger:             slog.New(slog.DiscardHandler),
@@ -99,7 +100,7 @@ func TestPricesRoute(t *testing.T) {
 				ConfiguredModelsFn: func() []orchestrator.ConfiguredModel { return tt.configured },
 				RatesFn:            func() *pricing.Rates { return rates },
 			})
-			ts := httptest.NewServer(srv.Mux())
+			ts := httptest.NewServer(srv.Handler())
 			t.Cleanup(ts.Close)
 
 			status, body := getJSON[pricesResponse](t, ts, "/api/v1/prices")

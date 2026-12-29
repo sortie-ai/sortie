@@ -211,8 +211,9 @@ func TestStatsRouteEqualsCLIReport(t *testing.T) {
 				SnapshotFn: func() orchestrator.RuntimeSnapshotResult { return orchestrator.RuntimeSnapshotResult{} },
 				RefreshFn:  func() bool { return true },
 				Stats:      statsSource{dbPath: dbPath, workflowPath: wfPath}.report,
+				Auth:       legacyChain(),
 			})
-			ts := httptest.NewServer(srv.Mux())
+			ts := httptest.NewServer(srv.Handler())
 			t.Cleanup(ts.Close)
 
 			var stdout, stderr bytes.Buffer

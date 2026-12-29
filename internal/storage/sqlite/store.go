@@ -8,7 +8,13 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 
 	_ "modernc.org/sqlite" // Register the "sqlite" database/sql driver.
 
@@ -26,9 +32,14 @@ type Store struct {
 
 // Open creates or opens a SQLite database at the given path and enables WAL
 // journal mode. The path ":memory:" produces an in-memory database suitable
-// for testing. The caller must call [Store.Close] when the store is no longer
-// needed.
+// for testing. A database file that Open creates is readable and writable by
+// its owner only, and an existing one keeps its mode. The caller must call
+// [Store.Close] when the store is no longer needed.
 func Open(ctx context.Context, path string) (*Store, error) {
+	if err := createForOwner(path); err != nil {
+		return nil, fmt.Errorf("create sqlite %q: %w", path, err)
+	}
+
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %q: %w", path, err)
@@ -68,8 +79,71 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	return &Store{db: db}, nil
 }
 
-// OpenReadOnly opens an existing SQLite database at the given path in
-// read-only mode by appending ?mode=ro to the DSN. It does not set WAL
+// databaseFile returns the file the driver opens for path, which takes
+// everything from the first "?" as its parameters.
+func databaseFile(path string) string {
+	name, _, _ := strings.Cut(path, "?")
+	return name
+}
+
+// createForOwner creates a database file that does not exist yet, because the
+// driver would create it under the process umask. SQLite gives its journal
+// files the mode of the database.
+func createForOwner(path string) error {
+	name := databaseFile(path)
+	if name == ":memory:" || strings.HasPrefix(path, "file:") {
+		return nil
+	}
+	// Anything but a confirmed absence leaves the file alone: closing any
+	// descriptor of a database drops the locks SQLite holds on it in this
+	// process.
+	if _, err := os.Stat(name); !errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+
+	f, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE, 0o600) //nolint:gosec // the operator names the database path
+	if err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+
+	resolved, err := filepath.EvalSymlinks(name)
+	if err != nil {
+		return err
+	}
+	// SQLite reuses a leftover -shm file together with its old mode.
+	if err := os.Chmod(resolved+"-shm", 0o600); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// ExposedFiles returns the files of the database at path, its journal files
+// included, that every local account may read, with links in path resolved. It
+// returns none on Windows, and it never opens a file.
+func ExposedFiles(path string) []string {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	resolved, err := filepath.EvalSymlinks(databaseFile(path))
+	if err != nil {
+		return nil
+	}
+
+	var exposed []string
+	for _, file := range []string{resolved, resolved + "-wal", resolved + "-shm"} {
+		// A group bit is a deliberate grant, so only the bit for others counts.
+		if info, err := os.Stat(file); err == nil && info.Mode().Perm()&0o004 != 0 {
+			exposed = append(exposed, file)
+		}
+	}
+	return exposed
+}
+
+// OpenReadOnly opens the database file that [Open] opens for path, in
+// read-only mode. Driver parameters in path have no effect. It does not set WAL
 // journal mode or run migrations; the database is assumed to be already
 // initialized by the orchestrator's [Open] + [Store.Migrate] sequence.
 // Write operations on the returned [Store] will fail at the driver level
@@ -77,7 +151,14 @@ func Open(ctx context.Context, path string) (*Store, error) {
 //
 // The caller must call [Store.Close] when the store is no longer needed.
 func OpenReadOnly(ctx context.Context, path string) (*Store, error) {
-	dsn := "file:" + path + "?mode=ro"
+	// SQLite reads the DSN as a URI, which would decode an escape, end the
+	// path at "#", and take the part after a leading "//" for a host.
+	name := strings.ReplaceAll(databaseFile(path), "%", "%25")
+	name = strings.ReplaceAll(name, "#", "%23")
+	if strings.HasPrefix(name, "/") {
+		name = "//" + name
+	}
+	dsn := "file:" + name + "?mode=ro"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite read-only %q: %w", path, err)

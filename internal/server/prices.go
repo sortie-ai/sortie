@@ -95,16 +95,17 @@ func (s *Server) routePrices(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePrices(w http.ResponseWriter, r *http.Request) {
+	logger := s.requestLogger(r)
 	start := time.Now()
 
 	if s.modelUse == nil {
-		writeHistoryUnavailable(w, s.logger)
+		writeHistoryUnavailable(w, logger)
 		return
 	}
 
 	uses, err := s.modelUse(r.Context())
 	if r.Context().Err() != nil {
-		s.logger.Debug("prices request canceled",
+		logger.Debug("prices request canceled",
 			slog.String("path", r.URL.Path),
 			slog.Any("error", err),
 		)
@@ -141,9 +142,9 @@ func (s *Server) handlePrices(w http.ResponseWriter, r *http.Request) {
 	for _, use := range modelRows(uses, configured) {
 		response.Models = append(response.Models, quoteRow(use, rates.Quote(use.AgentKind, use.Model)))
 	}
-	writeJSON(w, s.logger, http.StatusOK, response)
+	writeJSON(w, logger, http.StatusOK, response)
 
-	s.logger.Debug("request served",
+	logger.Debug("request served",
 		slog.String("method", r.Method),
 		slog.String("path", r.URL.Path),
 		slog.Int("status", http.StatusOK),

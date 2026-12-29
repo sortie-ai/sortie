@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"slices"
@@ -31,15 +32,15 @@ type AcknowledgeResult struct {
 	AcknowledgedAt time.Time // UTC: when the item was first acknowledged
 }
 
-// AcknowledgeFunc returns a function that records that a person has seen the
+// AcknowledgeFunc returns a function that records that by has seen the
 // attention item with the given ID. The function is safe for concurrent use
 // and returns once the event loop has taken the request, ctx has ended, or
 // shutdown has begun.
-func (o *Orchestrator) AcknowledgeFunc() func(ctx context.Context, itemID string) AcknowledgeResult {
-	return func(ctx context.Context, itemID string) AcknowledgeResult {
+func (o *Orchestrator) AcknowledgeFunc() func(ctx context.Context, itemID string, by Caller) AcknowledgeResult {
+	return func(ctx context.Context, itemID string, by Caller) AcknowledgeResult {
 		var result AcknowledgeResult
 		switch o.runOnLoop(ctx, func(loopCtx context.Context) {
-			result = o.acknowledgeOnLoop(loopCtx, itemID)
+			result = o.acknowledgeOnLoop(loopCtx, itemID, by)
 		}) {
 		case loopRan:
 			return result
@@ -54,8 +55,8 @@ func (o *Orchestrator) AcknowledgeFunc() func(ctx context.Context, itemID string
 // acknowledgeOnLoop acknowledges the current attention item with the given
 // ID. It matches the ID against the causes derived now, so a cleared item is
 // not found and no row is written for it. The map changes only after the
-// store saved the row. Must run on the event loop.
-func (o *Orchestrator) acknowledgeOnLoop(ctx context.Context, itemID string) AcknowledgeResult {
+// store saved the row and its audit event. Must run on the event loop.
+func (o *Orchestrator) acknowledgeOnLoop(ctx context.Context, itemID string, by Caller) AcknowledgeResult {
 	now := time.Now().UTC()
 	health := o.Health()
 	causes := AttentionCauses(RuntimeSnapshot(o.state, now), &health)
@@ -69,9 +70,11 @@ func (o *Orchestrator) acknowledgeOnLoop(ctx context.Context, itemID string) Ack
 		return AcknowledgeResult{Status: AcknowledgeAlready, Cause: cause, AcknowledgedAt: at}
 	}
 
-	log := attentionLogger(o.logger, cause)
-	err := o.store.SaveAttentionAcknowledgement(ctx, storage.AttentionAcknowledgement{ItemID: itemID, AcknowledgedAt: now})
-	if err != nil {
+	log := logging.WithPrincipal(attentionLogger(o.logger, cause), by.PrincipalID, by.AuthMethod)
+	objectID, detail := attentionAuditSubject(cause)
+	event := operatorEvent(storage.AuditAttentionAcknowledged, objectID, detail, now, by)
+	ack := storage.AttentionAcknowledgement{ItemID: itemID, AcknowledgedAt: now, Attribution: event.Attribution}
+	if err := o.store.SaveAttentionAcknowledgement(ctx, ack, event); err != nil {
 		log.Error("failed to persist attention acknowledgement",
 			slog.String("item_id", itemID),
 			slog.String("kind", cause.Kind),
@@ -101,6 +104,21 @@ func attentionLogger(log *slog.Logger, cause AttentionCause) *slog.Logger {
 		return logging.WithIssue(log, cause.Reaction.IssueID, cause.Reaction.Identifier)
 	default:
 		return log
+	}
+}
+
+// attentionAuditSubject returns the object ID and detail of the audit event
+// that acknowledges cause. A process-wide cause has no object ID.
+func attentionAuditSubject(cause AttentionCause) (objectID, detail string) {
+	switch {
+	case cause.Parked != nil:
+		return cmp.Or(cause.Parked.DisplayID, cause.Parked.Identifier), cause.Kind
+	case cause.Budget != nil:
+		return cmp.Or(cause.Budget.DisplayID, cause.Budget.Identifier), cause.Kind
+	case cause.Reaction != nil:
+		return cmp.Or(cause.Reaction.DisplayID, cause.Reaction.Identifier), cause.Reaction.Kind
+	default:
+		return "", cause.Kind
 	}
 }
 

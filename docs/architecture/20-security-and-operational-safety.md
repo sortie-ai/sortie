@@ -33,6 +33,7 @@ Recommended additional hardening:
 - The workflow shape the state API serves is an allowlist of settings that hold no credential. It carries no endpoint, key, command, hook or triage script, settings block, reaction extra key, or notification destination, and its configuration strings are served unmasked.
 - A pending reaction row of the state API carries CI check names and outcome counts, never a log excerpt or a check's details link, because a log excerpt is not safe to expose through the state API, which every viewer reads. Every runtime-derived string of the row (the issue's title, link, type, labels, and state, the repository, the pull request link, the head branch, the head commits, and each failing check name) is masked as above, in the snapshot rather than in the state it is copied from.
 - The prices route serves a price-table address as its scheme, host, and path only, serves `price_table.replace_file` as the setting value (after `$VAR` resolution, before `~` expansion and path joining), and masks every error as the Health workflow check's error is masked, so it serves no credential and no path Sortie resolved.
+- A new SQLite database holds the identity records and the audit trail, so on Linux and macOS Sortie creates its file with mode `0600` before the database driver opens it, and the journal files beside it take the same mode. Sortie does not change the mode of an existing database: on Linux and macOS, each start logs a warning while the database or one of its journal files is readable by every local account (Section 13.1). On Windows the mode has no effect, and the files take the access list of their directory.
 
 ### 15.4 Hook Script Safety
 
@@ -99,7 +100,7 @@ The HTTP server serves one listener whose trust is configured. Every request res
 
 #### Principals, roles, and bindings
 
-- A principal is a `user`, a `service`, or a well-known principal without a stored credential: `local`, the credential-free caller on the loopback interface, `host`, the caller on the host socket, and `network`, a caller that does not match `local` and that legacy trust or `server.trust_network` serves. Execution-host principals and a hub are service-shaped principals.
+- A principal is a `user`, a `service`, or a well-known principal without a stored credential: `host`, the caller on the host socket, and `network`, a caller without a credential that legacy trust or `server.trust_network` serves. Execution-host principals and a hub are service-shaped principals.
 - Roles are nested. `viewer` MAY call every `GET` route, the change stream and `/metrics` included. `operator` holds `viewer` and MAY call every state-changing route. `admin` holds `operator` and MAY manage principals, credentials, and bindings.
 - A binding grants one role to one principal on one scope of the scope tree. The authorizer evaluates `can(principal, action, scope)`. A binding written before team and workflow scopes exist MUST name the root deployment scope, and the schema change that introduces identity creates the root scope row when it is absent. A binding subject MAY be a group asserted by an identity provider.
 - An administrator is any principal that holds `admin` on the root scope, a person or a service account.
@@ -109,7 +110,7 @@ The HTTP server serves one listener whose trust is configured. Every request res
 #### Audit trail
 
 - Every action by which a caller changes an identity record, an acknowledgement, or the schedule of an issue MUST append one audit event: the time, the acting principal, the action, and what it acted on. A sign-in, a sign-out, a retry run on request, and a reaction check on request are such actions. A request that changes nothing, such as a repeated acknowledgement, leaves no event.
-- An event MUST commit in the same transaction as the stored change it describes.
+- An event MUST commit in the same transaction as the stored change it describes. An event for a change that no row holds, such as a reaction check or a retry of a reaction on request, MUST commit alone and before the change. A request whose event does not commit MUST be refused with nothing changed.
 - A reconciliation of the `access` declaration appends events with no acting principal, because it has no caller.
 - A refused request, a write of a last-use time, and a change of a failed-login counter leave no event, so a stranger cannot fill the store.
 - Events are append-only. No operation of Sortie changes or deletes one.
@@ -124,22 +125,31 @@ The HTTP server serves one listener whose trust is configured. Every request res
 - A session cookie that is expired, revoked, or unknown is ignored on the anonymous paths, and the response clears it, so a browser holding a stale cookie still loads the dashboard and signs in again. On every other route it answers `401` and the response clears it.
 - A bearer token routes to its authenticator by its type prefix.
 - The anonymous authenticator is last and matches only the listed paths: the probes, `GET /`, the dashboard document and its static assets, the credential-exchange routes, and, under the rules below, `/metrics`. These are the anonymous paths.
+- A path that no route takes, and a method that no route of a path takes, are resolved as on a route that requires `viewer`. A caller that no rule admits therefore answers `401` there, and an admitted caller gets `404` or `405`. A wrong method on a route of the JSON API keeps the role of that route, so the server answers `401`, then `403`, then `405`.
 - The credential-exchange routes are `POST /api/v1/auth/sign-in`, which takes a user name and a password, and `POST /api/v1/auth/exchange`, which takes the single-use token of an invite, a reset, or setup. The setup route is the exchange of a setup token. Each validates the credential it receives, answers `401` on a wrong one under the back-off of the account, and starts a session on success. Every other route under `/api/v1/auth/`, such as `POST /api/v1/auth/sign-out`, acts on the caller's own session or credentials and requires an authenticated principal of any role.
 - Handlers and the authorizer MUST NOT branch on the authentication mode. The principal travels in the request context.
+- The checks of a request run in this order: the cross-origin refusal of Section 13.7, the plain HTTP rule, then the credential itself with its back-off counter and its hash. A request that either rule refuses MUST NOT touch a counter.
 
 #### Modes
 
 - The mode is stored state, and a deployment starts in mode `off`. Mode `on` begins in the same transaction that creates the first administrator, or that reconciles a declared service account bound to `admin`, and that transaction ends the validity of the setup token.
 - Mode `on` persists when no administrator remains. The API MUST refuse to disable, delete, or demote the last administrator. A reconciliation that leaves no administrator keeps mode `on` and logs an error, and recovery goes through the host socket. No configuration key turns authentication off. Only the host socket returns the deployment to mode `off`, and it refuses while the declaration binds a service account to `admin`.
-- `local` exists only in mode `off` and holds `admin`. It matches only when the peer address of the connection is in `127.0.0.0/8` or is `::1` after unmapping an IPv4-mapped address, the `Host` header names loopback, and the request carries none of `Forwarded`, `X-Forwarded-For`, and `X-Real-IP`. A same-host proxy that rewrites `Host` to a loopback name and adds no forwarding header matches as well, so creating the first administrator MUST require a setup token, the host socket, or an `access` declaration and never `local` alone.
-- A caller in mode `off` that does not match `local` is served by the history of the store. Such a caller is a non-loopback peer, or a loopback peer such as a same-host proxy that passes a public `Host` or a forwarding header. A store that existed before authentication shipped carries a legacy-trust marker, recorded by the schema change that introduces identity, and serves such a caller as the `network` principal. A store without the marker answers such a caller on the anonymous paths only, and every other route answers `401` with a message that names the remedy. `server.trust_network: true` serves such a caller as `network` on any store.
+- A role comes from a valid credential or from the `network` principal. A peer address, a `Host` value, or the absence of a header MUST NOT grant a role, on the loopback interface either. A same-host proxy, a port forward, and a service mesh sidecar deliver remote callers from loopback, and the caller chooses the `Host` that such a proxy passes on.
+- A caller without a credential in mode `off` is served by the history of the store. A store that existed before authentication shipped carries a legacy-trust marker, recorded by the schema change that introduces identity, and serves such a caller as the `network` principal. A store without the marker answers such a caller on the anonymous paths only, and every other route answers `401` with a message that names both remedies. `server.trust_network: true` serves such a caller as `network` on any store.
 - `network` holds `operator` on the root scope, which covers every read and every state-changing action that a client performs without credentials today, and it never holds `admin`. A `network` caller can neither create the first administrator nor manage credentials.
-- While a deployment is reachable beyond loopback in mode `off` and serves `network`, Sortie MUST log a warning at every start, and the dashboard MUST show a banner.
-- The remedy a `401` of a store without the marker names is to complete setup and give each client a credential, or to set `server.trust_network: true`. Where the store does not persist across starts, setup survives only once a volume holds the store, and a persisted store created after authentication shipped still needs setup or `server.trust_network: true`.
+- While a deployment is reachable beyond loopback in mode `off` and serves `network`, Sortie MUST log a warning at every start, and the dashboard MUST show a banner. A deployment is reachable beyond loopback when its listener is not on a loopback address, or when `server.allowed_hosts` or `server.public_url` names a host that is neither `localhost` nor an IP address, because Sortie cannot see a proxy in front of a loopback listener.
+- The remedies a `401` of a store without the marker names are to complete setup and give each client a credential, or to set `server.trust_network: true`. The dashboard's first screen on such a store shows both, with the configuration line ready to copy. Where the store does not persist across starts, setup survives only once a volume holds the store, and a persisted store created after authentication shipped still needs setup or `server.trust_network: true`.
 
 #### Host allowlist
 
-The server MUST check the `Host` header of every request against an allowlist that holds the loopback names, IP literals, the host of `server.public_url`, and the names in `server.allowed_hosts`. A request whose `Host` is outside the list is refused. In mode `off` with the legacy-trust marker or `server.trust_network`, where the caller is `network`, such a request is logged once and shown in the banner and is served.
+The allowlist closes DNS rebinding. It holds `localhost` as its only loopback name, IP literals, the host of `server.public_url`, and the names in `server.allowed_hosts`. An address MUST be parsed and never compared as text.
+
+- Whatever the server serves without a credential requires a listed `Host`, except the probes, `GET /`, the dashboard document and its static assets, and the credential-exchange routes. The rule therefore covers a `network` caller and `/metrics` while it is anonymous.
+- A request with a valid credential is served under any `Host`, because a rebinding page cannot supply one.
+- A caller that no rule admits answers `401`, whatever its `Host`.
+- A request whose `Host` is outside the list, where the rule applies, answers `403` with the error code `host_not_allowed` and a message that names `server.allowed_hosts`.
+- A request with no `Host` passes, because every browser sends one. It never counts as a loopback `Host`.
+- A store with the legacy-trust marker in mode `off` serves any `Host` until `server.allowed_hosts` is set, and an empty list counts as set. Until then the server logs each unlisted `Host` once, for at most 100 names, and shows it in the banner, with the configuration line that ends the exposure. `server.trust_network` on a store without the marker has no such waiver.
 
 #### Browser sessions
 
@@ -152,11 +162,11 @@ The server MUST check the `Host` header of every request against an allowlist th
 
 - A machine sends `Authorization: Bearer` on every route, the change stream and `/metrics` included. No credential is accepted in a query string.
 - An open change stream MUST check its credential again every 60 seconds and close when the check fails.
-- `/livez` and `/readyz` are anonymous in every mode with unchanged bodies. `/metrics` is anonymous in mode `off` and requires `viewer` in mode `on`, unless `server.metrics_anonymous` is `true`.
+- `/livez` and `/readyz` are anonymous in every mode with unchanged bodies. `/metrics` is anonymous in mode `off` and requires `viewer` in mode `on`, unless `server.metrics_anonymous` is `true`. While it is anonymous, the `Host` allowlist applies.
 
 #### Plain HTTP
 
-The server accepts a credential only when at least one of these holds for the request: the peer address is loopback and the `Host` names loopback, the connection is native TLS, the peer address is in `server.trusted_proxies` and the request reports `https` through `X-Forwarded-Proto` or `Forwarded: proto=https`, or `server.allow_insecure_transport` is `true`. Any other request that presents a credential MUST answer `403` with the error code `insecure_transport` and the reason, and MUST NOT redirect. The test runs per request and never from the bind address. Native TLS is configured by `server.tls.cert_file` and `server.tls.key_file`.
+The server accepts a credential only when at least one of these holds for the request: the `Host` names loopback, the connection is native TLS, the peer address is in `server.trusted_proxies` and the request reports `https` through `X-Forwarded-Proto` or `Forwarded: proto=https`, or `server.allow_insecure_transport` is `true`. Any other request that presents a credential MUST answer `403` with the error code `insecure_transport` and the reason, and MUST NOT redirect. A `Host` names loopback when it is `localhost`, an address in `127.0.0.0/8`, or `::1`, an IPv4-mapped address unmapped first. The test runs per request and never from the bind address. The rule protects the sender, and `Host` states where the sender connected, so the peer address is not tested: a container published on the host's loopback sees the bridge gateway as its peer. The server cannot recognize a proxy that rewrites `Host` to a loopback name, so such a proxy MUST pass `Host` on and terminate TLS. Native TLS is configured by `server.tls.cert_file` and `server.tls.key_file`.
 
 #### Passwords, invites, and tokens
 
@@ -167,10 +177,12 @@ The server accepts a credential only when at least one of these holds for the re
 
 #### Bootstrap and recovery
 
-- While no administrator exists and the store carries no legacy-trust marker, the coordinator generates a setup token at start. It stores only the hash and writes the plaintext to a file in the data directory with mode `0600`, never to the log. The token is single-use, valid only while no administrator exists, and replaced at every start. The coordinator writes no setup file for a store with the marker.
+- While no administrator exists and the store carries no legacy-trust marker, the coordinator generates a setup token at start. It stores only the hash and writes the plaintext to a setup file with mode `0600`, never to the log. When standard error is a terminal, it also prints the setup link there, and it MUST NOT print the link to a file, a pipe, or a service journal. The token is single-use, valid only while no administrator exists, and replaced at every start. The coordinator writes no setup file and prints no link for a store with the marker.
 - The first administrator is created only through a setup token, the host socket, or an `access` declaration that binds a service account to `admin`, on every store. The declaration counts because only the operator controls the process-level configuration and its environment. On any store without an administrator, `sortie admin setup-link` generates a setup token on demand through the host socket, or with the coordinator stopped, and prints the setup URL from `server.public_url` or `--base-url`. The environment variable `SORTIE_SETUP_TOKEN` lets automation choose the value.
-- The host socket is a Unix socket in the data directory with mode `0600` and a peer-UID check on Linux and macOS. It yields the `host` principal with `admin` on the root scope and serves the command line for setup, enabling authentication, and recovery while the coordinator runs. It is unavailable on Windows, where the command line runs with the coordinator stopped and holds the writer lock.
+- The setup file and the host socket live in a `.sortie/` directory inside the data directory. The directory has mode `0700` and holds a `.gitignore` of `*`. Each file name starts with the file name of the SQLite store, or with a PostgreSQL store with the name of the workflow file or of the process-level configuration file, so instances that share a data directory do not collide. Where the socket path exceeds the limit of the platform, the coordinator starts without the socket and logs a warning that names the limit.
+- The host socket is a Unix socket with mode `0600` and a peer-UID check on Linux and macOS. It yields the `host` principal with `admin` on the root scope and serves the command line for setup, enabling authentication, and recovery while the coordinator runs. It is unavailable on Windows, where the command line runs with the coordinator stopped and holds the writer lock.
 - Reaching the port first MUST NOT grant any principal or any role.
+- Agents and hooks run as Sortie's own user, so they can read the setup file and open the host socket. Neither is a boundary against them. Only another user or another host is.
 - The data directory is `server.data_dir`. It defaults to the directory of the SQLite store, and with a PostgreSQL store to the directory of the workflow file or of the process-level configuration file.
 
 #### Declarative access
@@ -198,9 +210,9 @@ access:
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `server.trust_network` | boolean | `false` | Serves non-loopback peers in mode `off` as `network` with `operator`, for any store. |
-| `server.data_dir` | path | the directory of the SQLite store, else of the workflow or process-level configuration file | Holds the setup file and the host socket. Process-level configuration only. |
-| `server.allowed_hosts` | list of strings | empty | Host names added to the `Host` allowlist. |
+| `server.trust_network` | boolean | `false` | Serves callers without a credential in mode `off` as `network` with `operator`, for any store. Requires a listed `Host` on a store without the legacy-trust marker. |
+| `server.data_dir` | path | the directory of the SQLite store, else of the workflow or process-level configuration file | Holds the `.sortie/` directory with the setup file and the host socket. Process-level configuration only. |
+| `server.allowed_hosts` | list of strings | not set | Host names added to the `Host` allowlist. Setting it, to an empty list too, ends the waiver of a store with the legacy-trust marker. |
 | `server.trusted_proxies` | list of IP addresses or CIDR ranges | empty | Peers whose `X-Forwarded-Proto` and `Forwarded` are believed, and the only sources of plain identity headers. |
 | `server.public_url` | string (URL) | none | The address operators and invitees use. Its host joins the allowlist, and it forms the setup and invite URLs. |
 | `server.tls.cert_file`, `server.tls.key_file` | path | none | Certificate and key for native TLS. Both or neither. |

@@ -164,7 +164,7 @@ func TestRetryNow(t *testing.T) {
 				return nil
 			})
 
-			result := o.RetryNowFunc()(ctx, tt.identifier)
+			result := o.RetryNowFunc()(ctx, tt.identifier, Caller{PrincipalID: "alice"})
 
 			if result.Status != tt.wantStatus {
 				t.Fatalf("RetryNowFunc()(%q).Status = %d, want %d", tt.identifier, result.Status, tt.wantStatus)

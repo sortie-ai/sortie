@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -11,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sortie-ai/sortie/internal/auth"
 	"github.com/sortie-ai/sortie/internal/orchestrator"
 	"github.com/sortie-ai/sortie/internal/server"
 	"github.com/sortie-ai/sortie/internal/storage"
@@ -19,6 +22,16 @@ import (
 
 type runRef struct {
 	RunID int64 `json:"run_id"`
+}
+
+type legacyStates struct{}
+
+func (legacyStates) GetAuthState(context.Context) (storage.AuthState, error) {
+	return storage.AuthState{Mode: storage.AuthModeOff, LegacyTrust: true}, nil
+}
+
+func legacyChain() *auth.Chain {
+	return auth.NewChain(legacyStates{}, auth.Settings{}, slog.New(slog.DiscardHandler))
 }
 
 type runsHarness struct {
@@ -40,8 +53,9 @@ func newRunsHarness(t *testing.T, snap orchestrator.RuntimeSnapshotResult) *runs
 		SnapshotFn: func() orchestrator.RuntimeSnapshotResult { return snap },
 		RefreshFn:  func() bool { return true },
 		RunHistory: runHistoryReader{store: store},
+		Auth:       legacyChain(),
 	})
-	ts := httptest.NewServer(srv.Mux())
+	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return &runsHarness{store: store, url: ts.URL}
 }

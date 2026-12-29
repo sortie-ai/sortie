@@ -100,3 +100,12 @@ func WithIssue(logger *slog.Logger, issueID string, issueIdentifier string) *slo
 func WithSession(logger *slog.Logger, sessionID string) *slog.Logger {
 	return logger.With(slog.String("session_id", sessionID))
 }
+
+// WithPrincipal derives a child logger that attaches the principal_id and the
+// auth_method of the caller of a request.
+func WithPrincipal(logger *slog.Logger, principalID, method string) *slog.Logger {
+	return logger.With(
+		slog.String("principal_id", principalID),
+		slog.String("auth_method", method),
+	)
+}

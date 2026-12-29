@@ -93,6 +93,7 @@ func (p pacedReader) Read(b []byte) (int, error) {
 func serveStreams(t *testing.T, params Params, timing streamTiming) (srv *Server, closed <-chan struct{}) {
 	t.Helper()
 	params.SnapshotFn, params.RefreshFn = fixedSnapshot(orchestrator.RuntimeSnapshotResult{}), acceptingRefresh()
+	params.Auth = legacyChain()
 	srv = New(params)
 	srv.timing = timing
 	srv.httpServer.ReadTimeout, srv.httpServer.WriteTimeout = 150*time.Millisecond, 150*time.Millisecond
