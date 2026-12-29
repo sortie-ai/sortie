@@ -19,6 +19,7 @@ func TestStateHealth_VersionStartAndHealthWire(t *testing.T) {
 	checkedAt := time.Date(2026, 3, 1, 15, 5, 0, 0, zone)
 
 	srv := New(Params{
+		Auth:       legacyChain(),
 		SnapshotFn: fixedSnapshot(orchestrator.RuntimeSnapshotResult{GeneratedAt: time.Now().UTC()}),
 		RefreshFn:  acceptingRefresh(),
 		Logger:     slog.New(slog.DiscardHandler),
@@ -38,7 +39,7 @@ func TestStateHealth_VersionStartAndHealthWire(t *testing.T) {
 			}
 		},
 	})
-	ts := httptest.NewServer(srv.Mux())
+	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 
 	resp, err := http.Get(ts.URL + "/api/v1/state")

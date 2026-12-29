@@ -22,6 +22,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/sortie-ai/sortie/internal/auth"
 	"github.com/sortie-ai/sortie/internal/domain"
 	"github.com/sortie-ai/sortie/internal/orchestrator"
 	"github.com/sortie-ai/sortie/internal/runstats"
@@ -34,6 +37,17 @@ const (
 
 const apiDescription = "Read and control a running Sortie orchestrator. The API serves its current state, run history, usage statistics and prices, " +
 	"accepts a few operator actions, and streams changes and agent events as they happen.\n\n" +
+	"## Authentication\n\n" +
+	"The health probes are served to every caller without a credential. Every other route of this API identifies its caller first.\n\n" +
+	"- A caller with a credential sends an API token as `Authorization: Bearer <token>`.\n" +
+	"- While authentication is off, a caller without a credential is served as an `operator` when `server.trust_network` is `true`, " +
+	"or when the database comes from an earlier release that had no authentication.\n" +
+	"- Such a caller must name an IP address, `localhost`, or a name from `server.allowed_hosts` or `server.public_url` in the `Host` header. " +
+	"A database from an earlier release is exempt until `server.allowed_hosts` is set.\n" +
+	"- A `GET` request needs the `viewer` role, and every other request needs the `operator` role.\n" +
+	"- `401` means that the request needs a credential.\n" +
+	"- `403` means that the caller may not make the request: its role is too low, the host name is not allowed without a credential, " +
+	"or a page on another origin sent the request. The error `code` says which.\n\n" +
 	"## Errors\n\n" +
 	"A failed request returns an `error` object with a machine-readable `code` and a human-readable `message`, " +
 	"unless the route documents its own response body. Treat a code you do not know by its HTTP status.\n\n" +
@@ -76,6 +90,8 @@ type openAPIOperation struct {
 	Responses      map[string]any `json:"responses"`
 	Deprecated     bool           `json:"deprecated,omitempty"`
 	StabilityLevel string         `json:"x-stability-level,omitempty"`
+
+	Security []map[string][]string `json:"security,omitempty"`
 }
 
 type openAPIServer struct {
@@ -129,9 +145,8 @@ var contractNeverNull = map[reflect.Type][]string{
 	reflect.TypeFor[stateResponse](): {"rate_limits"},
 }
 
-// contractDeprecated lists JSON member names per Go type. Members come from
-// types, not route rows, so a member's deprecation lives beside the type's
-// other per-member tables.
+// Members come from types, not route rows, so a member's deprecation lives
+// beside the type's other per-member tables.
 var contractDeprecated = map[reflect.Type][]string{}
 
 const notYetStableSentence = "This route is not yet stable and may change in any release."
@@ -451,43 +466,42 @@ func contractRoots(routes []apiRoute) []reflect.Type {
 	return roots
 }
 
-func registeredRoutes(path string) ([]string, error) {
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, path, nil, 0)
-	if err != nil {
-		return nil, fmt.Errorf("parse %s: %w", path, err)
-	}
-	var patterns []string
-	var failure error
-	ast.Inspect(file, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok || failure != nil {
-			return failure == nil
-		}
-		fn, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok || (fn.Sel.Name != "Handle" && fn.Sel.Name != "HandleFunc") || len(call.Args) == 0 {
-			return true
-		}
-		lit, ok := call.Args[0].(*ast.BasicLit)
-		if !ok || lit.Kind != token.STRING {
-			failure = fmt.Errorf("%s: %s pattern is not a string literal", fset.Position(call.Args[0].Pos()), fn.Sel.Name)
-			return false
-		}
-		pattern, err := strconv.Unquote(lit.Value)
-		if err != nil {
-			failure = fmt.Errorf("%s: unquote %s: %w", fset.Position(lit.Pos()), lit.Value, err)
-			return false
-		}
-		_, route, found := strings.Cut(pattern, " ")
+func registeredAccess() map[string]auth.Access {
+	return New(Params{
+		Auth:            legacyChain(),
+		SnapshotFn:      fixedSnapshot(orchestrator.RuntimeSnapshotResult{}),
+		RefreshFn:       func() bool { return false },
+		MetricsRegistry: prometheus.NewRegistry(),
+	}).access
+}
+
+func describedPatterns(access map[string]auth.Access) []string {
+	return slices.DeleteFunc(slices.Sorted(maps.Keys(access)), func(pattern string) bool {
+		_, path, found := strings.Cut(pattern, " ")
 		if !found {
-			route = pattern
+			path = pattern
 		}
-		if strings.HasPrefix(route, "/api/v1/") || route == "/livez" || route == "/readyz" {
-			patterns = append(patterns, pattern)
-		}
-		return true
+		return !strings.HasPrefix(path, "/api/v1/") && path != "/livez" && path != "/readyz"
 	})
-	return patterns, failure
+}
+
+func withGateRefusals(route apiRoute, access auth.Access) ([]apiResponse, error) {
+	switch access {
+	case 0:
+		return nil, fmt.Errorf("%s: the route states no access", route.pattern)
+	case auth.AllowAnyone:
+		return route.responses, nil
+	}
+	responses := slices.Clone(route.responses)
+	for _, refusal := range errorResponses(http.StatusUnauthorized, http.StatusForbidden, http.StatusServiceUnavailable) {
+		i := slices.IndexFunc(responses, func(r apiResponse) bool { return r.status == refusal.status })
+		if i < 0 {
+			responses = append(responses, refusal)
+		} else if responses[i].body != refusal.body {
+			return nil, fmt.Errorf("%s: status %d is a refusal of the gate, so its body must be %v", route.pattern, refusal.status, refusal.body)
+		}
+	}
+	return responses, nil
 }
 
 func absentFrom(names, others []string) []string {
@@ -612,7 +626,7 @@ func (c *contract) checkDeprecated() error {
 	return nil
 }
 
-func (c *contract) openAPI(routes []apiRoute) ([]byte, error) {
+func (c *contract) openAPI(routes []apiRoute, access map[string]auth.Access) ([]byte, error) {
 	if err := c.checkDeprecated(); err != nil {
 		return nil, err
 	}
@@ -626,8 +640,12 @@ func (c *contract) openAPI(routes []apiRoute) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+		answers, err := withGateRefusals(route, access[route.pattern])
+		if err != nil {
+			return nil, err
+		}
 		responses := map[string]any{}
-		for _, response := range route.responses {
+		for _, response := range answers {
 			content, err := c.content(response)
 			if err != nil {
 				return nil, fmt.Errorf("%s response %d: %w", route.pattern, response.status, err)
@@ -643,6 +661,12 @@ func (c *contract) openAPI(routes []apiRoute) ([]byte, error) {
 			Tags: []string{route.tag}, Summary: route.summary, Description: description,
 			Parameters: parameters, Responses: responses,
 			Deprecated: route.deprecated, StabilityLevel: stability,
+		}
+		if access[route.pattern] != auth.AllowAnyone {
+			// The empty alternative says a caller may be served without a
+			// credential; the compatibility check also rejects a requirement
+			// added without it.
+			operation.Security = []map[string][]string{{"bearerAuth": {}}, {}}
 		}
 		item, ok := paths[path].(map[string]any)
 		if !ok {
@@ -671,9 +695,14 @@ func (c *contract) openAPI(routes []apiRoute) ([]byte, error) {
 				"port": map[string]any{"default": defaultAPIPort, "description": "Port the instance listens on"},
 			},
 		}},
-		Paths:      paths,
-		Components: map[string]any{"schemas": c.schemas()},
-		Tags:       tags,
+		Paths: paths,
+		Components: map[string]any{
+			"schemas": c.schemas(),
+			"securitySchemes": map[string]any{
+				"bearerAuth": map[string]any{"type": "http", "scheme": "bearer", "description": "An API token."},
+			},
+		},
+		Tags: tags,
 		ExternalDocs: map[string]any{
 			"description": "HTTP API reference",
 			"url":         "https://docs.sortie-ai.com/reference/http-api/",
@@ -688,24 +717,22 @@ func TestAPIContract(t *testing.T) {
 		t.Fatalf("sorted HoldReasons() = %v, want the SkipReason constants less SkipNone and SkipIneligible, each once: %v", served, declared)
 	}
 
-	registered, err := registeredRoutes("server.go")
-	if err != nil {
-		t.Fatalf("registeredRoutes: %v", err)
-	}
+	access := registeredAccess()
+	registered := describedPatterns(access)
 	described := make([]string, len(apiRoutes))
 	for i, route := range apiRoutes {
 		described[i] = route.pattern
 	}
 	missing, extra := absentFrom(registered, described), absentFrom(described, registered)
 	if len(missing) > 0 || len(extra) > 0 {
-		t.Fatalf("server.go and apiRoutes disagree: registered without an apiRoutes entry: %q; apiRoutes entries without a registration: %q", missing, extra)
+		t.Fatalf("New and apiRoutes disagree: registered without an apiRoutes entry: %q; apiRoutes entries without a registration: %q", missing, extra)
 	}
 
 	c, err := newContract(contractRoots(apiRoutes)...)
 	if err != nil {
 		t.Fatalf("newContract: %v", err)
 	}
-	document, err := c.openAPI(apiRoutes)
+	document, err := c.openAPI(apiRoutes, access)
 	if err != nil {
 		t.Fatalf("openAPI: %v", err)
 	}

@@ -35,8 +35,8 @@ func TestAttentionAcknowledgementRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	s := mustOpenStore(t)
 	saved := []storage.AttentionAcknowledgement{
-		{ItemID: "464f9ff8ea54c4c6cfb43af394234d57", AcknowledgedAt: time.Date(2026, 2, 24, 20, 13, 5, 0, time.UTC)},
-		{ItemID: "0b8e1c52a7d94f3e8a61c9d27f4b5e30", AcknowledgedAt: time.Date(2026, 2, 24, 21, 0, 0, 0, time.UTC)},
+		{ItemID: "464f9ff8ea54c4c6cfb43af394234d57", AcknowledgedAt: time.Date(2026, 2, 24, 20, 13, 5, 0, time.UTC), Attribution: storage.Attribution{Actor: "operator-1"}},
+		{ItemID: "0b8e1c52a7d94f3e8a61c9d27f4b5e30", AcknowledgedAt: time.Date(2026, 2, 24, 21, 0, 0, 0, time.UTC), Attribution: storage.Attribution{Actor: "operator-2"}},
 		{
 			ItemID:         "9c3d7a10e5b84f26b1a0d8e47c2f6a95",
 			AcknowledgedAt: time.Date(2026, 2, 25, 8, 30, 0, 0, time.UTC),
@@ -44,7 +44,8 @@ func TestAttentionAcknowledgementRoundTrip(t *testing.T) {
 		},
 	}
 	for _, ack := range saved {
-		if err := s.SaveAttentionAcknowledgement(ctx, ack); err != nil {
+		event := storage.AuditEvent{At: ack.AcknowledgedAt, Attribution: ack.Attribution, Action: storage.AuditAttentionAcknowledged}
+		if err := s.SaveAttentionAcknowledgement(ctx, ack, event); err != nil {
 			t.Fatalf("SaveAttentionAcknowledgement(%q): %v", ack.ItemID, err)
 		}
 	}
@@ -71,6 +72,51 @@ func TestAttentionAcknowledgementRoundTrip(t *testing.T) {
 		t.Fatalf("ListAttentionAcknowledgements() after delete = %v, want only %q", got, saved[2].ItemID)
 	}
 	assertAcknowledgement(t, got, saved[2])
+}
+
+func TestOperatorWritesRefuseEventWithoutActor(t *testing.T) {
+	t.Parallel()
+
+	at := time.Date(2026, 2, 24, 20, 13, 5, 0, time.UTC)
+	tests := []struct {
+		name  string
+		write func(ctx context.Context, s *Store, e storage.AuditEvent) error
+	}{
+		{name: "SaveAttentionAcknowledgement", write: func(ctx context.Context, s *Store, e storage.AuditEvent) error {
+			ack := storage.AttentionAcknowledgement{ItemID: "464f9ff8ea54c4c6cfb43af394234d57", AcknowledgedAt: at,
+				Attribution: storage.Attribution{Actor: "operator-1"}}
+			return s.SaveAttentionAcknowledgement(ctx, ack, e)
+		}},
+		{name: "SaveRequestedRetry", write: func(ctx context.Context, s *Store, e storage.AuditEvent) error {
+			return s.SaveRequestedRetry(ctx, storage.RetryEntry{IssueID: "10001", Identifier: "PROJ-1", Attempt: 1}, e)
+		}},
+		{name: "RecordRequest", write: func(ctx context.Context, s *Store, e storage.AuditEvent) error {
+			return s.RecordRequest(ctx, e)
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			s := mustOpenStore(t)
+
+			err := tt.write(ctx, s, storage.AuditEvent{At: at, Action: storage.AuditRetryRequested})
+
+			if err == nil {
+				t.Errorf("%s(event without actor) = nil, want error", tt.name)
+			}
+			retries, err := s.LoadRetryEntries(ctx)
+			if err != nil {
+				t.Fatalf("LoadRetryEntries() = %v, want nil", err)
+			}
+			acks, events := listAcknowledgements(t, s), auditEvents(ctx, t, s)
+			if len(acks) != 0 || len(retries) != 0 || len(events) != 0 {
+				t.Errorf("after refused %s: acknowledgements = %v, retries = %v, events = %v, want none", tt.name, acks, retries, events)
+			}
+		})
+	}
 }
 
 func TestAttentionAcknowledgementSurvivesUpgrade(t *testing.T) {

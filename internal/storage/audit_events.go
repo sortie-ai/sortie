@@ -1,6 +1,9 @@
 package storage
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 // Actions of an AuditEvent.
 const (
@@ -14,6 +17,9 @@ const (
 	AuditSignedOut               = "signed_out"
 	AuditAPITokenCreated         = "api_token_created"
 	AuditAPITokenRevoked         = "api_token_revoked"
+	AuditAttentionAcknowledged   = "attention_acknowledged"
+	AuditRetryRequested          = "retry_run_requested"
+	AuditReactionCheckRequested  = "reaction_check_requested"
 )
 
 // AuditEvent is one action in the audit trail. Nothing changes or deletes it, so
@@ -24,6 +30,17 @@ type AuditEvent struct {
 	Attribution // an empty Actor means that no caller acted
 	Action      string
 	PrincipalID string // principal acted on, or owner of the thing acted on
-	ObjectID    string // scope of a role binding, or public ID of an API token
-	Detail      string // role or purpose
+	ObjectID    string // scope of a role binding, public ID of an API token, or issue of an operator action
+	Detail      string // role, purpose, reaction kind, or attention item kind
+}
+
+// RequestedActionStore records what a caller asked the event loop for. Each
+// method commits everything or nothing and refuses an event without a time or
+// an Actor.
+type RequestedActionStore interface {
+	// SaveRequestedRetry saves entry as [RetryEntryStore.SaveRetryEntry] does,
+	// together with e.
+	SaveRequestedRetry(ctx context.Context, entry RetryEntry, e AuditEvent) error
+	// RecordRequest appends e for an action whose change no row holds.
+	RecordRequest(ctx context.Context, e AuditEvent) error
 }

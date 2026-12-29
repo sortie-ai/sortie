@@ -8,19 +8,17 @@ import (
 	"github.com/sortie-ai/sortie/internal/runstats"
 )
 
-// apiRoute describes one pattern New registers, for the generated OpenAPI
-// document.
 type apiRoute struct {
-	pattern     string              // the pattern New passes to Handle or HandleFunc, verbatim
-	tag         string              // the group a viewer lists the route under; one of apiTags
-	summary     string              // the route's title in a viewer
-	description string              // what the route does, shown under the title
-	method      string              // the one method the route serves
-	query       []string            // query parameter names, in order
-	headers     []string            // request header names, in order
+	pattern     string
+	tag         string
+	summary     string
+	description string
+	method      string
+	query       []string
+	headers     []string
 	params      map[string]apiParam // keyed by query parameter or request header name
 	responses   []apiResponse
-	unstable    bool // the route is not yet stable
+	unstable    bool
 	deprecated  bool
 }
 
@@ -38,8 +36,8 @@ type apiResponse struct {
 }
 
 type apiEvent struct {
-	name string       // the frame's event field
-	data reflect.Type // Go type of the JSON in the data field; nil for a bare JSON object
+	name string
+	data reflect.Type // nil for a bare JSON object
 }
 
 var (
@@ -230,10 +228,7 @@ var apiRoutes = []apiRoute{
 		summary:     "Trigger a poll cycle",
 		description: "Queues an immediate poll and reconciliation cycle, so Sortie picks up new issues without waiting for the next poll interval.",
 		method:      http.MethodPost,
-		responses: slices.Concat(
-			jsonResponses(reflect.TypeFor[refreshResponse](), http.StatusAccepted, http.StatusConflict),
-			errorResponses(http.StatusForbidden),
-		),
+		responses:   jsonResponses(reflect.TypeFor[refreshResponse](), http.StatusAccepted, http.StatusConflict),
 	},
 	{
 		pattern:     "/api/v1/retries/{identifier}/run",
@@ -243,7 +238,7 @@ var apiRoutes = []apiRoute{
 		method:      http.MethodPost,
 		responses: slices.Concat(
 			jsonResponses(reflect.TypeFor[retryNowResponse](), http.StatusAccepted, http.StatusConflict),
-			errorResponses(http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable),
+			errorResponses(http.StatusNotFound, http.StatusInternalServerError, http.StatusServiceUnavailable),
 		),
 	},
 	{
@@ -254,7 +249,7 @@ var apiRoutes = []apiRoute{
 		method:      http.MethodPost,
 		responses: slices.Concat(
 			jsonResponses(reflect.TypeFor[acknowledgeResponse](), http.StatusOK, http.StatusConflict),
-			errorResponses(http.StatusForbidden, http.StatusNotFound, http.StatusInternalServerError, http.StatusServiceUnavailable),
+			errorResponses(http.StatusNotFound, http.StatusInternalServerError, http.StatusServiceUnavailable),
 		),
 	},
 	{
@@ -265,7 +260,7 @@ var apiRoutes = []apiRoute{
 		method:      http.MethodPost,
 		responses: slices.Concat(
 			jsonResponses(reflect.TypeFor[checkNowResponse](), http.StatusAccepted, http.StatusConflict),
-			errorResponses(http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable),
+			errorResponses(http.StatusNotFound, http.StatusInternalServerError, http.StatusServiceUnavailable),
 		),
 	},
 	{

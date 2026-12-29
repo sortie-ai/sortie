@@ -12,18 +12,22 @@ import (
 
 var _ storage.AttentionAcknowledgementStore = (*Store)(nil)
 
-// SaveAttentionAcknowledgement persists an acknowledgement, replacing the row
-// with the same item ID.
-func (s *Store) SaveAttentionAcknowledgement(ctx context.Context, ack storage.AttentionAcknowledgement) error {
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO attention_acknowledgements (item_id, acknowledged_at, actor, on_behalf_of)
-		VALUES (?, ?, ?, ?)
-		ON CONFLICT (item_id) DO UPDATE SET
-			acknowledged_at = excluded.acknowledged_at,
-			actor = excluded.actor,
-			on_behalf_of = excluded.on_behalf_of`,
-		ack.ItemID, ack.AcknowledgedAt.UTC().Format(time.RFC3339Nano), ack.Actor, nullIfEmpty(ack.OnBehalfOf),
-	)
+// SaveAttentionAcknowledgement persists an acknowledgement with its audit
+// event, replacing the row with the same item ID. The row takes its actor from
+// e, not from ack.
+func (s *Store) SaveAttentionAcknowledgement(ctx context.Context, ack storage.AttentionAcknowledgement, e storage.AuditEvent) error {
+	err := s.commitWithAuditEvent(ctx, e, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx,
+			`INSERT INTO attention_acknowledgements (item_id, acknowledged_at, actor, on_behalf_of)
+			VALUES (?, ?, ?, ?)
+			ON CONFLICT (item_id) DO UPDATE SET
+				acknowledged_at = excluded.acknowledged_at,
+				actor = excluded.actor,
+				on_behalf_of = excluded.on_behalf_of`,
+			ack.ItemID, ack.AcknowledgedAt.UTC().Format(time.RFC3339Nano), e.Actor, nullIfEmpty(e.OnBehalfOf),
+		)
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("save attention acknowledgement %q: %w", ack.ItemID, err)
 	}

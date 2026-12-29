@@ -112,14 +112,15 @@ func (s *Server) routeEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	logger := s.requestLogger(r)
 	subs, err := parseRunSubscriptions(r.URL.Query()["run"], r.Header.Get("Last-Event-ID"))
 	if err != nil {
-		writeErrorJSON(w, s.logger, http.StatusBadRequest, "invalid_parameter", err.Error())
+		writeErrorJSON(w, logger, http.StatusBadRequest, "invalid_parameter", err.Error())
 		return
 	}
 	started := time.Now()
 	reason := s.streamEvents(w, r, subs)
-	s.logger.Debug("event stream closed",
+	logger.Debug("event stream closed",
 		slog.String("reason", reason),
 		slog.Duration("duration", time.Since(started)),
 	)

@@ -104,27 +104,28 @@ func (s *Server) routeStats(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
+	logger := s.requestLogger(r)
 	start := time.Now()
 
 	if s.stats == nil {
-		writeHistoryUnavailable(w, s.logger)
+		writeHistoryUnavailable(w, logger)
 		return
 	}
 
 	now := start.UTC()
 	rng, period, err := parseStatsQuery(r.URL.Query(), now)
 	if err != nil {
-		s.logger.Debug("stats request rejected",
+		logger.Debug("stats request rejected",
 			slog.String("path", r.URL.Path),
 			slog.Any("error", err),
 		)
-		writeErrorJSON(w, s.logger, http.StatusBadRequest, "invalid_parameter", err.Error())
+		writeErrorJSON(w, logger, http.StatusBadRequest, "invalid_parameter", err.Error())
 		return
 	}
 
 	report, err := s.stats(r.Context(), rng, period, now)
 	if r.Context().Err() != nil {
-		s.logger.Debug("stats request canceled",
+		logger.Debug("stats request canceled",
 			slog.String("path", r.URL.Path),
 			slog.Any("error", err),
 		)
@@ -134,9 +135,9 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		s.historyReadFailed(w, r, err)
 		return
 	}
-	writeJSON(w, s.logger, http.StatusOK, report)
+	writeJSON(w, logger, http.StatusOK, report)
 
-	s.logger.Debug("request served",
+	logger.Debug("request served",
 		slog.String("method", r.Method),
 		slog.String("path", r.URL.Path),
 		slog.Int("status", http.StatusOK),
@@ -153,27 +154,28 @@ func (s *Server) routeStatsSpan(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStatsSpan(w http.ResponseWriter, r *http.Request) {
+	logger := s.requestLogger(r)
 	start := time.Now()
 
 	if s.statsSpan == nil {
-		writeHistoryUnavailable(w, s.logger)
+		writeHistoryUnavailable(w, logger)
 		return
 	}
 
 	now := start.UTC()
 	since, until, err := parseSpanQuery(r.URL.Query(), now)
 	if err != nil {
-		s.logger.Debug("stats span request rejected",
+		logger.Debug("stats span request rejected",
 			slog.String("path", r.URL.Path),
 			slog.Any("error", err),
 		)
-		writeErrorJSON(w, s.logger, http.StatusBadRequest, "invalid_parameter", err.Error())
+		writeErrorJSON(w, logger, http.StatusBadRequest, "invalid_parameter", err.Error())
 		return
 	}
 
 	report, err := s.statsSpan(r.Context(), since, until, now)
 	if r.Context().Err() != nil {
-		s.logger.Debug("stats span request canceled",
+		logger.Debug("stats span request canceled",
 			slog.String("path", r.URL.Path),
 			slog.Any("error", err),
 		)
@@ -186,9 +188,9 @@ func (s *Server) handleStatsSpan(w http.ResponseWriter, r *http.Request) {
 	for i := range report.Sessions {
 		report.Sessions[i].IssueTitle = redact.Mask(report.Sessions[i].IssueTitle)
 	}
-	writeJSON(w, s.logger, http.StatusOK, report)
+	writeJSON(w, logger, http.StatusOK, report)
 
-	s.logger.Debug("request served",
+	logger.Debug("request served",
 		slog.String("method", r.Method),
 		slog.String("path", r.URL.Path),
 		slog.Int("status", http.StatusOK),

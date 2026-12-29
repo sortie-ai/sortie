@@ -14,16 +14,50 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/sortie-ai/sortie/internal/auth"
 	"github.com/sortie-ai/sortie/internal/config"
 	"github.com/sortie-ai/sortie/internal/domain"
 	"github.com/sortie-ai/sortie/internal/orchestrator"
 	"github.com/sortie-ai/sortie/internal/pricing"
 	"github.com/sortie-ai/sortie/internal/registry"
 	"github.com/sortie-ai/sortie/internal/sentence"
+	"github.com/sortie-ai/sortie/internal/storage"
 )
+
+type stubStates struct {
+	mu    sync.Mutex
+	state storage.AuthState
+	err   error
+	reads int
+}
+
+func (s *stubStates) GetAuthState(context.Context) (storage.AuthState, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reads++
+	return s.state, s.err
+}
+
+func (s *stubStates) set(state storage.AuthState, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.state, s.err = state, err
+}
+
+func (s *stubStates) readCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reads
+}
+
+func legacyChain() *auth.Chain {
+	states := &stubStates{state: storage.AuthState{Mode: storage.AuthModeOff, LegacyTrust: true}}
+	return auth.NewChain(states, auth.Settings{}, slog.New(slog.DiscardHandler))
+}
 
 func fixedSnapshot(snap orchestrator.RuntimeSnapshotResult) SnapshotFunc {
 	return func() orchestrator.RuntimeSnapshotResult {
@@ -42,11 +76,12 @@ func coalescingRefresh() RefreshFunc {
 func testServer(t *testing.T, snapFn SnapshotFunc, refreshFn RefreshFunc) *httptest.Server {
 	t.Helper()
 	srv := New(Params{
+		Auth:       legacyChain(),
 		SnapshotFn: snapFn,
 		RefreshFn:  refreshFn,
 		Logger:     slog.New(slog.DiscardHandler),
 	})
-	ts := httptest.NewServer(srv.Mux())
+	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return ts
 }
@@ -248,15 +283,6 @@ func TestToRunningEntryResponse_ConfiguredSettingsBesideTheReportedModel(t *test
 	}
 }
 
-// TestToRunningEntryResponse_UsageDispositionFields proves the four
-// new members are additive: every member the JSON response
-// carried before this change keeps its name, type, and value. It
-// covers one incremental entry, whose APIRequestsMeasured is true and
-// TokensPending is always false, and one turn_end entry, whose
-// APIRequestsMeasured is false and TokensPending reflects the frozen
-// snapshot's own TokensPending field. Both verdicts are resolved
-// upstream and carried on the snapshot; the constructor re-derives
-// neither.
 func TestToRunningEntryResponse_UsageDispositionFields(t *testing.T) {
 	t.Parallel()
 
@@ -312,8 +338,6 @@ func TestToRunningEntryResponse_UsageDispositionFields(t *testing.T) {
 				t.Errorf("APIRequestsMeasured = %v, want %v", got.APIRequestsMeasured, tt.wantAPIRequestsMeasured)
 			}
 
-			// Additivity: an existing member's name, type, and value
-			// survive JSON round-tripping unchanged.
 			data, err := json.Marshal(got)
 			if err != nil {
 				t.Fatalf("json.Marshal: %v", err)
@@ -344,12 +368,6 @@ func TestToRunningEntryResponse_UsageDispositionFields(t *testing.T) {
 	}
 }
 
-// TestToRunningEntryResponse_RequestsByModelGate_FromRuntimeSnapshot is
-// exercised from [orchestrator.RuntimeSnapshot] outward over a real
-// [orchestrator.State], because the breakdown's gate lives in
-// RuntimeSnapshot itself and a hand-built SnapshotRunningEntry would
-// bypass it. It also asserts that api_requests_measured equals
-// api_request_count != null on the same serialized row.
 func TestToRunningEntryResponse_RequestsByModelGate_FromRuntimeSnapshot(t *testing.T) {
 	t.Parallel()
 
@@ -430,7 +448,6 @@ func TestToRunningEntryResponse_RequestsByModelGate_FromRuntimeSnapshot(t *testi
 			if got.APIRequestsMeasured != tt.wantMeasured {
 				t.Fatalf("APIRequestsMeasured = %v, want %v", got.APIRequestsMeasured, tt.wantMeasured)
 			}
-			// The boolean and the count's nullity must agree.
 			if (got.APIRequestCount != nil) != got.APIRequestsMeasured {
 				t.Errorf("APIRequestCount != nil is %v, want it to equal APIRequestsMeasured (%v)",
 					got.APIRequestCount != nil, got.APIRequestsMeasured)
@@ -449,9 +466,8 @@ func TestToRunningEntryResponse_RequestsByModelGate_FromRuntimeSnapshot(t *testi
 				t.Errorf("JSON has requests_by_model key = %v, want %v", hasKey, tt.wantBreakdownKey)
 			}
 
-			// The wire must carry the count itself, not merely agree on
-			// its nullity: a measured genuine zero must reach the wire
-			// as 0, never as null.
+			// Agreeing on nullity is not enough: a measured zero must reach
+			// the wire as 0.
 			wantAPIRequestCount := decoded["api_request_count"]
 			if tt.wantMeasured {
 				if wantAPIRequestCount != float64(tt.apiRequestCount) {
@@ -464,11 +480,6 @@ func TestToRunningEntryResponse_RequestsByModelGate_FromRuntimeSnapshot(t *testi
 	}
 }
 
-// TestToRunningEntryResponse_TokenFiguresNullGate asserts that the four
-// tokens members are nil together exactly when the
-// entry's UsageMeasured is false, four numbers otherwise, including a
-// genuine zero the entry's own runtime reported, and a tokens_pending
-// entry carries four numbers rather than a null.
 func TestToRunningEntryResponse_TokenFiguresNullGate(t *testing.T) {
 	t.Parallel()
 
@@ -573,9 +584,6 @@ func TestToRunningEntryResponse_TokenFiguresNullGate(t *testing.T) {
 	})
 }
 
-// TestToRunningEntryResponse_TimingPercentages verifies that
-// toRunningEntryResponse computes correct tool_time_percent and
-// api_time_percent when called with a now argument.
 func TestToRunningEntryResponse_TimingPercentages(t *testing.T) {
 	t.Parallel()
 
@@ -593,11 +601,11 @@ func TestToRunningEntryResponse_TimingPercentages(t *testing.T) {
 	}{
 		{
 			name:        "both timing values present",
-			toolTimeMs:  6000,  // 6s tool time
-			apiTimeMs:   30000, // 30s API time
+			toolTimeMs:  6000,
+			apiTimeMs:   30000,
 			now:         startedAt.Add(60 * time.Second),
-			wantToolPct: 10.0, // 6000/60000 * 100
-			wantAPIPct:  50.0, // 30000/60000 * 100
+			wantToolPct: 10.0,
+			wantAPIPct:  50.0,
 		},
 		{
 			name:        "zero tool time yields nil",
@@ -676,8 +684,6 @@ func TestToRunningEntryResponse_TimingPercentages(t *testing.T) {
 	}
 }
 
-// TestToRunningEntryResponse_NoNowArg_NilPercentages verifies backward
-// compatibility: calling without now produces nil percentages.
 func TestToRunningEntryResponse_NoNowArg_NilPercentages(t *testing.T) {
 	t.Parallel()
 
@@ -699,8 +705,6 @@ func TestToRunningEntryResponse_NoNowArg_NilPercentages(t *testing.T) {
 	}
 }
 
-// TestToRunningEntryResponse_TimingJSON_NullWhenNil verifies that
-// the JSON output contains null for timing percentages when they are nil.
 func TestToRunningEntryResponse_TimingJSON_NullWhenNil(t *testing.T) {
 	t.Parallel()
 
@@ -729,20 +733,18 @@ func TestToRunningEntryResponse_TimingJSON_NullWhenNil(t *testing.T) {
 	}
 }
 
-// TestToRunningEntryResponse_TimingJSON_NumberWhenPresent verifies that
-// the JSON output contains numeric values for timing percentages.
 func TestToRunningEntryResponse_TimingJSON_NumberWhenPresent(t *testing.T) {
 	t.Parallel()
 
 	startedAt := time.Date(2026, 3, 24, 12, 0, 0, 0, time.UTC)
-	now := startedAt.Add(100 * time.Second) // 100s elapsed = 100000ms
+	now := startedAt.Add(100 * time.Second)
 
 	entry := orchestrator.SnapshotRunningEntry{
 		IssueID:    "json-num",
 		Identifier: "MT-NUM",
 		StartedAt:  startedAt,
-		ToolTimeMs: 25000, // 25%
-		APITimeMs:  50000, // 50%
+		ToolTimeMs: 25000,
+		APITimeMs:  50000,
 	}
 
 	got := toRunningEntryResponse(entry, now)
@@ -773,9 +775,6 @@ func TestToRunningEntryResponse_TimingJSON_NumberWhenPresent(t *testing.T) {
 	}
 }
 
-// TestToRunningEntryResponse_ZeroStartedAt_NilPercentages verifies that
-// when StartedAt is the zero time, timing percentages are nil even when
-// now is provided and timing values are non-zero.
 func TestToRunningEntryResponse_ZeroStartedAt_NilPercentages(t *testing.T) {
 	t.Parallel()
 
@@ -784,7 +783,7 @@ func TestToRunningEntryResponse_ZeroStartedAt_NilPercentages(t *testing.T) {
 	entry := orchestrator.SnapshotRunningEntry{
 		IssueID:    "zero-start",
 		Identifier: "MT-ZS",
-		StartedAt:  time.Time{}, // zero value
+		StartedAt:  time.Time{},
 		ToolTimeMs: 5000,
 		APITimeMs:  10000,
 	}
@@ -799,8 +798,6 @@ func TestToRunningEntryResponse_ZeroStartedAt_NilPercentages(t *testing.T) {
 	}
 }
 
-// TestToRunningEntryResponse_ZeroStartedAt_JSON_Null verifies that the
-// JSON output contains null for timing percentages when StartedAt is zero.
 func TestToRunningEntryResponse_ZeroStartedAt_JSON_Null(t *testing.T) {
 	t.Parallel()
 
@@ -2285,6 +2282,7 @@ func TestHandleState(t *testing.T) {
 			},
 		}
 		srv := New(Params{
+			Auth:       legacyChain(),
 			SnapshotFn: fixedSnapshot(snap),
 			RefreshFn:  acceptingRefresh(),
 			Logger:     slog.New(slog.DiscardHandler),
@@ -2293,7 +2291,7 @@ func TestHandleState(t *testing.T) {
 				return orchestrator.WorkflowShape{Reactions: orchestrator.ShapeReactions{CIFailure: &orchestrator.ShapeCIFailure{}}}
 			},
 		})
-		ts := httptest.NewServer(srv.Mux())
+		ts := httptest.NewServer(srv.Handler())
 		t.Cleanup(ts.Close)
 
 		status, body := getJSON[stateResponse](t, ts, "/api/v1/state")
@@ -2670,6 +2668,7 @@ func (h totalsHistory) IssueTotals(context.Context, string) (IssueRunTotals, err
 func nextOutcomesServer(t *testing.T, snap orchestrator.RuntimeSnapshotResult, history RunHistoryReader) *httptest.Server {
 	t.Helper()
 	srv := New(Params{
+		Auth:       legacyChain(),
 		SnapshotFn: fixedSnapshot(snap),
 		RefreshFn:  acceptingRefresh(),
 		Logger:     slog.New(slog.DiscardHandler),
@@ -2680,7 +2679,7 @@ func nextOutcomesServer(t *testing.T, snap orchestrator.RuntimeSnapshotResult, h
 			}}
 		},
 	})
-	ts := httptest.NewServer(srv.Mux())
+	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return ts
 }
@@ -3004,6 +3003,7 @@ func TestHandleRefresh(t *testing.T) {
 			t.Parallel()
 
 			srv := New(Params{
+				Auth:       legacyChain(),
 				SnapshotFn: fixedSnapshot(orchestrator.RuntimeSnapshotResult{}),
 				RefreshFn:  tt.refreshFn,
 				Logger:     slog.New(slog.DiscardHandler),
@@ -3011,7 +3011,7 @@ func TestHandleRefresh(t *testing.T) {
 			if tt.draining {
 				srv.SetDraining()
 			}
-			ts := httptest.NewServer(srv.Mux())
+			ts := httptest.NewServer(srv.Handler())
 			t.Cleanup(ts.Close)
 
 			resp, err := http.Post(ts.URL+"/api/v1/refresh", "", nil)
@@ -3038,13 +3038,20 @@ func TestHandleRefresh(t *testing.T) {
 func TestHandleIssueTriggers(t *testing.T) {
 	t.Parallel()
 
-	retryNow := func(_ context.Context, identifier string) orchestrator.RetryNowResult {
-		if identifier != "MT-650" {
+	retryNow := func(_ context.Context, identifier string, _ orchestrator.Caller) orchestrator.RetryNowResult {
+		switch identifier {
+		case "MT-650":
+		case "MT-651":
+			return orchestrator.RetryNowResult{Status: orchestrator.RetryNowFailed}
+		default:
 			return orchestrator.RetryNowResult{Status: orchestrator.RetryNowNotFound}
 		}
 		return orchestrator.RetryNowResult{Status: orchestrator.RetryNowDue, IssueID: "def456", Identifier: identifier, Attempt: 3}
 	}
-	checkNow := func(_ context.Context, identifier, kind string) orchestrator.CheckNowResult {
+	checkNow := func(_ context.Context, identifier, kind string, _ orchestrator.Caller) orchestrator.CheckNowResult {
+		if identifier == "MT-654" {
+			return orchestrator.CheckNowResult{Status: orchestrator.CheckNowFailed}
+		}
 		if identifier != "MT-653" || kind != "ci" {
 			return orchestrator.CheckNowResult{Status: orchestrator.CheckNowNotFound}
 		}
@@ -3054,13 +3061,14 @@ func TestHandleIssueTriggers(t *testing.T) {
 		}
 	}
 	srv := New(Params{
+		Auth:       legacyChain(),
 		SnapshotFn: fixedSnapshot(orchestrator.RuntimeSnapshotResult{}),
 		RefreshFn:  acceptingRefresh(),
 		RetryNowFn: retryNow,
 		CheckNowFn: checkNow,
 		Logger:     slog.New(slog.DiscardHandler),
 	})
-	ts := httptest.NewServer(srv.Mux())
+	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 
 	tests := []struct {
@@ -3072,11 +3080,13 @@ func TestHandleIssueTriggers(t *testing.T) {
 	}{
 		{name: "scheduled retry", path: "/api/v1/retries/MT-650/run", wantStatus: http.StatusAccepted, wantText: "Retry 3 of MT-650 is due now."},
 		{name: "unknown issue", path: "/api/v1/retries/MT-999/run", wantStatus: http.StatusNotFound, wantCode: "retry_not_found"},
+		{name: "retry not saved", path: "/api/v1/retries/MT-651/run", wantStatus: http.StatusInternalServerError, wantCode: "retry_not_saved"},
 		{
 			name: "pending reaction check", path: "/api/v1/reactions/MT-653/ci/check", wantStatus: http.StatusAccepted,
 			wantText: "MT-653: a check of PR #931 for CI is queued for the next poll tick.",
 		},
 		{name: "reaction kind the issue lacks", path: "/api/v1/reactions/MT-653/bot-review/check", wantStatus: http.StatusNotFound, wantCode: "reaction_not_found"},
+		{name: "reaction check not saved", path: "/api/v1/reactions/MT-654/ci/check", wantStatus: http.StatusInternalServerError, wantCode: "check_not_saved"},
 	}
 
 	for _, tt := range tests {
@@ -3124,7 +3134,7 @@ func TestHandleAcknowledge(t *testing.T) {
 			},
 		}
 	}
-	acknowledge := func(_ context.Context, id string) orchestrator.AcknowledgeResult {
+	acknowledge := func(_ context.Context, id string, _ orchestrator.Caller) orchestrator.AcknowledgeResult {
 		switch id {
 		case recordedID:
 			return orchestrator.AcknowledgeResult{Status: orchestrator.AcknowledgeRecorded, Cause: hold(id), AcknowledgedAt: firstAt.Add(13*time.Minute + 5*time.Second)}
@@ -3136,12 +3146,13 @@ func TestHandleAcknowledge(t *testing.T) {
 		return orchestrator.AcknowledgeResult{Status: orchestrator.AcknowledgeNotFound}
 	}
 	srv := New(Params{
+		Auth:          legacyChain(),
 		SnapshotFn:    fixedSnapshot(orchestrator.RuntimeSnapshotResult{}),
 		RefreshFn:     acceptingRefresh(),
 		AcknowledgeFn: acknowledge,
 		Logger:        slog.New(slog.DiscardHandler),
 	})
-	ts := httptest.NewServer(srv.Mux())
+	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 
 	tests := []struct {
@@ -3258,8 +3269,6 @@ func TestMethodNotAllowed(t *testing.T) {
 	}
 }
 
-// TestWriteJSONMarshalFailure verifies that writeJSON returns a complete
-// error envelope (not a partial body) when JSON encoding fails.
 func TestWriteJSONMarshalFailure(t *testing.T) {
 	t.Parallel()
 
@@ -3290,10 +3299,10 @@ func TestWriteJSONMarshalFailure(t *testing.T) {
 	}
 }
 
-// testHealthServer creates a server with configurable health-check functions.
 func testHealthServer(t *testing.T, opts ...func(*Params)) *httptest.Server {
 	t.Helper()
 	params := Params{
+		Auth:       legacyChain(),
 		SnapshotFn: fixedSnapshot(orchestrator.RuntimeSnapshotResult{}),
 		RefreshFn:  acceptingRefresh(),
 		Logger:     slog.New(slog.DiscardHandler),
@@ -3304,7 +3313,7 @@ func testHealthServer(t *testing.T, opts ...func(*Params)) *httptest.Server {
 		o(&params)
 	}
 	srv := New(params)
-	ts := httptest.NewServer(srv.Mux())
+	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return ts
 }
@@ -3489,7 +3498,6 @@ func TestHandleReadyz_WorkflowFail(t *testing.T) {
 func TestHandleReadyz_NilFunctions(t *testing.T) {
 	t.Parallel()
 
-	// When all check functions are nil, all checks default to "pass".
 	ts := testHealthServer(t)
 
 	resp, err := http.Get(ts.URL + "/readyz")
@@ -3544,6 +3552,7 @@ func TestLivezDuringDrain(t *testing.T) {
 	t.Parallel()
 
 	srv := New(Params{
+		Auth:       legacyChain(),
 		SnapshotFn: fixedSnapshot(orchestrator.RuntimeSnapshotResult{}),
 		RefreshFn:  acceptingRefresh(),
 		Logger:     slog.New(slog.DiscardHandler),
@@ -3552,7 +3561,7 @@ func TestLivezDuringDrain(t *testing.T) {
 	})
 	srv.SetDraining()
 
-	ts := httptest.NewServer(srv.Mux())
+	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 
 	resp, err := http.Get(ts.URL + "/livez")
@@ -3575,6 +3584,7 @@ func TestReadyzDuringDrain(t *testing.T) {
 	t.Parallel()
 
 	srv := New(Params{
+		Auth:             legacyChain(),
 		SnapshotFn:       fixedSnapshot(orchestrator.RuntimeSnapshotResult{}),
 		RefreshFn:        acceptingRefresh(),
 		Logger:           slog.New(slog.DiscardHandler),
@@ -3586,7 +3596,7 @@ func TestReadyzDuringDrain(t *testing.T) {
 	})
 	srv.SetDraining()
 
-	ts := httptest.NewServer(srv.Mux())
+	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 
 	resp, err := http.Get(ts.URL + "/readyz")
@@ -3603,7 +3613,6 @@ func TestReadyzDuringDrain(t *testing.T) {
 	if body.Status != "fail" {
 		t.Errorf("Status = %q, want %q", body.Status, "fail")
 	}
-	// During drain, all checks report "fail" as fail-fast.
 	for _, check := range []string{"database", "preflight", "workflow"} {
 		if body.Checks[check] != "fail" {
 			t.Errorf("Checks[%s] = %q, want %q (draining should fail-fast all checks)", check, body.Checks[check], "fail")
@@ -3614,14 +3623,12 @@ func TestReadyzDuringDrain(t *testing.T) {
 func TestLivez200_Readyz503_DBDown(t *testing.T) {
 	t.Parallel()
 
-	// Livez should pass (process alive) while readyz fails (DB down).
 	ts := testHealthServer(t,
 		func(p *Params) { p.DBPingFn = func(_ context.Context) error { return fmt.Errorf("disk full") } },
 		func(p *Params) { p.PreflightFn = func() bool { return true } },
 		func(p *Params) { p.WorkflowLoadedFn = func() bool { return true } },
 	)
 
-	// Livez should be 200.
 	liveResp, err := http.Get(ts.URL + "/livez")
 	if err != nil {
 		t.Fatalf("GET /livez: %v", err)
@@ -3632,7 +3639,6 @@ func TestLivez200_Readyz503_DBDown(t *testing.T) {
 		t.Errorf("livez status = %d, want %d", liveResp.StatusCode, http.StatusOK)
 	}
 
-	// Readyz should be 503.
 	readyResp, err := http.Get(ts.URL + "/readyz")
 	if err != nil {
 		t.Fatalf("GET /readyz: %v", err)
@@ -3649,15 +3655,6 @@ func TestLivez200_Readyz503_DBDown(t *testing.T) {
 	}
 }
 
-// TestStateRouteNullsUnmeasuredFigures locks the wire contract at the
-// route rather than at the constructor: a figure no measurement
-// produced serializes as JSON null, and a measured one serializes as a
-// number - a genuine zero included, beside its true qualifier, never
-// suppressed into a null alongside the unmeasured figures. It decodes
-// into map[string]any rather than into runningEntryResponse so a wrong
-// or missing struct tag cannot round-trip through the same types and
-// hide the defect, which is the whole failure this change exists to
-// prevent.
 func TestStateRouteNullsUnmeasuredFigures(t *testing.T) {
 	t.Parallel()
 
@@ -3851,6 +3848,7 @@ func historyServer(t *testing.T, snap orchestrator.RuntimeSnapshotResult, histor
 func eventsServer(t *testing.T, snap orchestrator.RuntimeSnapshotResult, history RunHistoryReader, runEvents RunEventsFunc) *httptest.Server {
 	t.Helper()
 	srv := New(Params{
+		Auth:        legacyChain(),
 		SnapshotFn:  fixedSnapshot(snap),
 		RefreshFn:   acceptingRefresh(),
 		Logger:      slog.New(slog.DiscardHandler),
@@ -3858,7 +3856,7 @@ func eventsServer(t *testing.T, snap orchestrator.RuntimeSnapshotResult, history
 		RunHistory:  history,
 		RunEventsFn: runEvents,
 	})
-	ts := httptest.NewServer(srv.Mux())
+	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return ts
 }

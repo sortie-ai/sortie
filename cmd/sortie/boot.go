@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/sortie-ai/sortie/internal/auth"
 	"github.com/sortie-ai/sortie/internal/blockers"
 	"github.com/sortie-ai/sortie/internal/config"
 	"github.com/sortie-ai/sortie/internal/domain"
@@ -28,13 +29,17 @@ const (
 
 // workflowValidate is the shared promotion-validation hook every
 // [workflow.Manager] the program constructs wires through
-// [workflow.WithValidateFunc]. It adds the notification destination check
-// to the orchestrator's own rules, so a reload whose destinations cannot
-// be constructed or whose templates fail the template check is rejected and
-// the previous configuration stays in force.
+// [workflow.WithValidateFunc]. It adds the server authentication keys and the
+// notification destination check to the orchestrator's own rules, so a reload
+// with a wrong key, a destination that cannot be constructed, or a template
+// that fails the template check is rejected and the previous configuration
+// stays in force.
 var workflowValidate workflow.ValidateFunc = func(cfg config.ServiceConfig) error {
 	trackerMeta, _ := registry.Trackers.Meta(cfg.Tracker.Kind)
 	if err := orchestrator.ValidateConfigForPromotion(cfg, trackerMeta); err != nil {
+		return err
+	}
+	if _, err := resolveServerAuth(cfg.ExtensionSection("server")); err != nil {
 		return err
 	}
 	return route.CheckDestinations(cfg.Notifications.Backends, registry.Notifiers)
@@ -73,6 +78,7 @@ type bootResult struct {
 	blockerResolver orchestrator.BlockerResolver
 	serverPort      int
 	serverHost      string
+	serverAuth      auth.Settings
 	serverEnabled   bool
 	portIsImplicit  bool
 	dryRun          bool
@@ -270,6 +276,11 @@ func boot(ctx context.Context, p bootParams) (bootResult, int) {
 		logger.Error("server host configuration error", slog.Any("error", hostErr))
 		return bootResult{}, 1
 	}
+	serverAuth, authErr := resolveServerAuth(cfg.ExtensionSection("server"))
+	if authErr != nil {
+		logger.Error("server authentication configuration error", slog.Any("error", authErr))
+		return bootResult{}, 1
+	}
 
 	trackerCtor, err := registry.Trackers.Get(cfg.Tracker.Kind)
 	if err != nil {
@@ -319,6 +330,7 @@ func boot(ctx context.Context, p bootParams) (bootResult, int) {
 		blockerResolver: blockerResolver,
 		serverPort:      serverPort,
 		serverHost:      serverHost,
+		serverAuth:      serverAuth,
 		serverEnabled:   serverEnabled,
 		portIsImplicit:  !portFlagSet && !hasServerPortExtension(cfg.ExtensionSection("server")),
 		dryRun:          *dryRun,

@@ -200,6 +200,9 @@ type stubStore struct {
 	saveAcknowledgementErr    error
 	deleteAcknowledgementsErr error
 
+	events     []storage.AuditEvent
+	requestErr error
+
 	// scopeBudgetToCandidates makes QueryBudgetExhaustedIssues answer only
 	// for the candidate IDs it receives, as the SQLite store does.
 	scopeBudgetToCandidates bool
@@ -498,7 +501,7 @@ func (s *stubStore) ListBudgetHoldNotices(_ context.Context) ([]storage.BudgetHo
 	return out, nil
 }
 
-func (s *stubStore) SaveAttentionAcknowledgement(_ context.Context, ack storage.AttentionAcknowledgement) error {
+func (s *stubStore) SaveAttentionAcknowledgement(_ context.Context, ack storage.AttentionAcknowledgement, e storage.AuditEvent) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.saveAcknowledgementErr != nil {
@@ -509,7 +512,24 @@ func (s *stubStore) SaveAttentionAcknowledgement(_ context.Context, ack storage.
 	}
 	s.storedAcknowledgements[ack.ItemID] = ack
 	s.savedAcknowledgements = append(s.savedAcknowledgements, ack)
+	s.events = append(s.events, e)
 	return nil
+}
+
+func (s *stubStore) SaveRequestedRetry(ctx context.Context, entry storage.RetryEntry, e storage.AuditEvent) error {
+	if err := s.RecordRequest(ctx, e); err != nil {
+		return err
+	}
+	return s.SaveRetryEntry(ctx, entry)
+}
+
+func (s *stubStore) RecordRequest(_ context.Context, e storage.AuditEvent) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.requestErr == nil {
+		s.events = append(s.events, e)
+	}
+	return s.requestErr
 }
 
 func (s *stubStore) DeleteAttentionAcknowledgements(_ context.Context, itemIDs []string) error {

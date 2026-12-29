@@ -115,7 +115,7 @@ Sortie's security model is documented in the [architecture specification](docs/a
 
 - **Path containment**: all workspace paths are validated to remain under the configured workspace root using symlink resolution and relative-path checks.
 - **Input sanitization**: workspace directory names are restricted to `[A-Za-z0-9._-]`; all other characters are replaced. Filesystem special names (`.`, `..`) are explicitly rejected.
-- **Cross-origin requests**: the HTTP server refuses a state-changing request that a page served from another origin sends. DNS rebinding is outside this protection.
+- **Cross-origin requests**: the HTTP server refuses a state-changing request that a page served from another origin sends. Against DNS rebinding, a request for the API or the metrics that is served without a credential must carry a `Host` that is an IP address, `localhost`, or a configured host name. A store created before authentication shipped serves any `Host` this way until `server.allowed_hosts` is set.
 - **Agent execution boundary**: the coding agent subprocess `cwd` is validated to equal the workspace path before every launch.
 - **Secret handling**: API tokens and secret values support `$VAR` indirection and are never logged or expanded beyond a single level.
 - **Minimal dependency surface**: the binary is statically linked with zero runtime dependencies. No CGo. The Go code uses a small set of direct dependencies, with Prometheus metrics support remaining optional. Tooling used only to develop or build Sortie never ships in the binary.

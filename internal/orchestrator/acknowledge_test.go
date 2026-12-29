@@ -67,7 +67,7 @@ func TestAcknowledgeOnLoop(t *testing.T) {
 
 			var first, last AcknowledgeResult
 			for i := range tt.requests {
-				last = o.acknowledgeOnLoop(context.Background(), requestID)
+				last = o.acknowledgeOnLoop(context.Background(), requestID, Caller{PrincipalID: "alice"})
 				if i == 0 {
 					first = last
 				}
@@ -151,7 +151,7 @@ func TestAcknowledgementsAcrossTicks(t *testing.T) {
 			o := budgetOrchestrator(state, budgetTickConfig(3), store, tracker)
 			o.handleTick(ctx)
 			itemID := soleAttentionID(t, o, state)
-			acked := o.acknowledgeOnLoop(ctx, itemID)
+			acked := o.acknowledgeOnLoop(ctx, itemID, Caller{PrincipalID: "alice"})
 			if acked.Status != AcknowledgeRecorded {
 				t.Fatalf("acknowledgeOnLoop(%q).Status = %d, want %d", itemID, acked.Status, AcknowledgeRecorded)
 			}

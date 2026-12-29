@@ -30,7 +30,6 @@ const (
 
 // IDs of the principals that have no row.
 const (
-	LocalPrincipalID   = "local"
 	HostPrincipalID    = "host"
 	NetworkPrincipalID = "network"
 )
@@ -113,7 +112,7 @@ func PrincipalNameKey(name string) (string, error) {
 
 func isReservedPrincipalName(key string) bool {
 	switch key {
-	case LocalPrincipalID, HostPrincipalID, NetworkPrincipalID:
+	case HostPrincipalID, NetworkPrincipalID:
 		return true
 	// Beside an action in the audit trail, these would read as Sortie itself.
 	case "sortie", "system":

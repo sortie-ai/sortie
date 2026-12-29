@@ -58,6 +58,24 @@ type OrchestratorStore interface {
 	storage.AttentionAcknowledgementStore
 	storage.PostedCommentStore
 	storage.GivenCommentStore
+	storage.RequestedActionStore
+}
+
+// Caller is the principal an operator request acts for.
+type Caller struct {
+	PrincipalID string
+	AuthMethod  string // for the log
+}
+
+// operatorEvent returns the audit event of an action the caller asked for.
+func operatorEvent(action, objectID, detail string, at time.Time, by Caller) storage.AuditEvent {
+	return storage.AuditEvent{
+		At:          at.UTC(),
+		Attribution: storage.Attribution{Actor: by.PrincipalID},
+		Action:      action,
+		ObjectID:    objectID,
+		Detail:      detail,
+	}
 }
 
 // Observer receives notifications when orchestrator state changes.

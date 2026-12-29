@@ -39,6 +39,20 @@ Verify the pod is ready:
 kubectl get pods -l app.kubernetes.io/name=sortie
 ```
 
+## Access to the API
+
+A new store answers a client that sends no credential with `401` on every route except the health probes, the dashboard page, and `/metrics`, until setup is complete. To serve such clients without setup, set `server.trust_network: true` in the front matter of the workflow in `configmap.yaml`. Everyone who reaches the Service port is then served with the `operator` role, which includes every action on the dashboard and the API. Setup is kept in the store, which `pvc.yaml` holds. A deployment without a volume for the store is a new installation at every start.
+
+A request that Sortie would serve without a credential must also name a host it knows, or it answers `403`. Add the Service name that your clients use, such as `sortie` or `sortie.default.svc`, to `server.allowed_hosts`. A Prometheus scrape that goes through the Service name needs it too:
+
+```yaml
+server:
+  trust_network: true
+  allowed_hosts:
+    - sortie
+    - sortie.default.svc
+```
+
 ## Manifest files
 
 | File | Description |

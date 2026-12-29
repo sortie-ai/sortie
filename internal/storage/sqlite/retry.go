@@ -9,11 +9,29 @@ import (
 	"github.com/sortie-ai/sortie/internal/storage"
 )
 
-var _ storage.RetryEntryStore = (*Store)(nil)
+var (
+	_ storage.RetryEntryStore      = (*Store)(nil)
+	_ storage.RequestedActionStore = (*Store)(nil)
+)
 
 // SaveRetryEntry persists a retry entry using upsert semantics. If an entry
 // with the same IssueID already exists, it is replaced entirely.
 func (s *Store) SaveRetryEntry(ctx context.Context, entry storage.RetryEntry) error {
+	return upsertRetryEntry(ctx, s.db, entry)
+}
+
+// SaveRequestedRetry implements [storage.RequestedActionStore].
+func (s *Store) SaveRequestedRetry(ctx context.Context, entry storage.RetryEntry, e storage.AuditEvent) error {
+	err := s.commitWithAuditEvent(ctx, e, func(tx *sql.Tx) error {
+		return upsertRetryEntry(ctx, tx, entry)
+	})
+	if err != nil {
+		return fmt.Errorf("save requested retry %q: %w", entry.IssueID, err)
+	}
+	return nil
+}
+
+func upsertRetryEntry(ctx context.Context, ex statementExecer, entry storage.RetryEntry) error {
 	errVal := sql.NullString{}
 	if entry.Error != nil {
 		errVal = sql.NullString{String: *entry.Error, Valid: true}
@@ -24,7 +42,7 @@ func (s *Store) SaveRetryEntry(ctx context.Context, entry storage.RetryEntry) er
 		ssnVal = sql.NullString{String: *entry.SessionID, Valid: true}
 	}
 
-	_, err := s.db.ExecContext(ctx,
+	_, err := ex.ExecContext(ctx,
 		`INSERT INTO retry_entries (issue_id, identifier, attempt, due_at_ms, error, session_id, rule_name, template_id, agent_kind, stage_previous, stage_previous_outcome, chain_id, display_identifier, issue_title, issue_url, trigger, configured_model, issue_type, issue_labels, issue_state, dispatched_at, origin_trigger, usage_limit_notified)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (issue_id) DO UPDATE SET

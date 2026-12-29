@@ -97,7 +97,7 @@ func TestCheckNow(t *testing.T) {
 			entry.PendingAttempts = tt.pendingAttempts
 			o := budgetOrchestrator(state, budgetTickConfig(0), &stubStore{}, &candidateTrackerAdapter{mockTrackerAdapter: &mockTrackerAdapter{}})
 
-			got := o.checkNowOnLoop(entry.Identifier, tt.requestKind, base)
+			got := o.checkNowOnLoop(context.Background(), entry.Identifier, tt.requestKind, base, Caller{PrincipalID: "alice"})
 
 			if got.Status != tt.wantStatus {
 				t.Fatalf("checkNowOnLoop(%q, %q).Status = %d, want %d", entry.Identifier, tt.requestKind, got.Status, tt.wantStatus)

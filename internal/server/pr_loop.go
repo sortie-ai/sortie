@@ -193,7 +193,7 @@ func (s *Server) attachActivePRLoops(r *http.Request, resp *stateResponse, snap 
 	passes := activePasses(snap)
 	loops, err := s.readPRLoops(r.Context(), shape, slices.Collect(maps.Values(passes)))
 	if err != nil {
-		s.logger.Warn("failed to read reaction activity",
+		s.requestLogger(r).Warn("failed to read reaction activity",
 			slog.String("method", r.Method),
 			slog.String("path", r.URL.Path),
 			slog.Any("error", err),

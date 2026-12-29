@@ -7,9 +7,10 @@ import (
 	"github.com/sortie-ai/sortie/internal/storage/sqlite"
 )
 
-// openStore opens the database at path for writing and applies every pending
-// migration. On failure it logs the failed step, closes what it opened, and
-// returns nil and false. The caller closes a returned store.
+// openStore opens the database at path for writing, applies every pending
+// migration, and warns when every local account may read its files. On failure
+// it logs the failed step, closes what it opened, and returns nil and false.
+// The caller closes a returned store.
 func openStore(ctx context.Context, path string, logger *slog.Logger) (*sqlite.Store, bool) {
 	store, err := sqlite.Open(ctx, path)
 	if err != nil {
@@ -20,6 +21,11 @@ func openStore(ctx context.Context, path string, logger *slog.Logger) (*sqlite.S
 		logger.Error("failed to migrate database", slog.Any("error", err))
 		store.Close() //nolint:errcheck,gosec // best-effort cleanup after a failed start
 		return nil, false
+	}
+	// The mode is left as it is, because another account may rely on it.
+	if files := sqlite.ExposedFiles(path); len(files) > 0 {
+		logger.Warn("database file mode lets other local accounts read it; restrict it with chmod 600 unless another account runs sortie stats",
+			slog.Any("files", files))
 	}
 	return store, true
 }

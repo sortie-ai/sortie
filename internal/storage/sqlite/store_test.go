@@ -2550,6 +2550,48 @@ func TestOpenReadOnly_ReadsExistingData(t *testing.T) {
 	}
 }
 
+func TestOpenReadOnlyOpensTheFileOpenCreated(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		prefix string
+		file   string
+	}{
+		{name: "leading double slash", prefix: "/", file: "sortie.db"},
+		{name: "driver parameter", file: "sortie.db?_pragma=busy_timeout(1000)"},
+		{name: "number sign", file: "sortie#1.db"},
+		{name: "percent escape", file: "sortie%41.db"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			dir := t.TempDir()
+			if tt.prefix != "" && !strings.HasPrefix(dir, "/") {
+				t.Skip("a leading // needs a temporary directory that starts with /")
+			}
+			path := tt.prefix + filepath.Join(dir, tt.file)
+			s := mustOpenFileStore(t, path)
+			run := appendOrFatal(t, s, newTestRun(1))
+			closeStore(t, s)
+
+			ro, err := OpenReadOnly(ctx, path)
+			if err != nil {
+				t.Fatalf("OpenReadOnly(%q) = %v, want nil", path, err)
+			}
+			defer closeStore(t, ro)
+			entries, err := ro.QueryRunHistoryByIssue(ctx, run.IssueID)
+
+			if err != nil || len(entries) != 1 {
+				t.Errorf("QueryRunHistoryByIssue(%q) through %q = %d entries, %v, want 1 entry", run.IssueID, path, len(entries), err)
+			}
+		})
+	}
+}
+
 func TestAppendRunHistory_ReviewMetadata_RoundTrip(t *testing.T) {
 	t.Parallel()
 
