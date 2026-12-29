@@ -397,6 +397,8 @@ type RunHistoryStore interface {
 	LatestRunCompletionByIdentifier(ctx context.Context, identifiers []string) (map[string]string, error)
 	CountRunHistoryByIssue(ctx context.Context, issueID string) (int, error)
 	CountWorkerRunsCompletedSince(ctx context.Context, issueID string, since time.Time) (int, error)
+	RunLiveAt(ctx context.Context, issueID string, at time.Time, endedWithin time.Duration) (bool, error)
+	OutdatedCommentCutover(ctx context.Context) (time.Time, error)
 	QueryConsecutiveHandoffAbsenceCounts(ctx context.Context, issueIDs []string) (map[string]int, error)
 	QueryBudgetExhaustedIssues(ctx context.Context, candidateIDs []string, maxSessions int) (map[string]int, error)
 	TokenUsageByIssue(ctx context.Context, issueID string) (IssueTokenUsage, error)

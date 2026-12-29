@@ -449,8 +449,14 @@ function reconcile_review_comments(state):
       state.pending_reactions[key] = pending
       continue
 
-    # Fetch reviews from SCM adapter
-    comments, err = scm_adapter.fetch_pending_reviews(data.pr_number, data.owner, data.repo)
+    # Fetch, then drop allowlisted authors and the outdated comments that do
+    # not reach a run (Section 11B.4 step g)
+    actionable, err = fetch_actionable_comments(state, pending.issue_id, "review", data)
+    if err is a failed store read:
+      pending.pending_retry_at = now + poll_interval
+      state.pending_reactions[key] = pending
+      log_warn("failed to read stored comment state, deferring")
+      continue
     if err:
       pending.pending_attempts++
       pending.pending_retry_at = now + backoff(pending.pending_attempts)
@@ -458,8 +464,7 @@ function reconcile_review_comments(state):
       log_warn("review fetch failed, retrying with backoff")
       continue
 
-    # Filter outdated and allowlisted authors, compute debounce timestamp
-    actionable = filter(comments, c -> not c.outdated and not is_allowlisted_bot(c.reviewer))
+    # Debounce timestamp
     max_time = max(c.submitted_at for c in actionable)
 
     if len(actionable) == 0:
@@ -471,7 +476,7 @@ function reconcile_review_comments(state):
       state.pending_reactions[key] = pending
       continue
 
-    # Fingerprint from sorted non-outdated comment IDs
+    # Fingerprint from the sorted actionable comment IDs
     fingerprint = sha256(sorted(c.id for c in actionable))
 
     # Dedup via reaction_fingerprints table

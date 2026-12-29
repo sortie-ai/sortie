@@ -181,16 +181,9 @@ func (s *Store) ScanRunTurnsRange(ctx context.Context, since, until *time.Time, 
 // runTurnsTrackedSince returns the time the migration creating run_turns was
 // applied, in whole seconds. A run completed before it has no turn records.
 func (s *Store) runTurnsTrackedSince(ctx context.Context) (time.Time, error) {
-	var appliedAt string
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT applied_at FROM schema_migrations WHERE version = ?`,
-		runTurnsMigration,
-	).Scan(&appliedAt); err != nil {
-		return time.Time{}, fmt.Errorf("read run turns start: %w", err)
-	}
-	t, err := time.Parse(time.RFC3339, appliedAt)
+	t, err := s.migrationAppliedAt(ctx, runTurnsMigration)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("parse run turns start %q: %w", appliedAt, err)
+		return time.Time{}, fmt.Errorf("read run turns start: %w", err)
 	}
 	return t, nil
 }

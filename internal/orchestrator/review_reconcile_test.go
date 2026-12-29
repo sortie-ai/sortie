@@ -21,7 +21,6 @@ import (
 	"github.com/sortie-ai/sortie/internal/workspace"
 )
 
-// mockSCMAdapter is a controllable SCMAdapter for review reconcile tests.
 type mockSCMAdapter struct {
 	comments []domain.ReviewComment
 	err      error
@@ -90,6 +89,18 @@ func (m *mockSCMAdapter) ListLabelEvents(_ context.Context, _ int, _, _ string) 
 
 func (m *mockSCMAdapter) RemoveLabel(_ context.Context, _ int, _, _, _ string) error {
 	return nil
+}
+
+type outdatedFactsSCM struct {
+	*mockSCMAdapter
+	facts    map[string]domain.OutdatedCommentFacts
+	factsErr error
+	asked    [][]string
+}
+
+func (s *outdatedFactsSCM) FetchOutdatedCommentFacts(_ context.Context, _ int, _, _ string, ids []string) (map[string]domain.OutdatedCommentFacts, error) {
+	s.asked = append(s.asked, ids)
+	return s.facts, s.factsErr
 }
 
 type reviewReconcileStore struct {
@@ -316,7 +327,6 @@ func assertLogLacksLine(t *testing.T, logOutput, msg string) {
 	}
 }
 
-// reviewParams returns ReconcileParams wired for review reconcile tests.
 func reviewParams(store *reviewReconcileStore, scm domain.SCMAdapter, tracker domain.TrackerAdapter) ReconcileParams {
 	return ReconcileParams{
 		TrackerAdapter: tracker,
@@ -346,6 +356,18 @@ type fingerprintModelStore struct {
 	listCalls int
 	addErr    error
 	listErr   error
+
+	cutover    time.Time
+	cutoverErr error
+	ranLive    bool
+	runLiveErr error
+	liveAsked  []liveQuery
+}
+
+type liveQuery struct {
+	issueID     string
+	at          time.Time
+	endedWithin time.Duration
 }
 
 var (
@@ -381,6 +403,15 @@ func (s *fingerprintModelStore) ListReactionHandedOffComments(_ context.Context,
 		return nil, s.listErr
 	}
 	return s.storedIDs(issueID, kind), nil
+}
+
+func (s *fingerprintModelStore) RunLiveAt(_ context.Context, issueID string, at time.Time, endedWithin time.Duration) (bool, error) {
+	s.liveAsked = append(s.liveAsked, liveQuery{issueID, at, endedWithin})
+	return s.ranLive, s.runLiveErr
+}
+
+func (s *fingerprintModelStore) OutdatedCommentCutover(context.Context) (time.Time, error) {
+	return s.cutover, s.cutoverErr
 }
 
 func (s *fingerprintModelStore) seedRows(issueID, kind string, commentIDs ...string) {
@@ -503,6 +534,12 @@ func inlineComment(id string) domain.ReviewComment {
 
 func outdatedComment(c domain.ReviewComment) domain.ReviewComment {
 	c.Outdated = true
+	return c
+}
+
+func outdatedAt(id string, submitted time.Time) domain.ReviewComment {
+	c := outdatedComment(inlineComment(id))
+	c.SubmittedAt = submitted
 	return c
 }
 
@@ -1520,6 +1557,7 @@ func TestBuildReviewTemplateMap_FieldMapping(t *testing.T) {
 			EndLine:   15,
 			Reviewer:  "alice",
 			Body:      "Please refactor this.",
+			Outdated:  true,
 		},
 	}
 
@@ -1536,6 +1574,7 @@ func TestBuildReviewTemplateMap_FieldMapping(t *testing.T) {
 		"end_line":   15,
 		"reviewer":   "alice",
 		"body":       "Please refactor this.",
+		"outdated":   true,
 	}
 	for k, want := range wantFields {
 		got, ok := m[k]
@@ -3197,7 +3236,7 @@ func (c *reactionCycle) freshRun(comments ...domain.ReviewComment) map[string]an
 	issue := domain.Issue{ID: c.issueID, Identifier: identifier, State: "In Progress"}
 
 	seed := freshRunSeed(context.Background(), c.state, freshRunSeedParams{
-		SCMAdapter:          c.scm,
+		SCMAdapter:          c.params.SCMAdapter,
 		Store:               c.store,
 		WorkspaceRoot:       root,
 		ReviewConfigured:    true,
@@ -3222,6 +3261,13 @@ func (c *reactionCycle) freshRun(comments ...domain.ReviewComment) map[string]an
 
 	CancelRetry(c.state, c.issueID)
 	return seed
+}
+
+func (c *reactionCycle) readOutdatedFacts(facts map[string]domain.OutdatedCommentFacts) *outdatedFactsSCM {
+	scm := &outdatedFactsSCM{mockSCMAdapter: c.scm, facts: facts}
+	c.params.SCMAdapter = observeSCM(scm, &healthRecord{})
+	c.store.cutover = c.base.Add(-24 * time.Hour)
+	return scm
 }
 
 func (c *reactionCycle) complete() {
@@ -3429,6 +3475,142 @@ func TestReactionPass_SpentBudgetEscalation(t *testing.T) {
 
 			c.assertNoTurn(c.budget)
 			assertFingerprintMarked(t, c.store, c.issueID, tt.kind, tt.comments, true)
+		})
+	}
+
+	for _, kind := range reviewFamilyKinds {
+		t.Run(kind+": each run adds an outdated reply", func(t *testing.T) {
+			t.Parallel()
+
+			c := newReactionCycle(t, kind)
+			changedAt := c.base.Add(-30 * time.Minute)
+			scm := c.readOutdatedFacts(map[string]domain.OutdatedCommentFacts{})
+			var comments []domain.ReviewComment
+			for turn := range c.budget + 1 {
+				id := fmt.Sprintf("o%d", turn)
+				scm.facts[id] = domain.OutdatedCommentFacts{Reply: true, CodeChangedAt: changedAt}
+				comments = append(comments, outdatedAt(id, changedAt))
+				c.poll(comments...)
+				if turn < c.budget {
+					c.assertDispatches(turn+1, id)
+					c.complete()
+				}
+			}
+			assertEscalations(t, c.tracker, 1)
+
+			c.poll(comments...)
+
+			assertEscalations(t, c.tracker, 1)
+			if got := c.dispatchedChecks(); got != c.budget {
+				t.Errorf("dispatched checks = %d, want %d", got, c.budget)
+			}
+		})
+	}
+}
+
+func TestReactionPass_OutdatedComment(t *testing.T) {
+	t.Parallel()
+
+	unread := errors.New("unavailable")
+	tests := []struct {
+		name          string
+		sent, running time.Duration
+
+		reply, undated, unreported, givenPlusNew bool
+		zeroCutover, ranLive                     bool
+
+		factsErr, cutoverErr, runErr error
+
+		wantCarried               []string
+		wantNoFacts, wantRunQuery bool
+		wantFailures              int
+	}{
+		{name: "a given reply is not carried beside a new comment", reply: true, givenPlusNew: true, wantCarried: []string{"n"}, wantNoFacts: true},
+		{name: "a reply before the cutover", sent: -24 * time.Hour, reply: true, ranLive: true, wantNoFacts: true},
+		{name: "a reply under a zero cutover", reply: true, zeroCutover: true, ranLive: true, wantNoFacts: true},
+		{name: "a reply at the change", reply: true, wantCarried: []string{"o"}},
+		{name: "a first comment at the change after a live run", ranLive: true},
+		{name: "a first comment before the change of an ended live run", sent: -time.Hour, ranLive: true, wantCarried: []string{"o"}, wantRunQuery: true},
+		{name: "a first comment before the change of a running run", sent: -time.Hour, running: -time.Minute, wantCarried: []string{"o"}},
+		{name: "a first comment with a run started after the change", sent: -time.Hour, running: time.Minute},
+		{name: "a reply a minute before the change", sent: -time.Minute, reply: true, wantCarried: []string{"o"}},
+		{name: "a first comment 30s before the change", sent: -30 * time.Second},
+		{name: "a reply 61s before the change", sent: -61 * time.Second, reply: true},
+		{name: "a reply to an undated change", reply: true, undated: true, wantCarried: []string{"o"}},
+		{name: "a first comment on an undated change", undated: true, ranLive: true},
+		{name: "a comment missing from the facts", reply: true, unreported: true},
+		{name: "a failed facts call", reply: true, factsErr: unread, wantFailures: 1},
+		{name: "a failed cutover read", reply: true, cutoverErr: unread, wantNoFacts: true},
+		{name: "a failed run history read", sent: -time.Hour, runErr: unread},
+	}
+
+	for _, kind := range reviewFamilyKinds {
+		for _, tt := range tests {
+			t.Run(kind+"/"+tt.name, func(t *testing.T) {
+				t.Parallel()
+
+				c := newReactionCycle(t, kind)
+				changedAt := c.base.Add(-30 * time.Minute)
+				fact := domain.OutdatedCommentFacts{Reply: tt.reply, CodeChangedAt: changedAt}
+				if tt.undated {
+					fact.CodeChangedAt = time.Time{}
+				}
+				scm := c.readOutdatedFacts(map[string]domain.OutdatedCommentFacts{"o": fact})
+				if tt.unreported {
+					delete(scm.facts, "o")
+				}
+				scm.factsErr = tt.factsErr
+				if tt.zeroCutover {
+					c.store.cutover = time.Time{}
+				}
+				c.store.cutoverErr, c.store.ranLive, c.store.runLiveErr = tt.cutoverErr, tt.ranLive, tt.runErr
+				if tt.running != 0 {
+					c.state.Running[c.issueID] = &RunningEntry{StartedAt: changedAt.Add(tt.running)}
+				}
+				comments := []domain.ReviewComment{outdatedAt("o", changedAt.Add(tt.sent))}
+				if tt.givenPlusNew {
+					c.store.seedRows(c.issueID, kind, "o")
+					comments = append(comments, inlineComment("n"))
+				}
+				created := c.ageEntry()
+
+				c.poll(comments...)
+
+				wantAsked := [][]string{{"o"}}
+				if tt.wantNoFacts {
+					wantAsked = nil
+				}
+				if !reflect.DeepEqual(scm.asked, wantAsked) {
+					t.Errorf("FetchOutdatedCommentFacts IDs = %q, want %q", scm.asked, wantAsked)
+				}
+				if want := []liveQuery{{c.issueID, changedAt, time.Minute}}; tt.wantRunQuery && !slices.Equal(c.store.liveAsked, want) {
+					t.Errorf("RunLiveAt calls = %v, want %v", c.store.liveAsked, want)
+				}
+				if tt.wantCarried != nil {
+					c.assertDispatches(1, tt.wantCarried...)
+					return
+				}
+				c.assertNoTurn(0)
+				if tt.wantFailures == 0 {
+					c.assertEntryWaitsOnePoll(created)
+				} else if got := c.state.PendingReactions[c.rkey()].PendingAttempts; got != tt.wantFailures {
+					t.Errorf("PendingAttempts = %d, want %d", got, tt.wantFailures)
+				}
+			})
+		}
+
+		t.Run(kind+"/a fresh run is given the delivered reply", func(t *testing.T) {
+			t.Parallel()
+
+			c := newReactionCycle(t, kind)
+			changedAt := c.base.Add(-30 * time.Minute)
+			c.readOutdatedFacts(map[string]domain.OutdatedCommentFacts{"o": {Reply: true, CodeChangedAt: changedAt}})
+
+			seed := c.freshRun(outdatedAt("o", changedAt))
+
+			if got := continuationCommentIDs(kind, seed); !slices.Equal(got, []string{"o"}) {
+				t.Errorf("freshRunSeed() %s comments = %v, want [o]", kind, got)
+			}
 		})
 	}
 }

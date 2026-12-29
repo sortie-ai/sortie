@@ -962,6 +962,56 @@ func TestCountWorkerRunsCompletedSince(t *testing.T) {
 	})
 }
 
+func TestRunLiveAt(t *testing.T) {
+	t.Parallel()
+
+	at := mustParseRFC3339(t, "2026-04-01T12:00:00Z")
+
+	tests := []struct {
+		name, status, startedAt, completedAt string
+		want                                 bool
+	}{
+		{name: "spans the time", status: "succeeded", startedAt: "2026-04-01T11:50:00Z", completedAt: "2026-04-01T12:10:00Z", want: true},
+		{name: "ended exactly one minute before", status: "succeeded", startedAt: "2026-04-01T11:50:00Z", completedAt: "2026-04-01T11:59:00Z", want: true},
+		{name: "ended 61 seconds before", status: "succeeded", startedAt: "2026-04-01T11:50:00Z", completedAt: "2026-04-01T11:58:59Z"},
+		{name: "started after", status: "succeeded", startedAt: "2026-04-01T12:00:01Z", completedAt: "2026-04-01T12:10:00Z"},
+		{name: "ci_failed row spanning", status: "ci_failed", startedAt: "2026-04-01T11:50:00Z", completedAt: "2026-04-01T12:10:00Z"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := openTestStore(t)
+			migrateOrFatal(t, s)
+			run := countRun(1, "ISS-LIVE", tt.status, tt.completedAt)
+			run.StartedAt = tt.startedAt
+			appendOrFatal(t, s, run)
+
+			got, err := s.RunLiveAt(context.Background(), "ISS-LIVE", at, time.Minute)
+
+			if err != nil || got != tt.want {
+				t.Errorf("RunLiveAt(run %s to %s, %s, at %v) = %t, %v, want %t, nil", tt.startedAt, tt.completedAt, tt.status, at, got, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestOutdatedCommentCutover(t *testing.T) {
+	t.Parallel()
+
+	s := openTestStore(t)
+	before := time.Now().Truncate(time.Second)
+	migrateOrFatal(t, s)
+	after := time.Now()
+
+	got, err := s.OutdatedCommentCutover(context.Background())
+
+	if err != nil || got.Before(before) || got.After(after) {
+		t.Errorf("OutdatedCommentCutover() = %v, %v, want the upgrade time between %v and %v, nil", got, err, before, after)
+	}
+}
+
 func TestLoadLatestSuccessfulRunsForReactionRecovery_ExcludesNeedsPerson(t *testing.T) {
 	t.Parallel()
 

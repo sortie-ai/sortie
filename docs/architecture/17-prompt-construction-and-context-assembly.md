@@ -41,6 +41,7 @@ CI failure context is injected on every turn of a CI-fix dispatch. The worker re
   - `end_line`: last line of commented range (0 for single-line or non-inline)
   - `reviewer`: username of the comment author
   - `body`: comment text
+  - `outdated`: `true` when the platform marks the comment's thread outdated (Section 11B.2). The line numbers of such a comment, when nonzero, are those of an earlier version of the file. An outdated comment is in the list only when it reaches a run (Section 11B.4 step g).
 
 Review comment context follows the same `ContinuationContext` pathway as CI failure context. It is injected on every turn of a review-fix or bot-review-fix dispatch, and on turn 1 of a fresh dispatch whose seed carries it. Templates SHOULD use a conditional guard: `{{ if .review_comments }}...{{ end }}`. When `review_comments` or `bot_review_comments` is nil, the template variable is still present in the data map (set to nil) so strict `missingkey=error` evaluation does not reject templates that reference the field.
 
@@ -61,7 +62,7 @@ A seeded render that fails fails the run like any render failure. A render that 
 
 A built-in prompt switches on `run.is_continuation`. Its first-turn text gives the task and asks the agent to signal the outcome, and its later-turn text points back to the instructions the session received at its start and adds no duty, so it fits whether the first turn sent the operator's branch or the built-in. A template that switches on `run.is_continuation` outside the key's branch therefore gets the built-in later-turn text on a reaction run; the switch belongs inside the branch.
 
-A reaction run presents every comment it carries: the operator's render is chosen only when it differs from the render without the comments, and a built-in lists every comment.
+A reaction run presents every comment it carries: the operator's render is chosen only when it differs from the render without the comments, and a built-in lists every comment, saying of an outdated one that its line number belongs to an earlier version.
 
 **Comment feed placement.** With the feed on, a boundary that has pending comments renders the turn's prompt twice with the same inputs, once with the feed views empty and once with them filled, and compares the two the way the reaction comparison above does:
 

@@ -328,7 +328,7 @@ The triage gate writes one row the first time a reaction applies a finished outc
 | `kind`       | TEXT | `review` or `bot-review`                                             |
 | `comment_id` | TEXT | SCM-platform review comment ID                                       |
 
-Primary key: `(issue_id, kind, comment_id)`. One row per comment a run's first prompt presented under the kind's prompt variable (`review_comments` or `bot_review_comments`) when the run exited normally. The orchestrator's worker-exit handler is the only writer: it inserts the absent IDs in one transaction and ignores stored ones. Nothing deletes a row: the set outlives watch windows, escalations, the terminal release, and restarts, so a comment an agent already received is never handed over as new a second time. The orchestrator loads a key's rows on first use and keeps them as a cache, so a failed load defers the review pass instead of dispatching an empty turn. The table starts empty on upgrade, so a comment given before the upgrade counts as new once. The runtime-only reported set of `bot-review` never reaches this table.
+Primary key: `(issue_id, kind, comment_id)`. One row per comment a run's first prompt presented under the kind's prompt variable (`review_comments` or `bot_review_comments`) when the run exited normally. The orchestrator's worker-exit handler is the only writer: it inserts the absent IDs in one transaction and ignores stored ones. Nothing deletes a row: the set outlives watch windows, escalations, the terminal release, and restarts, so a comment an agent already received is never handed over as new a second time. An outdated comment in the set reaches no further run (Section 11B.4 step g). The orchestrator loads a key's rows on first use and keeps them as a cache, so a failed load defers the review pass instead of dispatching an empty turn. The table starts empty on upgrade, so a comment given before the upgrade counts as new once. The runtime-only reported set of `bot-review` never reaches this table.
 
 **`handoff_absence_resets`**: end of a consecutive handoff-absence sequence
 
@@ -502,6 +502,15 @@ The rows of a run are written once, at worker exit, in the transaction that appe
 | `bytes` | INTEGER NOT NULL                | The sum of `size` over `run_events`                                   |
 
 Every write of `run_events` updates `bytes` in its own transaction, so the figure the 2 GiB bound reads is exact and a write never sums the table, a cost that grows with the stored volume. The migration creates the row at 0 beside the empty table.
+
+**`outdated_comment_cutover`**: the moment from which outdated review comments reach a run
+
+| Column | Type                           | Notes                            |
+| ------ | ------------------------------ | -------------------------------- |
+| `id`   | INTEGER PRIMARY KEY, CHECK = 1 | The table holds one row          |
+| `at`   | TEXT NOT NULL                  | RFC 3339 UTC time of the upgrade |
+
+An outdated comment submitted before `at` reaches no run (Section 11B.4 step g). The migration that creates the table writes the row, and nothing changes it afterwards. A copy of the store to another backend MUST carry the row, or comments that wait at the copy are lost.
 
 ### 19.3 Migration Strategy
 

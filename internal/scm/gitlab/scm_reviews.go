@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net/url"
 	"strconv"
-	"time"
 
 	"github.com/sortie-ai/sortie/internal/domain"
 	"github.com/sortie-ai/sortie/internal/scm/scmcore"
@@ -31,12 +30,14 @@ type gitlabApprovals struct {
 }
 
 // gitlabDiffVersion is one entry from the merge-request diff versions
-// route, decoding only the fields the outdated derivation reads.
-// CreatedAt is when GitLab recorded the diff of HeadCommitSHA, which
-// follows the push of that commit.
+// route. The commit SHAs are the refs a diff note's position is anchored
+// to, and CreatedAt is when GitLab recorded them, which can be well after
+// the push that produced them.
 type gitlabDiffVersion struct {
-	HeadCommitSHA string `json:"head_commit_sha"`
-	CreatedAt     string `json:"created_at"`
+	BaseCommitSHA  string `json:"base_commit_sha"`
+	StartCommitSHA string `json:"start_commit_sha"`
+	HeadCommitSHA  string `json:"head_commit_sha"`
+	CreatedAt      string `json:"created_at"`
 }
 
 // gitlabUserDetail is the GET /users/:id response, decoding only the
@@ -110,28 +111,6 @@ func (a *GitLabSCMAdapter) fetchDiffVersions(ctx context.Context, prNumber int, 
 	})
 }
 
-// headVersionTime returns when headSHA became the head: the creation
-// time of the oldest version in the newest run of consecutive versions
-// carrying headSHA. versions are newest first, as GitLab lists them; a
-// retarget adds a version with an unchanged head, and a run cut off by
-// another head belongs to an earlier push. Returns the zero time when no
-// version carries headSHA or the timestamp does not parse.
-func headVersionTime(versions []gitlabDiffVersion, headSHA string) time.Time {
-	since := time.Time{}
-	found := false
-	for _, v := range versions {
-		if v.HeadCommitSHA != headSHA {
-			if found {
-				break
-			}
-			continue
-		}
-		found = true
-		since = scmcore.ParseTimestampOrZero(v.CreatedAt)
-	}
-	return since
-}
-
 // resolveBotFlag reports whether userID belongs to a platform bot
 // account, consulting and populating the adapter-lifetime cache shared
 // by [GitLabSCMAdapter.FetchPendingReviews] and
@@ -161,12 +140,8 @@ func (a *GitLabSCMAdapter) resolveBotFlag(ctx context.Context, userID int64) (bo
 //
 // The current merge-request head SHA is read once, and only when at
 // least one note carries a diff position, because only such a note can
-// be outdated. The diff versions are read once, and only when a note's
-// position carries a non-empty head_sha that differs from the current
-// one. Such a note is outdated when it was written before the diff
-// version of the current head, or when that version is unknown: every
-// note of a diff thread carries the thread's position, so a reply
-// written after the push still names the older head. EndLine stays
+// be outdated. Outdated is true only when the note's position carries a
+// non-empty head_sha that differs from the current one; EndLine stays
 // zero for every comment, since GitLab's position describes one line.
 func (a *GitLabSCMAdapter) normalizeNotes(ctx context.Context, prNumber int, owner, repo string, notes []gitlabNote) ([]domain.ReviewComment, error) {
 	headSHA := ""
@@ -183,21 +158,6 @@ func (a *GitLabSCMAdapter) normalizeNotes(ctx context.Context, prNumber int, own
 			return nil, err
 		}
 		headSHA = mr.SHA
-	}
-
-	anchoredToOlderHead := func(n gitlabNote) bool {
-		return headSHA != "" && n.Position != nil && n.Position.HeadSHA != "" && n.Position.HeadSHA != headSHA
-	}
-	var headSince time.Time
-	for _, n := range notes {
-		if anchoredToOlderHead(n) {
-			versions, err := a.fetchDiffVersions(ctx, prNumber, owner, repo)
-			if err != nil {
-				return nil, err
-			}
-			headSince = headVersionTime(versions, headSHA)
-			break
-		}
 	}
 
 	out := make([]domain.ReviewComment, 0, len(notes))
@@ -220,7 +180,7 @@ func (a *GitLabSCMAdapter) normalizeNotes(ctx context.Context, prNumber int, own
 			case n.Position.OldLine != nil:
 				comment.StartLine = *n.Position.OldLine
 			}
-			comment.Outdated = anchoredToOlderHead(n) && (headSince.IsZero() || comment.SubmittedAt.Before(headSince))
+			comment.Outdated = headSHA != "" && n.Position.HeadSHA != "" && n.Position.HeadSHA != headSHA
 		}
 
 		out = append(out, comment)

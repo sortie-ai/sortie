@@ -678,17 +678,19 @@ func (s *Store) CountRunHistoryByIssue(ctx context.Context, issueID string) (int
 	return count, nil
 }
 
+// workerRunPredicate excludes by name rather than listing what it includes, so a
+// status added later counts as a worker session by default.
+const workerRunPredicate = `status <> 'ci_failed'`
+
 // CountWorkerRunsCompletedSince returns the number of worker-session rows
 // for the issue with completed_at at or after since, or (0, nil) when none
-// qualify. "ci_failed" rows are excluded by name rather than by an
-// inclusion list, so a status added later counts as a worker session by
-// default.
+// qualify. "ci_failed" rows are not counted.
 func (s *Store) CountWorkerRunsCompletedSince(ctx context.Context, issueID string, since time.Time) (int, error) {
 	var count int
 	err := s.db.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM run_history
 		WHERE issue_id = ?
-		  AND status <> 'ci_failed'
+		  AND `+workerRunPredicate+`
 		  AND completed_at >= ?`,
 		issueID, since.UTC().Format(time.RFC3339),
 	).Scan(&count)
@@ -696,6 +698,39 @@ func (s *Store) CountWorkerRunsCompletedSince(ctx context.Context, issueID strin
 		return 0, fmt.Errorf("count worker runs completed since for issue %q: %w", issueID, err)
 	}
 	return count, nil
+}
+
+// RunLiveAt reports whether a worker session of the issue that has ended was
+// live at the given time or ended at most endedWithin before it. A run still in
+// progress has no row yet and is not seen.
+func (s *Store) RunLiveAt(ctx context.Context, issueID string, at time.Time, endedWithin time.Duration) (bool, error) {
+	var live bool
+	err := s.db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM run_history
+		WHERE issue_id = ?
+		  AND `+workerRunPredicate+`
+		  AND started_at <= ?
+		  AND completed_at >= ?)`,
+		issueID, at.UTC().Format(time.RFC3339), at.Add(-endedWithin).UTC().Format(time.RFC3339),
+	).Scan(&live)
+	if err != nil {
+		return false, fmt.Errorf("query run live at for issue %q: %w", issueID, err)
+	}
+	return live, nil
+}
+
+// OutdatedCommentCutover returns when this database was upgraded to hand
+// outdated comments to runs, in whole seconds.
+func (s *Store) OutdatedCommentCutover(ctx context.Context) (time.Time, error) {
+	var at string
+	if err := s.db.QueryRowContext(ctx, `SELECT at FROM outdated_comment_cutover`).Scan(&at); err != nil {
+		return time.Time{}, fmt.Errorf("query outdated comment cutover: %w", err)
+	}
+	cutover, err := time.Parse(time.RFC3339, at)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("parse outdated comment cutover %q: %w", at, err)
+	}
+	return cutover, nil
 }
 
 // QueryConsecutiveHandoffAbsenceCounts returns the handoff-absence failure

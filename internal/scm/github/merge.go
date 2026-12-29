@@ -53,8 +53,6 @@ func (a *GitHubSCMAdapter) GetReviewDecision(ctx context.Context, prNumber int, 
 	return mapped, nil
 }
 
-// pullRequestResponse captures the subset of GitHub pull request fields
-// needed for mergeability, draft state, head SHA, and head branch.
 type pullRequestResponse struct {
 	Draft          bool   `json:"draft"`
 	MergeableState string `json:"mergeable_state"`
@@ -62,16 +60,17 @@ type pullRequestResponse struct {
 	State          string `json:"state"`
 	HTMLURL        string `json:"html_url"`
 	Head           struct {
-		SHA string `json:"sha"`
-		Ref string `json:"ref"`
+		SHA  string `json:"sha"`
+		Ref  string `json:"ref"`
+		Repo struct {
+			FullName string `json:"full_name"`
+		} `json:"repo"` // null once the head repository is deleted
 	} `json:"head"`
 	Base struct {
 		Ref string `json:"ref"`
 	} `json:"base"`
 }
 
-// fetchPullRequest issues GET /repos/{owner}/{repo}/pulls/{prNumber}
-// and decodes the response into pullRequestResponse.
 func (a *GitHubSCMAdapter) fetchPullRequest(ctx context.Context, prNumber int, owner, repo string) (pullRequestResponse, error) {
 	path := fmt.Sprintf("/repos/%s/%s/pulls/%d", url.PathEscape(owner), url.PathEscape(repo), prNumber)
 	body, _, err := a.client.Get(ctx, path, nil)
