@@ -455,7 +455,7 @@ workspace:
 
 **Per-issue workspace path:** `<workspace.root>/<sanitized_issue_identifier>`
 
-**Workspace key sanitization:** Only `[A-Za-z0-9._-]` are allowed. All other characters in the issue identifier are replaced with `_`.
+**Workspace key sanitization:** Only `[A-Za-z0-9._-]` are allowed. All other characters in the issue identifier are replaced with `_`. An identifier that becomes `.`, `..`, or `.sortie`, which holds Sortie's own files, gets no workspace.
 
 A directory named `.sortie` under `workspace.root` is not a workspace, and neither the startup cleanup nor the periodic sweep touches it. Sortie keeps files of its own in a directory of that name (see [One Sortie per database](#one-sortie-per-database)).
 
@@ -599,61 +599,28 @@ db_path: /var/lib/sortie/state.db
 
 #### One Sortie per database
 
-One Sortie at a time uses a database, `sortie --once` included. `--dry-run`, `sortie validate`, `sortie stats`, and `sortie mcp-server` are not limited by this. No setting turns the check off, and there is no standby instance.
+One running Sortie uses a database at a time, `sortie --once` included. A second one on the same database waits briefly, then refuses to start and exits with status `1`. `--dry-run`, `sortie validate`, `sortie stats`, and `sortie mcp-server` are not limited by this. No setting turns the check off, and there is no standby instance.
 
-A start takes an operating system lock on `.sortie/<database file name>.lock` in the directory of the database file, with links to the database resolved first. The lock ends with the process, also after a crash, so there is nothing to clean up. Do not delete the lock file while Sortie runs, because a second Sortie would then lock a new one. A second Sortie on the same database waits up to 5 seconds and then exits with status `1`.
+The refusal goes to standard error, as an `Error` record in the JSON log format. It names the database, the project that holds it, where that Sortie runs, and how to give this one a database of its own:
 
-> **Upgrading:** Stop every older Sortie before you upgrade, because older releases do not take part in this check. Give each workflow file its own database with `db_path` or `SORTIE_DB_PATH`.
+- Set `db_path` in the workflow file, or the environment variable `SORTIE_DB_PATH`, which wins over `db_path`.
+- When both use one workflow file, set `SORTIE_DB_PATH` for the new one alone. A change to `db_path` in that file, or to an env file that both read, also moves the running one at its next start.
+- When both serve HTTP on one machine, give the new one another port with `--port`.
+
+A new database starts empty, and earlier runs stay in the old one. With an HTTP port and without `server.trust_network: true`, its dashboard and API have to be [set up once](#first-administrator-and-recovery), and until then programs that call the API without a credential are refused.
+
+To replace a running Sortie instead, stop it and start the new one after it has ended. When the same project is already running, give the second one its own database only if it selects other issues, or the same issues run twice.
+
+A refusal that names no running Sortie usually means that a [`sortie admin` command](#sortie-admin-commands) holds the database. Start Sortie again when the command has finished. A refusal that says Sortie could not lock a file needs a real `.sortie/` directory that the Sortie account can write to, on a disk that supports file locks.
+
+> **Upgrading:** Stop every older Sortie before you upgrade, because older releases do not take part in this check. Give each workflow file its own database.
 
 The lock does not cover these setups, so do not share one database across them:
 
 - Windows and WSL on one database.
 - A bind mount of Docker Desktop on a Mac. A named volume works.
 
-**The `.sortie/` directory.** Sortie creates it beside the database. It holds the lock file, the [setup file](#first-administrator-and-recovery) `<database file name>.setup-token`, and the [host socket](#sortie-admin-commands) `<database file name>.sock`. Sortie gives the directory mode `0700` and a `.gitignore` of `*`. On Windows the access list of the directory takes the place of the modes. Sortie refuses a symbolic link in place of the directory. When Sortie or `sortie admin` runs as root, the directory and the lock file go to the owner of the database.
-
-**What a refused start says.** In the text log format the lines below go straight to standard error, without time and level. In the JSON format they are one `Error` record: `msg` holds the sentences, joined by a space, and the indented lines become `db_path`, `holder_project`, `holder_workflow_path`, `holder_pid`, `holder_host`, `project`, and `workflow_path`. A project is the tracker kind and `tracker.project`.
-
-A start for another project gets this text:
-
-```text
-Another project is using this database, so this one did not start.
-  Database: /home/ana/work/.sortie.db
-  Used by:  github acme/shop, /home/ana/work/shop.md, process 4121 on ana-laptop
-  This one: github acme/blog, /home/ana/work/blog.md
-Give this project its own database: set db_path in the settings at the top of blog.md, for example db_path: .sortie-blog.db, and start it again.
-The new database starts empty, and earlier runs stay in the old one. Its dashboard and API have to be set up once, and Sortie says how when it starts. Programs that call the API without a credential are refused.
-If both run on one machine, also give this one another port with --port. It is set to 7678 now.
-```
-
-A start for the same project gets the same lines with these differences:
-
-- The first line is `This project is already running, so this second Sortie did not start.`
-- The advice begins `If this one is meant for other issues of the project, give it its own database:`.
-- A last line says `To replace the running one, stop it, and start this one when it has ended. That can take about two minutes.`
-
-It is the same project when the tracker kinds are equal and so are the projects, without regard to letter case. When neither side names a project, as with the `file` tracker, it is the same project when both use one workflow file. A link to a workflow file counts as that file, and so does another letter case of its path on macOS and Windows.
-
-The advice after the colon changes with your setup:
-
-- When the path comes from `SORTIE_DB_PATH`, it reads `SORTIE_DB_PATH sets the path and overrides db_path, so start this one with SORTIE_DB_PATH set to another file, for example /home/ana/work/.sortie-blog.db.`
-- When both use one workflow file, wherever the path comes from, it reads `set the environment variable SORTIE_DB_PATH for this one alone, for example to /home/ana/work/.sortie-shop.db, and start it again.` A change to `db_path` in that file, or to the variable in an env file that both read, would move the running Sortie too at its next start. For the same project, as with `--once` beside a service or a second start by mistake, the advice then begins `If this one selects other issues of the project than the running one, give it its own database:`, because the same issues would run twice. Another project on one workflow file gets the line about replacing the running one too.
-- The line about the port names the port that this start resolved, and port `0` leaves it out. With port `0` or `server.trust_network: true` the sentences about setup and about programs are left out too.
-
-When the lock file names no holder, the text is:
-
-```text
-Another Sortie is using this database, so this one did not start. It is probably a sortie admin command.
-  Database: /home/ana/shop/.sortie.db
-Start this one again when the other has finished or has been stopped.
-```
-
-When Sortie cannot take the lock at all, the text is the following, and the JSON record carries `lock_file` and `error`. Check the permissions and the type of the `.sortie/` directory, and use a disk that supports file locks.
-
-```text
-Sortie did not start, because it could not lock /srv/shop/.sortie/.sortie.db.lock: permission denied.
-Sortie needs a real directory there that its account can write to, on a disk that supports file locks.
-```
+**The `.sortie/` directory.** Sortie creates it beside the database file, with links to the database resolved first. It holds the lock file `<database file name>.lock`, the [setup file](#first-administrator-and-recovery) `<database file name>.setup-token`, and, on Linux and macOS, the [host socket](#sortie-admin-commands) `<database file name>.sock`. Do not delete the lock file while Sortie runs, because a second Sortie would then lock a new one. A stopped or crashed Sortie holds no lock, so there is nothing to clean up. Sortie gives the directory mode `0700` and a `.gitignore` of `*`; on Windows the access list of the directory takes the place of the modes. Sortie refuses a symbolic link in place of the directory. When Sortie or `sortie admin` runs as root, the directory and the lock file go to the owner of the database.
 
 ---
 
@@ -2435,18 +2402,11 @@ While Sortie is stopped and neither `--base-url` nor `server.public_url` is set,
 | `no_link_address` | Sortie serves no HTTP port, so nobody could open the link. Start it on a free port first, with `server.port` or `--port`. | `setup-link` without an HTTP port: on a new store even with `--base-url`, unless `SORTIE_SETUP_TOKEN` holds a value that was not used before, and on an older store when neither `--base-url` nor `server.public_url` is set. |
 | `declared_administrator` | The `access` declaration makes a service account an administrator. Remove that binding and restart Sortie first. | `auth off`. |
 
-When another process holds the database and does not answer commands, the command changes nothing. The `Used by:` line is left out when the lock file names no holder.
+When another process holds the database and does not answer commands, the command changes nothing. The message names the database and, when known, the Sortie that holds it. If that Sortie is just starting or stopping, try again. If not, stop it, run the command, and start it again.
 
-```text
-sortie admin: another Sortie is using this database and does not answer commands, so nothing changed.
-  Database: /home/ana/shop/.sortie.db
-  Used by:  github acme/shop, /home/ana/shop/WORKFLOW.md, process 4121 on ana-laptop
-If it is just starting or stopping, try again. If not, stop it, run this command, and start it again.
-```
+`setup-link` needs none of that when the message names a setup file. Open `/ui/setup#` at the address of the running Sortie and put the token from that file after the `#`. Its log gives the whole address as `setup_page`, unless the log level is `warn` or `error`.
 
-For `setup-link`, when a holder is named and the setup file exists, the last line is `You do not need this command, because the setup token is in /home/ana/shop/.sortie/.sortie.db.setup-token. Open /ui/setup# at the address of that Sortie, and put the token after the #. Its log gives the whole address as setup_page, unless the log level is warn or error.`
-
-When the lock cannot be taken, the message is `sortie admin: could not lock /srv/shop/.sortie/.sortie.db.lock: permission denied, so nothing changed. Run it as the account that runs Sortie. Both need a real directory there, on a disk that supports file locks.`
+When the command cannot lock the database, run it as the account that runs Sortie, and check that `.sortie/` is a real directory on a disk that supports file locks.
 
 #### API Endpoints
 
