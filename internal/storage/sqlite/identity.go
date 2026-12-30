@@ -243,9 +243,10 @@ func (s *Store) ListServiceAccounts(ctx context.Context) ([]storage.ServiceAccou
 	}
 
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT p.id, p.kind, p.name, p.disabled_at, p.declared, COALESCE(b.role, ''),
-			COALESCE((SELECT MAX(t.last_used_at) FROM api_tokens t WHERE t.principal_id = p.id), '')
+		`SELECT p.id, p.kind, p.name, p.disabled_at, p.declared, COALESCE(b.role, ''), COALESCE(t.last_used_at, '')
 		FROM principals p
+		LEFT JOIN (SELECT principal_id, MAX(last_used_at) AS last_used_at FROM api_tokens GROUP BY principal_id) t
+			ON t.principal_id = p.id
 		LEFT JOIN role_bindings b ON b.principal_id = p.id AND b.scope_id = ?
 		WHERE p.kind = ?
 		ORDER BY p.name_key ASC`, storage.RootScopeID, storage.PrincipalService)
