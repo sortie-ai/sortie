@@ -3,6 +3,7 @@ package sqlite
 import (
 	"crypto/sha256"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -82,8 +83,8 @@ func TestIdentityAccessEnds(t *testing.T) {
 	if err := s.SaveRoleBinding(ctx, binding, identityEpoch, by); err != nil {
 		t.Fatalf("SaveRoleBinding(%+v) = %v, want nil", binding, err)
 	}
-	for label, expiresAt := range map[string]time.Time{"live": later, "expired": now, "signed-out": later} {
-		if err := s.CreateAuthSession(ctx, accessSession(label, expiresAt), argonHash("first")); err != nil {
+	for label, expiresAt := range map[string]time.Time{"live": later, "replaced": later, "expired": now, "signed-out": later} {
+		if err := s.CreateAuthSession(ctx, accessSession(label, expiresAt), argonHash("first"), [sha256.Size]byte{}); err != nil {
 			t.Fatalf("CreateAuthSession(%q) = %v, want nil", label, err)
 		}
 	}
@@ -130,7 +131,7 @@ func TestIdentityAccessEnds(t *testing.T) {
 		},
 		"RevokeAPIToken":    func() error { return s.RevokeAPIToken(ctx, user, "live", zero, by) },
 		"DisablePrincipal":  func() error { return s.DisablePrincipal(ctx, user, zero, by) },
-		"CreateAuthSession": func() error { return s.CreateAuthSession(ctx, undated, argonHash("first")) },
+		"CreateAuthSession": func() error { return s.CreateAuthSession(ctx, undated, argonHash("first"), [sha256.Size]byte{}) },
 	} {
 		if err := call(); err == nil {
 			t.Errorf("%s(zero time) = nil, want error", name)
@@ -138,16 +139,43 @@ func TestIdentityAccessEnds(t *testing.T) {
 	}
 	assertTokenFound(t, s, "live", now, true)
 
+	assertSessionFound(t, s, "expired", identityEpoch, true)
+	next := accessSession("next", later)
+	next.CreatedAt = now
+	if err := s.CreateAuthSession(ctx, next, argonHash("first"), identityHash("replaced")); err != nil {
+		t.Fatalf("CreateAuthSession(replacing a session) = %v, want nil", err)
+	}
+	assertSessionFound(t, s, "replaced", now, false)
+	assertSessionFound(t, s, "expired", identityEpoch, false)
+	assertSessionFound(t, s, "live", now, true)
+
+	tables := auditDump(ctx, t, s)
+	if err := s.TouchAuthSession(ctx, identityHash("signed-out"), now, now); err != nil {
+		t.Errorf("TouchAuthSession(deleted session) = %v, want nil", err)
+	}
+	if got := auditDump(ctx, t, s); !slices.Equal(got, tables) {
+		t.Errorf("tables after TouchAuthSession(deleted session) = %q, want %q", got, tables)
+	}
+	for _, overlap := range []time.Duration{0, time.Second} {
+		at := now.Add(overlap)
+		if err := s.TouchAuthSession(ctx, identityHash("live"), at, at.Add(-5*time.Minute)); err != nil {
+			t.Fatalf("TouchAuthSession(live, %v) = %v, want nil", at, err)
+		}
+	}
+	if got, _, err := s.GetAuthSession(ctx, identityHash("live"), now); err != nil || !got.LastUsedAt.Equal(now) {
+		t.Errorf("LastUsedAt after overlapping touches = %v, %v, want %v, nil", got.LastUsedAt, err, now)
+	}
+
 	reset := storeAccessLink(t, s, storage.PurposeReset, user, "reset-used")
 	if _, err := s.ExchangeInvite(ctx, reset, argonHash("second"), now); err != nil {
 		t.Fatalf("ExchangeInvite(reset) = %v, want nil", err)
 	}
 	assertSessionFound(t, s, "live", now, false)
-	err := s.CreateAuthSession(ctx, accessSession("old-password", later), argonHash("first"))
+	err := s.CreateAuthSession(ctx, accessSession("old-password", later), argonHash("first"), [sha256.Size]byte{})
 	if !errors.Is(err, storage.ErrPasswordChanged) {
 		t.Errorf("CreateAuthSession(old password) = %v, want %v", err, storage.ErrPasswordChanged)
 	}
-	if err := s.CreateAuthSession(ctx, accessSession("new", later), argonHash("second")); err != nil {
+	if err := s.CreateAuthSession(ctx, accessSession("new", later), argonHash("second"), [sha256.Size]byte{}); err != nil {
 		t.Fatalf("CreateAuthSession(new password) = %v, want nil", err)
 	}
 	assertSessionFound(t, s, "new", now, true)
@@ -184,7 +212,7 @@ func TestIdentityAccessEnds(t *testing.T) {
 	if got, err := s.ListRoleBindings(ctx, user); err != nil || len(got) != 0 {
 		t.Errorf("ListRoleBindings(disabled) = %+v, %v, want none, nil", got, err)
 	}
-	err = s.CreateAuthSession(ctx, accessSession("after", later), argonHash("second"))
+	err = s.CreateAuthSession(ctx, accessSession("after", later), argonHash("second"), [sha256.Size]byte{})
 	if !errors.Is(err, storage.ErrUnknownPrincipal) {
 		t.Errorf("CreateAuthSession(disabled) = %v, want %v", err, storage.ErrUnknownPrincipal)
 	}
@@ -247,7 +275,7 @@ func TestIdentityNamesAndLinks(t *testing.T) {
 	ctx := waittest.Context(t)
 	create := func(id, kind, name string, identities ...storage.ExternalIdentity) error {
 		p := storage.Principal{ID: id, Kind: kind, Name: name}
-		return s.CreatePrincipal(ctx, p, identities, identityEpoch, storage.Attribution{Actor: id})
+		return s.CreatePrincipal(ctx, p, "", identities, identityEpoch, storage.Attribution{Actor: id})
 	}
 
 	for _, tt := range []struct {

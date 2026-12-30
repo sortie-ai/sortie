@@ -1,7 +1,11 @@
 // Package auth decides who sent an HTTP request and what that caller may do.
 package auth
 
-import "context"
+import (
+	"context"
+
+	"github.com/sortie-ai/sortie/internal/storage"
+)
 
 // Role is a principal's role on the root scope. It holds every lower role, and
 // the zero Role holds nothing.
@@ -14,11 +18,40 @@ const (
 	RoleAdmin
 )
 
+// ParseRole returns the role of the given stored name, whose letter case
+// matters, and whether there is one.
+func ParseRole(name string) (Role, bool) {
+	switch name {
+	case storage.RoleViewer:
+		return RoleViewer, true
+	case storage.RoleOperator:
+		return RoleOperator, true
+	case storage.RoleAdmin:
+		return RoleAdmin, true
+	default:
+		return 0, false
+	}
+}
+
+// String returns the stored name of r, and an empty string for the zero Role.
+func (r Role) String() string {
+	switch r {
+	case RoleViewer:
+		return storage.RoleViewer
+	case RoleOperator:
+		return storage.RoleOperator
+	case RoleAdmin:
+		return storage.RoleAdmin
+	default:
+		return ""
+	}
+}
+
 // Principal is the caller of one request.
 type Principal struct {
 	ID     string // as the audit trail and the log name the caller; empty for an anonymous one
 	Role   Role
-	Method string // "network_trust" or "anonymous"
+	Method string // "password", "network_trust", or "anonymous"
 }
 
 type principalKey struct{}
@@ -43,6 +76,7 @@ type Access uint8
 const (
 	AllowAnyone         Access = iota + 1 // in every mode, under any Host
 	AllowAnyoneWhileOff                   // RequireViewer once authentication is on
+	RequireCredential                     // any principal that presented one, with or without a role
 	RequireViewer
 	RequireOperator
 	RequireAdmin
@@ -53,6 +87,8 @@ func (a Access) Admits(p Principal) bool {
 	switch a {
 	case AllowAnyone:
 		return true
+	case RequireCredential:
+		return p.ID != ""
 	case AllowAnyoneWhileOff, RequireViewer:
 		return p.Role >= RoleViewer
 	case RequireOperator:

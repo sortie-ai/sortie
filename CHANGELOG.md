@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - On GitLab and GitHub, prompt templates can use the new `outdated` key of a review comment to see that its line numbers are from an earlier version of the file. ([#1731](https://github.com/sortie-ai/sortie/issues/1731))
 - The new `server.trust_network`, `server.allowed_hosts`, and `server.public_url` settings choose whether clients without a credential are served and which host names Sortie answers to. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
+- People can now sign in with a user name and a password, and an administrator can use the API to add users, set their role, disable them, and give each one a single-use link for setting their own password. ([#1757](https://github.com/sortie-ai/sortie/issues/1757))
 
 ### Changed
 

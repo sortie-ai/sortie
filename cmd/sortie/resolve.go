@@ -201,28 +201,31 @@ func resolveServerAuth(section map[string]any) (auth.Settings, error) {
 	}
 
 	if raw := section["public_url"]; raw != nil {
-		name, ok := publicURLHost(raw)
+		origin, name, ok := parsePublicURL(raw)
 		if !ok {
 			return auth.Settings{}, &config.ConfigError{Field: "server.public_url", Message: "expected an absolute http or https URL with a host"}
 		}
+		settings.PublicURL = origin
 		settings.Hosts = appendHostName(settings.Hosts, name)
 	}
 
 	return settings, nil
 }
 
-// publicURLHost returns the host name of an absolute http or https URL, empty
-// when the host is an address.
-func publicURLHost(raw any) (name string, ok bool) {
+// parsePublicURL returns the origin of an absolute http or https URL and its
+// host name, which is empty when the host is an address. The path is dropped,
+// because the dashboard sits at /ui/ of the origin.
+func parsePublicURL(raw any) (origin, name string, ok bool) {
 	text, ok := raw.(string)
 	if !ok {
-		return "", false
+		return "", "", false
 	}
 	parsed, err := url.Parse(text)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-		return "", false
+		return "", "", false
 	}
-	return auth.ParseHost(parsed.Host)
+	name, ok = auth.ParseHost(parsed.Host)
+	return parsed.Scheme + "://" + parsed.Host, name, ok
 }
 
 // appendHostName appends name unless it is empty, which stands for an address,

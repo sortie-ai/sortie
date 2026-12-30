@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,6 +43,18 @@ func (s *stubStates) GetAuthState(context.Context) (storage.AuthState, error) {
 	return s.state, s.err
 }
 
+func (s *stubStates) GetAuthSession(context.Context, [sha256.Size]byte, time.Time) (storage.AuthSession, bool, error) {
+	return storage.AuthSession{}, false, nil
+}
+
+func (s *stubStates) ListRoleBindings(context.Context, string) ([]storage.RoleBinding, error) {
+	return nil, nil
+}
+
+func (s *stubStates) TouchAuthSession(context.Context, [sha256.Size]byte, time.Time, time.Time) error {
+	return nil
+}
+
 func (s *stubStates) set(state storage.AuthState, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -56,7 +69,7 @@ func (s *stubStates) readCount() int {
 
 func legacyChain() *auth.Chain {
 	states := &stubStates{state: storage.AuthState{Mode: storage.AuthModeOff, LegacyTrust: true}}
-	return auth.NewChain(states, auth.Settings{}, slog.New(slog.DiscardHandler))
+	return auth.NewChain(states, states, auth.Settings{}, slog.New(slog.DiscardHandler))
 }
 
 func fixedSnapshot(snap orchestrator.RuntimeSnapshotResult) SnapshotFunc {

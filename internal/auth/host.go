@@ -1,7 +1,9 @@
 package auth
 
 import (
+	"net"
 	"net/netip"
+	"strconv"
 	"strings"
 )
 
@@ -31,6 +33,34 @@ func ParseHost(hostport string) (name string, ok bool) {
 		return "", false
 	}
 	return strings.ToLower(host), true
+}
+
+func namesLoopback(hostport string) bool {
+	name, ok := ParseHost(hostport)
+	if !ok {
+		return false
+	}
+	if name != "" {
+		return name == "localhost"
+	}
+	host, _, err := net.SplitHostPort(hostport)
+	if err != nil {
+		host = strings.Trim(hostport, "[]")
+	}
+	addr, err := netip.ParseAddr(host)
+	return err == nil && addr.Unmap().IsLoopback()
+}
+
+func hostPort(hostport string) (port uint16, ok bool) {
+	_, digits, err := net.SplitHostPort(hostport)
+	if err != nil {
+		return 0, false
+	}
+	number, err := strconv.ParseUint(digits, 10, 16)
+	if err != nil {
+		return 0, false
+	}
+	return uint16(number), true
 }
 
 // isBracketedIPv6 reports whether rest, which follows the opening bracket, is

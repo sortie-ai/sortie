@@ -883,6 +883,7 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
 	}
 
 	var chain *auth.Chain
+	var accounts *auth.Accounts
 	if serverEnabled {
 		// The writing handle has one connection, so a read of the
 		// authentication state on it would wait behind any open transaction.
@@ -896,7 +897,8 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
 			return 1
 		}
 		defer states.Close() //nolint:errcheck // best-effort cleanup at shutdown
-		chain = auth.NewChain(states, br.serverAuth, br.logger)
+		chain = auth.NewChain(states, store, br.serverAuth, br.logger)
+		accounts = auth.NewAccounts(states, store, br.serverAuth.PublicURL)
 		if err := chain.WarnAtStart(startCtx, ln.Addr()); err != nil {
 			br.logger.Error("failed to read authentication state", slog.Any("error", err))
 			ln.Close() //nolint:errcheck,gosec // best-effort cleanup after a failed start
@@ -1004,6 +1006,7 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
 			WorkflowShapeFn:  o.WorkflowShape,
 			HealthFn:         o.Health,
 			Auth:             chain,
+			Accounts:         accounts,
 			Logger:           br.logger,
 			Addr:             addr,
 			Version:          Version,

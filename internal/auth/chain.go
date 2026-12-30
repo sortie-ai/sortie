@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,11 +11,13 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/sortie-ai/sortie/internal/storage"
 )
 
 const (
+	methodPassword     = "password"
 	methodNetworkTrust = "network_trust"
 	methodAnonymous    = "anonymous"
 )
@@ -23,10 +26,18 @@ const (
 // Host.
 const maxLoggedHosts = 100
 
-// StateReader reads the stored authentication state. [storage.IdentityStore]
-// satisfies it.
-type StateReader interface {
+// IdentityReader reads what a [Chain] needs to resolve a caller, with the
+// contracts of [storage.IdentityStore] and [storage.AuthSessionStore].
+type IdentityReader interface {
 	GetAuthState(ctx context.Context) (storage.AuthState, error)
+	GetAuthSession(ctx context.Context, idHash [sha256.Size]byte, now time.Time) (storage.AuthSession, bool, error)
+	ListRoleBindings(ctx context.Context, principalID string) ([]storage.RoleBinding, error)
+}
+
+// SessionToucher records the use of a session, with the contract of
+// [storage.AuthSessionStore].
+type SessionToucher interface {
+	TouchAuthSession(ctx context.Context, idHash [sha256.Size]byte, at, unusedSince time.Time) error
 }
 
 // Settings is what the configuration contributes to a [Chain].
@@ -34,6 +45,7 @@ type Settings struct {
 	TrustNetwork    bool
 	Hosts           []string // names of the allowed hosts and of the public URL, addresses and localhost left out
 	AllowedHostsSet bool
+	PublicURL       string // scheme and host of the public URL, port included; empty when none is set
 }
 
 // Errors of [Chain.Resolve].
@@ -44,67 +56,87 @@ var (
 )
 
 // An authenticator that does not own the request reports mine false and no
-// error. One that owns an invalid credential returns ErrCredentialRequired. An
+// error. One that owns an invalid credential returns ErrCredentialRequired, or
+// errStaleSession for a cookie that an anonymous path ignores. An
 // authenticator that serves a caller without a credential has to apply the Host
-// rule itself, so that a valid credential never meets it.
-type authenticator func(r *http.Request, access Access, state storage.AuthState) (p Principal, mine bool, err error)
+// rule itself, so that a valid credential never meets it. extends says that the
+// request is a use of the credential.
+type authenticator func(r *http.Request, access Access, state storage.AuthState, extends bool) (p Principal, mine bool, err error)
 
 // Chain resolves callers and is safe for concurrent use.
 type Chain struct {
-	states         StateReader
+	reads          IdentityReader
+	touches        SessionToucher
 	settings       Settings
 	logger         *slog.Logger
 	authenticators []authenticator
+	now            func() time.Time
 
 	mu          sync.Mutex
 	loggedHosts map[string]struct{}
 }
 
-// NewChain returns a chain that reads the state from states on every request
-// that needs it. A nil logger means [slog.Default].
-func NewChain(states StateReader, settings Settings, logger *slog.Logger) *Chain {
+// NewChain returns a chain that reads from reads on every request that needs
+// it and records the use of a session through touches, which may wait for a
+// writer. A nil logger means [slog.Default].
+func NewChain(reads IdentityReader, touches SessionToucher, settings Settings, logger *slog.Logger) *Chain {
 	if logger == nil {
 		logger = slog.Default()
 	}
 	c := &Chain{
-		states:      states,
+		reads:       reads,
+		touches:     touches,
 		settings:    settings,
 		logger:      logger,
+		now:         time.Now,
 		loggedHosts: make(map[string]struct{}),
 	}
-	c.authenticators = []authenticator{c.network, c.anonymous}
+	c.authenticators = []authenticator{c.session, c.network, c.anonymous}
 	return c
 }
 
-// Resolve returns the caller of r on a route of the given access. It returns
-// ErrHostNotAllowed, ErrSetupIncomplete, ErrCredentialRequired, or a wrapped
-// read error. The result does not say that access admits the principal; check
-// that with [Access.Admits].
-func (c *Chain) Resolve(r *http.Request, access Access) (Principal, error) {
+// Resolve returns the caller of r on a route of the given access. An automatic
+// request extends no session. staleCookie says that r carries a session cookie
+// that is no longer good, so the response should clear it, whether or not r is
+// served. It returns ErrHostNotAllowed, ErrSetupIncomplete,
+// ErrCredentialRequired, or a wrapped read error. The result does not say that
+// access admits the principal; check that with [Access.Admits].
+func (c *Chain) Resolve(r *http.Request, access Access, isAutomatic bool) (p Principal, staleCookie bool, err error) {
 	var state storage.AuthState
-	// The probes are AllowAnyone and must answer without I/O.
+	// The probes are AllowAnyone and, without a session cookie, must answer
+	// without I/O.
 	if access != AllowAnyone {
-		var err error
 		state, err = c.readState(r.Context())
 		if err != nil {
-			return Principal{}, err
+			return Principal{}, false, err
 		}
 	}
+	anonymousPath := access == AllowAnyone || access == AllowAnyoneWhileOff && state.Mode == storage.AuthModeOff
+	// An anonymous path has to answer without waiting for a writer.
+	extends := !isAutomatic && !anonymousPath
 
 	for _, authenticate := range c.authenticators {
-		p, mine, err := authenticate(r, access, state)
+		p, mine, err := authenticate(r, access, state, extends)
+		if errors.Is(err, errStaleSession) {
+			staleCookie = true
+			if anonymousPath {
+				continue
+			}
+			return Principal{}, staleCookie, ErrCredentialRequired
+		}
 		if err != nil {
-			return Principal{}, err
+			return Principal{}, staleCookie, err
 		}
 		if mine {
-			return p, nil
+			return p, staleCookie, nil
 		}
 	}
 
-	if state.Mode == storage.AuthModeOff {
-		return Principal{}, ErrSetupIncomplete
+	// A caller that trust would serve elsewhere needs a credential, not setup.
+	if state.Mode == storage.AuthModeOff && !c.settings.TrustNetwork && !state.LegacyTrust {
+		return Principal{}, staleCookie, ErrSetupIncomplete
 	}
-	return Principal{}, ErrCredentialRequired
+	return Principal{}, staleCookie, ErrCredentialRequired
 }
 
 // WarnAtStart logs the exposure warning when it is due. It reads the state
@@ -128,23 +160,25 @@ func (c *Chain) WarnAtStart(ctx context.Context, listener net.Addr) error {
 }
 
 func (c *Chain) readState(ctx context.Context) (storage.AuthState, error) {
-	state, err := c.states.GetAuthState(ctx)
+	state, err := c.reads.GetAuthState(ctx)
 	if err != nil {
 		return storage.AuthState{}, fmt.Errorf("read authentication state: %w", err)
 	}
 	return state, nil
 }
 
-func (c *Chain) network(r *http.Request, access Access, state storage.AuthState) (Principal, bool, error) {
+func (c *Chain) network(r *http.Request, access Access, state storage.AuthState, _ bool) (Principal, bool, error) {
 	trusted := c.settings.TrustNetwork || state.LegacyTrust
-	if access == AllowAnyone || state.Mode != storage.AuthModeOff || !trusted {
+	// A RequireCredential route acts on the session of its caller, and network
+	// has none.
+	if access == AllowAnyone || access == RequireCredential || state.Mode != storage.AuthModeOff || !trusted {
 		return Principal{}, false, nil
 	}
 	p := Principal{ID: storage.NetworkPrincipalID, Role: RoleOperator, Method: methodNetworkTrust}
 	return c.serveWithoutCredential(r, state, p)
 }
 
-func (c *Chain) anonymous(r *http.Request, access Access, state storage.AuthState) (Principal, bool, error) {
+func (c *Chain) anonymous(r *http.Request, access Access, state storage.AuthState, _ bool) (Principal, bool, error) {
 	switch {
 	case access == AllowAnyone:
 		return Principal{Method: methodAnonymous}, true, nil

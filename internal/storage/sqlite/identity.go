@@ -123,8 +123,43 @@ func (s *Store) ListRoleBindings(ctx context.Context, principalID string) ([]sto
 	return bindings, nil
 }
 
+// ListUsers implements [storage.IdentityStore].
+func (s *Store) ListUsers(ctx context.Context) ([]storage.User, error) {
+	fail := func(err error) ([]storage.User, error) {
+		return nil, fmt.Errorf("list users: %w", err)
+	}
+
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT p.id, p.kind, p.name, p.disabled_at, p.declared, COALESCE(b.role, '')
+		FROM principals p
+		LEFT JOIN role_bindings b ON b.principal_id = p.id AND b.scope_id = ?
+		WHERE p.kind = ?
+		ORDER BY p.name_key ASC`, storage.RootScopeID, storage.PrincipalUser)
+	if err != nil {
+		return fail(err)
+	}
+	defer rows.Close() //nolint:errcheck // read-only query; close error is non-actionable
+
+	users := []storage.User{}
+	for rows.Next() {
+		var u storage.User
+		var disabledAt string
+		if err := rows.Scan(&u.ID, &u.Kind, &u.Name, &disabledAt, &u.Declared, &u.Role); err != nil {
+			return fail(err)
+		}
+		if u.DisabledAt, err = parseIdentityTime(disabledAt); err != nil {
+			return fail(fmt.Errorf("principal %q: %w", u.ID, err))
+		}
+		users = append(users, u)
+	}
+	if err := rows.Err(); err != nil {
+		return fail(err)
+	}
+	return users, nil
+}
+
 // CreatePrincipal implements [storage.IdentityStore].
-func (s *Store) CreatePrincipal(ctx context.Context, p storage.Principal, identities []storage.ExternalIdentity, at time.Time, by storage.Attribution) error {
+func (s *Store) CreatePrincipal(ctx context.Context, p storage.Principal, role string, identities []storage.ExternalIdentity, at time.Time, by storage.Attribution) error {
 	fail := func(err error) error {
 		return fmt.Errorf("create principal %q: %w", p.ID, err)
 	}
@@ -165,6 +200,15 @@ func (s *Store) CreatePrincipal(ctx context.Context, p storage.Principal, identi
 	if taken {
 		return fail(storage.ErrNameTaken)
 	}
+	if role == storage.RoleAdmin {
+		administrators, err := otherAdministrators(ctx, tx, "")
+		if err != nil {
+			return fail(err)
+		}
+		if administrators == 0 {
+			return fail(storage.ErrSetupRequired)
+		}
+	}
 
 	for _, identity := range identities {
 		if _, err := tx.ExecContext(ctx,
@@ -177,12 +221,20 @@ func (s *Store) CreatePrincipal(ctx context.Context, p storage.Principal, identi
 	if err := insertPrincipal(ctx, tx, p, nameKey); err != nil {
 		return fail(err)
 	}
-	if err := appendAuditEvent(ctx, tx, storage.AuditEvent{
+	created := storage.AuditEvent{
 		At:          at,
 		Attribution: by,
 		Action:      storage.AuditPrincipalCreated,
 		PrincipalID: p.ID,
-	}); err != nil {
+	}
+	if role != "" {
+		binding := storage.RoleBinding{PrincipalID: p.ID, ScopeID: storage.RootScopeID, Role: role}
+		if err := upsertRoleBinding(ctx, tx, binding); err != nil {
+			return fail(err)
+		}
+		created.ObjectID, created.Detail = binding.ScopeID, binding.Role
+	}
+	if err := appendAuditEvent(ctx, tx, created); err != nil {
 		return fail(err)
 	}
 

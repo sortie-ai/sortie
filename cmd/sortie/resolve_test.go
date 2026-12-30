@@ -987,8 +987,9 @@ func TestResolveServerAuth(t *testing.T) {
 		{
 			name:    "names of an allowed host and of public_url",
 			section: map[string]any{"trust_network": true, "allowed_hosts": []any{"proxy.example.com"}, "public_url": "https://sortie.example.com/ui"},
-			want:    auth.Settings{TrustNetwork: true, Hosts: []string{"proxy.example.com", "sortie.example.com"}, AllowedHostsSet: true},
+			want:    auth.Settings{TrustNetwork: true, Hosts: []string{"proxy.example.com", "sortie.example.com"}, AllowedHostsSet: true, PublicURL: "https://sortie.example.com"},
 		},
+		{name: "public_url of an address with a port", section: publicURL("http://192.0.2.10:8080"), want: auth.Settings{PublicURL: "http://192.0.2.10:8080"}},
 	}
 
 	for _, tt := range tests {

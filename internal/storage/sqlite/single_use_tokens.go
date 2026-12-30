@@ -174,6 +174,37 @@ func (s *Store) ExchangeSetupToken(ctx context.Context, hash [sha256.Size]byte, 
 	return nil
 }
 
+// GetSingleUseToken implements [storage.SingleUseTokenStore].
+func (s *Store) GetSingleUseToken(ctx context.Context, hash [sha256.Size]byte, now time.Time) (storage.SingleUseToken, bool, error) {
+	if now.IsZero() {
+		return storage.SingleUseToken{}, false, errors.New("get single-use token: zero time")
+	}
+
+	token := storage.SingleUseToken{Hash: hash}
+	var expiresAt string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT single_use_tokens.purpose, single_use_tokens.principal_id, single_use_tokens.expires_at
+		FROM single_use_tokens
+		JOIN principals ON principals.id = single_use_tokens.principal_id
+		WHERE single_use_tokens.token_hash = ? AND single_use_tokens.purpose IN (?, ?)
+			AND single_use_tokens.used_at = '' AND single_use_tokens.expires_at > ?
+			AND principals.disabled_at = ''`,
+		hex.EncodeToString(hash[:]), storage.PurposeInvite, storage.PurposeReset, identityTime(now),
+	).Scan(&token.Purpose, &token.PrincipalID, &expiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return storage.SingleUseToken{}, false, nil
+	}
+	if err != nil {
+		return storage.SingleUseToken{}, false, fmt.Errorf("get single-use token: %w", err)
+	}
+
+	token.ExpiresAt, err = parseIdentityTime(expiresAt)
+	if err != nil {
+		return storage.SingleUseToken{}, false, fmt.Errorf("get single-use token of principal %q: %w", token.PrincipalID, err)
+	}
+	return token, true, nil
+}
+
 // ExchangeInvite implements [storage.SingleUseTokenStore].
 func (s *Store) ExchangeInvite(ctx context.Context, hash [sha256.Size]byte, passwordHash string, at time.Time) (string, error) {
 	if err := checkExchange(passwordHash, at); err != nil {

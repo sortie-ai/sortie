@@ -101,7 +101,7 @@ The HTTP server serves one listener whose trust is configured. Every request res
 #### Principals, roles, and bindings
 
 - A principal is a `user`, a `service`, or a well-known principal without a stored credential: `host`, the caller on the host socket, and `network`, a caller without a credential that legacy trust or `server.trust_network` serves. Execution-host principals and a hub are service-shaped principals.
-- Roles are nested. `viewer` MAY call every `GET` route, the change stream and `/metrics` included. `operator` holds `viewer` and MAY call every state-changing route. `admin` holds `operator` and MAY manage principals, credentials, and bindings.
+- Roles are nested. `viewer` MAY call every `GET` route, the change stream and `/metrics` included, except those that manage principals, credentials, and bindings. `operator` holds `viewer` and MAY call every state-changing route, with the same exception. `admin` holds `operator` and MAY manage principals, credentials, and bindings, so every route that manages them, a `GET` route included, requires `admin`.
 - A binding grants one role to one principal on one scope of the scope tree. The authorizer evaluates `can(principal, action, scope)`. A binding written before team and workflow scopes exist MUST name the root deployment scope, and the schema change that introduces identity creates the root scope row when it is absent. A binding subject MAY be a group asserted by an identity provider.
 - An administrator is any principal that holds `admin` on the root scope, a person or a service account.
 - Users, credentials, sessions, invites, bindings, the authentication state, and the audit trail live in the store and nowhere else (Section 19.4).
@@ -121,12 +121,15 @@ The HTTP server serves one listener whose trust is configured. Every request res
 
 #### The authenticator chain
 
-- Each authenticator answers one of three things: not mine, mine and valid, or mine and invalid. The first valid answer stops the chain with a principal, and an invalid answer stops it with `401`.
-- A session cookie that is expired, revoked, or unknown is ignored on the anonymous paths, and the response clears it, so a browser holding a stale cookie still loads the dashboard and signs in again. On every other route it answers `401` and the response clears it.
-- A bearer token routes to its authenticator by its type prefix.
+- Each authenticator answers that the request is not its own, that it is its own and valid, or that it is its own and invalid. The first valid answer stops the chain with a principal, and an invalid answer stops it with `401`.
+- The order of the chain is the bearer token, the session cookie, `network`, and anonymous. A bearer token goes before the cookie because a client sends the header on purpose, while a browser adds the cookie by itself. A bearer token routes to its authenticator by its type prefix.
+- A session cookie is stale when its session is unknown, revoked, idle, expired, or of a method the server does not know, and when a request carries more than one cookie of the expected name, because Sortie sets one and cannot tell which is its own. A stale cookie is ignored on the anonymous paths, and the response clears it, so a browser holding one still loads the dashboard and signs in again. On every other route it answers `401` `authentication_required` and the response clears it, on a store with the legacy-trust marker too, where the client is served again once the cookie is gone.
+- The server reads the store for a session only when the request carries a cookie of the expected name. When that read fails on an anonymous path other than `/metrics`, the server logs the failure, serves the path, and leaves the cookie. On every other route a failed read answers `503` `authentication_unavailable`.
+- The server reads the role of a session's principal on every request, so a changed role applies on the next one. A principal without a binding, or with an unknown role, holds no role.
 - The anonymous authenticator is last and matches only the listed paths: the probes, `GET /`, the dashboard document and its static assets, the credential-exchange routes, and, under the rules below, `/metrics`. These are the anonymous paths.
-- A path that no route takes, and a method that no route of a path takes, are resolved as on a route that requires `viewer`. A caller that no rule admits therefore answers `401` there, and an admitted caller gets `404` or `405`. A wrong method on a route of the JSON API keeps the role of that route, so the server answers `401`, then `403`, then `405`.
-- The credential-exchange routes are `POST /api/v1/auth/sign-in`, which takes a user name and a password, and `POST /api/v1/auth/exchange`, which takes the single-use token of an invite, a reset, or setup. The setup route is the exchange of a setup token. Each validates the credential it receives, answers `401` on a wrong one under the back-off of the account, and starts a session on success. Every other route under `/api/v1/auth/`, such as `POST /api/v1/auth/sign-out`, acts on the caller's own session or credentials and requires an authenticated principal of any role.
+- A path that no route takes, and a method that no route of a path takes, are resolved as on a route that requires `viewer`. A caller that no rule admits therefore answers `401` there, a principal without the role answers `403`, and an admitted caller gets `404` or `405`. A wrong method on a route of the JSON API keeps the access of that route, so the server answers `401`, then `403`, then `405`.
+- The credential-exchange routes are `POST /api/v1/auth/sign-in`, which takes a user name and a password, and `POST /api/v1/auth/exchange`, which takes the single-use token of an invite, a reset, or setup. The setup route is the exchange of a setup token. Each validates the credential it receives, answers `401` on a wrong one, and starts a session on success. A sign-in is under the back-off of the account. An exchange is not, because a token of at least 128 random bits cannot be guessed and an unknown token names no account.
+- Every other route under `/api/v1/auth/`, such as `POST /api/v1/auth/sign-out`, acts on the caller's own session or credentials and requires a principal that presented a credential, of any role, so a principal without a role can still sign out. `network` presents no credential and has no session, so a `network` caller answers `401` `authentication_required` there.
 - Handlers and the authorizer MUST NOT branch on the authentication mode. The principal travels in the request context.
 - The checks of a request run in this order: the cross-origin refusal of Section 13.7, the plain HTTP rule, then the credential itself with its back-off counter and its hash. A request that either rule refuses MUST NOT touch a counter.
 
@@ -153,10 +156,27 @@ The allowlist closes DNS rebinding. It holds `localhost` as its only loopback na
 
 #### Browser sessions
 
-- A session is an opaque server-side identifier of at least 128 bits, stored hashed, regenerated at every login, with a 12 hour idle timeout and a 7 day absolute timeout.
-- The session cookie is `__Host-sortie_session_<port>` with `Secure; HttpOnly; SameSite=Strict; Path=/`. On a loopback `Host` over plain HTTP, or under `server.allow_insecure_transport`, it is `sortie_session_<port>` without `Secure`.
+- A session is an opaque server-side identifier of at least 128 bits, stored hashed and regenerated at every login. A sign-in and the exchange of a link each start one, and either one from a browser that holds a live session ends that session in the same transaction. Each new session also deletes every session past its absolute timeout, so their removal needs no background job.
+- A session ends 12 hours after its last use or 7 days after it started, whichever comes first.
+- The session cookie is `__Host-sortie_session_<port>` with `Secure; HttpOnly; SameSite=Strict; Path=/`. On a loopback `Host` over plain HTTP, or under `server.allow_insecure_transport` on a plain connection, it is `sortie_session_<port>` without `Secure`. An empty or malformed `Host` does not name loopback. The cookie has no `Domain`, `Max-Age`, or `Expires`, so a browser drops it when it closes, and clearing it sends the same name and attributes with an empty value and `Max-Age=0`.
+- `<port>` is the port in the request's `Host` when that is a number up to 65535, else 443 for the `Secure` form and 80 for the other. It is the port of the address in the browser and not the port Sortie listens on: a browser sends the cookies of a host to every port of it, so instances that a person opens on one host need distinct names, which the listen port does not give to containers published on different ports. A cookie of another form or port is neither read nor cleared.
 - The dashboard holds no bearer. Its same-origin `EventSource` authenticates by the cookie.
 - A state-changing request that a cookie authenticates MUST be refused when it carries neither `Sec-Fetch-Site` nor `Origin`, in addition to the cross-origin refusal of Section 13.7. A bearer request is unaffected, no `GET` changes state, and the server sends no CORS headers.
+- A sign-out deletes the session of the cookie, records the caller as the actor, and clears the cookie. When the delete fails, the cookie stays, because the session does.
+
+Only the actions of a person extend a session. Every request of a live session is a use, except a request of an anonymous path and an automatic request. A person who only watches for 12 hours therefore signs in again.
+
+- A request is automatic when it carries the header `Sortie-Automatic`, with any value, an empty or repeated one included. Every request to `GET /api/v1/events` is automatic too, because `EventSource` takes no header from the page and reopens the stream by itself. A re-check of an open stream is no use.
+- The server reads that mark only for a session it has found live, to decide whether to record the use. The header MUST NOT grant anything or change an answer, and it means nothing without a session cookie. A request without it is a use.
+- The server writes the last use at the first use that comes 5 minutes or more after the stored one, so a session ends up to 5 minutes early and never late, and costs at most 12 synced writes an hour. The write waits at most 1 second for the writing connection, and when it fails the server logs that and serves the request. An anonymous path never writes.
+- On every route but the anonymous paths, the first request after the end of a session answers `401` `authentication_required` and clears the cookie, automatic or not. Later requests carry no cookie and get the same answer, unless the server serves them as `network`.
+
+The dashboard holds the other half of the rule:
+
+- It MUST send `Sortie-Automatic: 1` with every request that no action of a person caused, from a visible and from a hidden tab. Such requests include a refetch after a change signal or at a passed `quiet_at`, one made when the tab becomes visible or the network returns, a retry, a later page of a list, and a request whose key moves by itself, such as at midnight.
+- What a screen reads when a person opens it is not automatic. A tab that becomes visible is no action, because a covering window that moves away causes it too.
+- The dashboard decides the header where it sends a request, from whether a person acted recently, which marks every request of a tab left alone. Setting it only where a change signal is handled misses most of the requests above.
+- A closed stream carries no status, so when the change stream closes the dashboard MUST send a request, whose `401` tells it that the session has ended.
 
 #### Machine access
 
@@ -170,8 +190,29 @@ The server accepts a credential only when at least one of these holds for the re
 
 #### Passwords, invites, and tokens
 
-- A password MUST be hashed with argon2id at or above the current OWASP minimum parameters and MUST be at least 15 characters long. The store holds per-account back-off counters, and the number of concurrent hashes is capped.
-- An administrator issues a single-use invite whose token sits in the URL fragment and is exchanged once, and the invited person sets their own password. An administrator never sets another person's password. A reset is a new invite or recovery through the host socket. No recovery goes through e-mail.
+- A password is normalized to Unicode NFC before it is counted or hashed, both when it is set and when it is checked, so one password typed on two keyboards matches.
+- A new password MUST have 15 to 256 code points of the normalized text. Nothing is trimmed or cut, and no composition rule applies. A sign-in applies no length rule, so a later change of a bound locks nobody out.
+- A password MUST be hashed with argon2id at or above the current OWASP minimum parameters: 19456 KiB of memory, 2 passes, and 1 lane, with a random salt of 16 bytes and a tag of 32 bytes. The stored form is `$argon2id$v=19$m=19456,t=2,p=1$<salt>$<tag>`, with both values in standard base64 without padding. Only that exact form is read: anything else is an error and not a mismatch, and never reaches the hash function. Tags are compared in constant time.
+- At most 2 hashes run at once in the process, for sign-ins and exchanges together. A request waits up to 5 seconds for a slot, or until its client leaves, and then answers `503` `sign_in_busy` with `Retry-After: 5`, with nothing counted and nothing spent. No store transaction is open while a hash runs.
+- Every refused sign-in answers `401` `sign_in_refused` with the same body and headers: a malformed or unknown name, a wrong password, a disabled user, a user without a password, and an account in back-off. No answer is `429`, and none carries `Retry-After`. Counters exist only for accounts, so a distinct answer would name them, and counters for unknown names would let a stranger fill the store.
+- Every sign-in that gets a slot computes exactly one hash with the same parameters, against a fixed decoy that no password matches when there is no account. Only an account also costs the write that counts the try.
+- Each try has to win its own count before its password is checked, so guesses sent at once cannot share one. A success clears the count.
+
+The wait after the last failure grows with the failures in a row:
+
+| Failures in a row | Wait after the last one |
+| --- | --- |
+| 1 or 2 | none |
+| 3 | 1 second |
+| 4 to 11 | twice the wait before, up to 256 seconds |
+| 12 or more | 5 minutes |
+
+- A try during a wait is not counted and does not extend it, and the wait never passes 5 minutes. A last failure in the future means that the clock stepped back, and the account then admits a try.
+- No count disables an account, although NIST SP 800-63B-4 asks for that after at most 100 failures, because such a stop would let a stranger disable any account whose name they know. A stranger can still keep an account in back-off. A reset link is the way past that: its exchange is under no back-off, clears the count, and starts a session. Back-off ends no open session.
+- An administrator issues a single-use invite or reset link whose token sits in the URL fragment and is exchanged once, and the person sets their own password. An administrator never sets another person's password. A reset is such a link or recovery through the host socket. No recovery goes through e-mail.
+- The link is `/ui/invite#<token>` or `/ui/reset#<token>`. The fragment is the token and nothing else, so no request and no log carries it. With `server.public_url` set, the link is the scheme and host of that URL, port included, followed by that path. Without the key it is the path alone, which a client resolves against the address people use. Sortie never builds a link from `Host`, because the address an administrator uses can be useless to the invited person.
+- An invite and a reset live 24 hours, and a new link replaces the unused one of that user. Both set the password and end the sessions of the user when they are used, not when they are issued. The purpose only labels the audit events.
+- An exchange looks the token up before anything else, so a made-up one costs one indexed read, no hash, and no slot. A refused password leaves the link unspent, and of simultaneous exchanges of one link one succeeds. A `400` or `503` answer leaves the link usable and a `401` does not. After `500` `session_not_started` the password is set and the person signs in with it.
 - An API token is a type prefix, `_`, at least 128 random bits, and a CRC32 checksum. The store keeps its SHA-256 hash and a public token identifier. The plaintext is shown once. `last_used_at` is written at most once a minute. A token has an optional expiry, and the dashboard proposes a finite one. A principal MAY hold several tokens. The effective grant of a token is the lesser of its role cap and the current bindings of its owner.
 - Service accounts own automation tokens and outlive their creators. Personal tokens follow their owner.
 
@@ -214,7 +255,7 @@ access:
 | `server.data_dir` | path | the directory of the SQLite store, else of the workflow or process-level configuration file | Holds the `.sortie/` directory with the setup file and the host socket. Process-level configuration only. |
 | `server.allowed_hosts` | list of strings | not set | Host names added to the `Host` allowlist. Setting it, to an empty list too, ends the waiver of a store with the legacy-trust marker. |
 | `server.trusted_proxies` | list of IP addresses or CIDR ranges | empty | Peers whose `X-Forwarded-Proto` and `Forwarded` are believed, and the only sources of plain identity headers. |
-| `server.public_url` | string (URL) | none | The address operators and invitees use. Its host joins the allowlist, and it forms the setup and invite URLs. |
+| `server.public_url` | string (URL) | none | The address operators and invitees use. Its host joins the allowlist. Setup, invite, and reset links use only its scheme and host. |
 | `server.tls.cert_file`, `server.tls.key_file` | path | none | Certificate and key for native TLS. Both or neither. |
 | `server.allow_insecure_transport` | boolean | `false` | Accepts credentials over plain HTTP from any `Host`. |
 | `server.metrics_anonymous` | boolean | `false` | Keeps `/metrics` anonymous in mode `on`. |

@@ -159,6 +159,10 @@ export interface ChainGroup {
   last_hop: string;
 }
 
+export interface ChangeRoleRequest {
+  role: "viewer" | "operator" | "admin";
+}
+
 export interface CheckNowResponse {
   queued: boolean;
   requested_at: string;
@@ -186,6 +190,11 @@ export interface ConfigResponse {
   token_rates: Record<string, TokenRateResponse> | null;
 }
 
+export interface CreateUserRequest {
+  name: string;
+  role: "viewer" | "operator" | "admin";
+}
+
 export interface Duration {
   p50: number | null;
   p95: number | null;
@@ -200,6 +209,11 @@ export interface ErrorDetail {
 
 export interface ErrorResponse {
   error: ErrorDetail;
+}
+
+export interface ExchangeRequest {
+  token: string;
+  password: string;
 }
 
 export interface Funnel {
@@ -413,6 +427,11 @@ export interface KindCosts {
 export interface LastStageResponse {
   chain: string[] | null;
   rule: string;
+}
+
+export interface LinkResponse {
+  link: string;
+  expires_at: string;
 }
 
 export interface ModelPriceResponse {
@@ -947,6 +966,11 @@ export interface ShapeWorker {
   max_concurrent_agents_per_host: number | null;
 }
 
+export interface SignInRequest {
+  name: string;
+  password: string;
+}
+
 export interface SkillCall {
   skill: string;
   tool_error?: boolean;
@@ -1222,6 +1246,17 @@ export interface UsageWindowResponse {
   resets_at: string | null;
   reported_at: string;
   amount: UsageWindowAmountResponse | null;
+}
+
+export interface UserResponse {
+  id: string;
+  name: string;
+  role: "viewer" | "operator" | "admin" | null;
+  disabled: boolean;
+}
+
+export interface UsersResponse {
+  users: UserResponse[];
 }
 
 export interface VendorAmountResponse {

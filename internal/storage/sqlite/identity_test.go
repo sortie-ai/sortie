@@ -37,7 +37,7 @@ func createUser(t *testing.T, s *Store, id, name string) {
 	t.Helper()
 	user := storage.Principal{ID: id, Kind: storage.PrincipalUser, Name: name}
 	by := storage.Attribution{Actor: storage.HostPrincipalID}
-	if err := s.CreatePrincipal(waittest.Context(t), user, nil, identityEpoch, by); err != nil {
+	if err := s.CreatePrincipal(waittest.Context(t), user, "", nil, identityEpoch, by); err != nil {
 		t.Fatalf("CreatePrincipal(%q) = %v, want nil", id, err)
 	}
 }
@@ -101,7 +101,7 @@ func TestIdentityOnlySetupCreatesTheOneFirstAdministrator(t *testing.T) {
 	s := mustOpenStore(t)
 	host := storage.Attribution{Actor: storage.HostPrincipalID}
 	service := storage.Principal{ID: "ci-id", Kind: storage.PrincipalService, Name: "ci"}
-	if err := s.CreatePrincipal(ctx, service, nil, identityEpoch, host); err != nil {
+	if err := s.CreatePrincipal(ctx, service, "", nil, identityEpoch, host); err != nil {
 		t.Fatalf("CreatePrincipal(ci) = %v, want nil", err)
 	}
 	createUser(t, s, "taken-id", "taken")

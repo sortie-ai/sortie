@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sortie-ai/sortie/internal/auth"
 	"github.com/sortie-ai/sortie/internal/orchestrator"
@@ -30,8 +32,20 @@ func (legacyStates) GetAuthState(context.Context) (storage.AuthState, error) {
 	return storage.AuthState{Mode: storage.AuthModeOff, LegacyTrust: true}, nil
 }
 
+func (legacyStates) GetAuthSession(context.Context, [sha256.Size]byte, time.Time) (storage.AuthSession, bool, error) {
+	return storage.AuthSession{}, false, nil
+}
+
+func (legacyStates) ListRoleBindings(context.Context, string) ([]storage.RoleBinding, error) {
+	return nil, nil
+}
+
+func (legacyStates) TouchAuthSession(context.Context, [sha256.Size]byte, time.Time, time.Time) error {
+	return nil
+}
+
 func legacyChain() *auth.Chain {
-	return auth.NewChain(legacyStates{}, auth.Settings{}, slog.New(slog.DiscardHandler))
+	return auth.NewChain(legacyStates{}, legacyStates{}, auth.Settings{}, slog.New(slog.DiscardHandler))
 }
 
 type runsHarness struct {

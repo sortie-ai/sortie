@@ -38,14 +38,15 @@ const (
 const apiDescription = "Read and control a running Sortie orchestrator. The API serves its current state, run history, usage statistics and prices, " +
 	"accepts a few operator actions, and streams changes and agent events as they happen.\n\n" +
 	"## Authentication\n\n" +
-	"The health probes are served to every caller without a credential. Every other route of this API identifies its caller first.\n\n" +
-	"- A caller with a credential sends an API token as `Authorization: Bearer <token>`.\n" +
+	"The health probes, sign-in, and the link exchange are served to every caller without a credential. Every other route of this API identifies its caller first.\n\n" +
+	"- A caller with a credential sends an API token as `Authorization: Bearer <token>`, or the session cookie that sign-in and the link exchange set.\n" +
 	"- While authentication is off, a caller without a credential is served as an `operator` when `server.trust_network` is `true`, " +
 	"or when the database comes from an earlier release that had no authentication.\n" +
 	"- Such a caller must name an IP address, `localhost`, or a name from `server.allowed_hosts` or `server.public_url` in the `Host` header. " +
 	"A database from an earlier release is exempt until `server.allowed_hosts` is set.\n" +
-	"- A `GET` request needs the `viewer` role, and every other request needs the `operator` role.\n" +
-	"- `401` means that the request needs a credential.\n" +
+	"- A `GET` request needs the `viewer` role, and every other request needs the `operator` role. " +
+	"The exceptions are the routes under `/api/v1/users`, which need the `admin` role, and sign-out, which needs a credential with any role or none.\n" +
+	"- `401` means that the request needs a credential, or that a sign-in or a link was refused.\n" +
 	"- `403` means that the caller may not make the request: its role is too low, the host name is not allowed without a credential, " +
 	"or a page on another origin sent the request. The error `code` says which.\n\n" +
 	"## Errors\n\n" +
@@ -58,6 +59,15 @@ const apiDescription = "Read and control a running Sortie orchestrator. The API 
 	"- A fix for a security or correctness defect in the contract is the only change made without that notice, and the changelog announces it.\n" +
 	"- A route marked `x-stability-level` is not yet stable and may change in any release.\n" +
 	"- Message and display text may be reworded in any release, so branch on codes and enumerated values."
+
+const sessionCookieDescription = "The cookie that sign-in and the link exchange set. " +
+	"The number in its name is the port of the address you open, so the name shown here fits the default address. " +
+	"An address without a port counts as port 80, or 443 when the cookie is `Secure`. " +
+	"When the connection uses TLS, or the host is neither `localhost` nor a loopback IP address, " +
+	"the name starts with `__Host-` and the cookie is `Secure`.\n\n" +
+	"A session ends 12 hours after the last request that extended it (up to 5 minutes sooner), 7 days after it starts, " +
+	"on sign-out, or when its user is disabled or sets a new password. " +
+	"A request with the header `" + automaticHeader + "` does not extend it, and neither does `GET /api/v1/events`."
 
 // The document's top-level fields are written in the order the OpenAPI
 // specification lists them, which a map cannot keep.
@@ -87,6 +97,7 @@ type openAPIOperation struct {
 	Summary        string         `json:"summary"`
 	Description    string         `json:"description"`
 	Parameters     []any          `json:"parameters,omitempty"`
+	RequestBody    map[string]any `json:"requestBody,omitempty"`
 	Responses      map[string]any `json:"responses"`
 	Deprecated     bool           `json:"deprecated,omitempty"`
 	StabilityLevel string         `json:"x-stability-level,omitempty"`
@@ -139,10 +150,14 @@ var contractEnums = map[reflect.Type]map[string][]string{
 	reflect.TypeFor[usageWindowResponse](): {"status": usageWindowStatusValues()},
 	reflect.TypeFor[runstats.Spend]():      {"period": spendPeriodValues()},
 	reflect.TypeFor[runstats.SpanReport](): {"period": spendPeriodValues()},
+	reflect.TypeFor[userResponse]():        {"role": roleValues()},
+	reflect.TypeFor[createUserRequest]():   {"role": roleValues()},
+	reflect.TypeFor[changeRoleRequest]():   {"role": roleValues()},
 }
 
 var contractNeverNull = map[reflect.Type][]string{
 	reflect.TypeFor[stateResponse](): {"rate_limits"},
+	reflect.TypeFor[usersResponse](): {"users"},
 }
 
 // Members come from types, not route rows, so a member's deprecation lives
@@ -190,6 +205,10 @@ func usageWindowStatusValues() []string {
 		string(domain.UsageWindowWarning),
 		string(domain.UsageWindowExhausted),
 	}
+}
+
+func roleValues() []string {
+	return []string{auth.RoleViewer.String(), auth.RoleOperator.String(), auth.RoleAdmin.String()}
 }
 
 func declaredHoldReasons(t *testing.T) []string {
@@ -452,6 +471,9 @@ func (c *contract) typescript() []byte {
 func contractRoots(routes []apiRoute) []reflect.Type {
 	var roots []reflect.Type
 	for _, route := range routes {
+		if route.requestBody != nil {
+			roots = append(roots, route.requestBody)
+		}
 		for _, response := range route.responses {
 			if response.body != nil {
 				roots = append(roots, response.body)
@@ -469,6 +491,7 @@ func contractRoots(routes []apiRoute) []reflect.Type {
 func registeredAccess() map[string]auth.Access {
 	return New(Params{
 		Auth:            legacyChain(),
+		Accounts:        new(auth.Accounts),
 		SnapshotFn:      fixedSnapshot(orchestrator.RuntimeSnapshotResult{}),
 		RefreshFn:       func() bool { return false },
 		MetricsRegistry: prometheus.NewRegistry(),
@@ -486,19 +509,28 @@ func describedPatterns(access map[string]auth.Access) []string {
 }
 
 func withGateRefusals(route apiRoute, access auth.Access) ([]apiResponse, error) {
+	var refusals []int
 	switch access {
 	case 0:
 		return nil, fmt.Errorf("%s: the route states no access", route.pattern)
 	case auth.AllowAnyone:
-		return route.responses, nil
+	default:
+		refusals = []int{http.StatusUnauthorized, http.StatusForbidden, http.StatusServiceUnavailable}
+	}
+	refusesCrossOrigin := route.method != http.MethodGet
+	if refusesCrossOrigin {
+		refusals = append(refusals, http.StatusForbidden)
+	}
+	if route.requestBody != nil {
+		refusals = append(refusals, http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType)
 	}
 	responses := slices.Clone(route.responses)
-	for _, refusal := range errorResponses(http.StatusUnauthorized, http.StatusForbidden, http.StatusServiceUnavailable) {
+	for _, refusal := range errorResponses(refusals...) {
 		i := slices.IndexFunc(responses, func(r apiResponse) bool { return r.status == refusal.status })
 		if i < 0 {
 			responses = append(responses, refusal)
 		} else if responses[i].body != refusal.body {
-			return nil, fmt.Errorf("%s: status %d is a refusal of the gate, so its body must be %v", route.pattern, refusal.status, refusal.body)
+			return nil, fmt.Errorf("%s: status %d is a refusal common to routes, so its body must be %v", route.pattern, refusal.status, refusal.body)
 		}
 	}
 	return responses, nil
@@ -569,6 +601,9 @@ func operationParameters(route apiRoute, path string) ([]any, error) {
 }
 
 func (c *contract) content(response apiResponse) (map[string]any, error) {
+	if response.body == nil && response.events == nil {
+		return nil, nil
+	}
 	if response.events == nil {
 		node, err := c.convert(response.body)
 		return map[string]any{"application/json": map[string]any{"schema": node.schema}}, err
@@ -650,7 +685,11 @@ func (c *contract) openAPI(routes []apiRoute, access map[string]auth.Access) ([]
 			if err != nil {
 				return nil, fmt.Errorf("%s response %d: %w", route.pattern, response.status, err)
 			}
-			responses[strconv.Itoa(response.status)] = map[string]any{"description": http.StatusText(response.status), "content": content}
+			answer := map[string]any{"description": http.StatusText(response.status)}
+			if content != nil {
+				answer["content"] = content
+			}
+			responses[strconv.Itoa(response.status)] = answer
 		}
 		description, stability := route.description, ""
 		if route.unstable {
@@ -662,11 +701,19 @@ func (c *contract) openAPI(routes []apiRoute, access map[string]auth.Access) ([]
 			Parameters: parameters, Responses: responses,
 			Deprecated: route.deprecated, StabilityLevel: stability,
 		}
-		if access[route.pattern] != auth.AllowAnyone {
-			// The empty alternative says a caller may be served without a
-			// credential; the compatibility check also rejects a requirement
-			// added without it.
-			operation.Security = []map[string][]string{{"bearerAuth": {}}, {}}
+		if route.requestBody != nil {
+			content, err := c.content(apiResponse{body: route.requestBody})
+			if err != nil {
+				return nil, fmt.Errorf("%s request body: %w", route.pattern, err)
+			}
+			operation.RequestBody = map[string]any{"required": true, "content": content}
+		}
+		if required := access[route.pattern]; required != auth.AllowAnyone {
+			operation.Security = []map[string][]string{{"bearerAuth": {}}, {"sessionCookie": {}}}
+			if required != auth.RequireCredential && required != auth.RequireAdmin {
+				withoutCredential := map[string][]string{}
+				operation.Security = append(operation.Security, withoutCredential)
+			}
 		}
 		item, ok := paths[path].(map[string]any)
 		if !ok {
@@ -700,6 +747,10 @@ func (c *contract) openAPI(routes []apiRoute, access map[string]auth.Access) ([]
 			"schemas": c.schemas(),
 			"securitySchemes": map[string]any{
 				"bearerAuth": map[string]any{"type": "http", "scheme": "bearer", "description": "An API token."},
+				"sessionCookie": map[string]any{
+					"type": "apiKey", "in": "cookie", "name": "sortie_session_" + defaultAPIPort,
+					"description": sessionCookieDescription,
+				},
 			},
 		},
 		Tags: tags,
