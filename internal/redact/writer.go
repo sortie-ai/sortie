@@ -111,6 +111,10 @@ func findSpans(data []byte, values []string) []matchSpan {
 			start = idx + 1
 		}
 	}
+	return mergeSpans(spans)
+}
+
+func mergeSpans(spans []matchSpan) []matchSpan {
 	if len(spans) == 0 {
 		return nil
 	}

@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sortie-ai/sortie/internal/redact"
 	"github.com/sortie-ai/sortie/internal/storage"
 )
 
@@ -86,13 +85,11 @@ type Chain struct {
 
 // NewChain returns a chain that reads from reads on every request that needs
 // it and records the use of a session or an API token through uses, which may
-// wait for a writer. A nil logger means [slog.Default]. From then on
-// [redact.ReplaceAttr] masks text in the form of an API token.
+// wait for a writer. A nil logger means [slog.Default].
 func NewChain(reads IdentityReader, uses UseRecorder, settings Settings, logger *slog.Logger) *Chain {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	redact.AddTokenPrefix(tokenLead)
 	c := &Chain{
 		reads:       reads,
 		uses:        uses,

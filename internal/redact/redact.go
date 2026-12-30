@@ -331,9 +331,17 @@ func loadTokenForms() []*regexp.Regexp {
 	return *p
 }
 
-func maskTokenForms(s string) string {
+// maskLogText finds both kinds of span in s itself: masking one kind first
+// could cut a match of the other and leave its rest readable.
+func maskLogText(s string) string {
+	spans := findSpans([]byte(s), loadRegistered())
 	for _, form := range loadTokenForms() {
-		s = form.ReplaceAllLiteralString(s, Marker)
+		for _, match := range form.FindAllStringIndex(s, -1) {
+			spans = append(spans, matchSpan{match[0], match[1]})
+		}
 	}
-	return s
+	if len(spans) == 0 {
+		return s
+	}
+	return string(maskBytes([]byte(s), mergeSpans(spans)))
 }

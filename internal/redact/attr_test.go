@@ -3,6 +3,7 @@ package redact
 import (
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 )
 
@@ -125,4 +126,33 @@ type marshalerValue string
 
 func (m marshalerValue) MarshalText() ([]byte, error) {
 	return []byte(m), nil
+}
+
+func TestReplaceAttr_TokenFormOverlappingRegisteredValue(t *testing.T) {
+	t.Parallel()
+
+	const prefix = "overlaptest_sa_"
+	AddTokenPrefix(prefix)
+	token := prefix + strings.ReplaceAll(randomSecret(t), "-", "_")
+
+	tests := []struct {
+		name  string
+		value string
+		text  string
+	}{
+		{name: "value is the start of the prefix", value: "overlaptest_sa", text: token},
+		{name: "value ends inside the token", value: "around-" + token[:len(token)-4], text: "around-" + token},
+		{name: "value starts inside the token", value: token[len(token)-4:] + "-around", text: token + "-around"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			Add("test.ReplaceAttr overlap", tt.value)
+
+			if got := ReplaceAttr(nil, slog.String("path", tt.text)).Value.String(); got != Marker {
+				t.Errorf("ReplaceAttr(%q) = %q, want %q", tt.text, got, Marker)
+			}
+		})
+	}
 }

@@ -22,7 +22,7 @@ func ReplaceAttr(_ []string, a slog.Attr) slog.Attr {
 		return a
 	}
 
-	masked := maskTokenForms(Mask(text))
+	masked := maskLogText(text)
 	if masked == text {
 		return a
 	}

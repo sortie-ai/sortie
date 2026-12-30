@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sortie-ai/sortie/internal/redact"
 	"github.com/sortie-ai/sortie/internal/storage"
 )
 
@@ -26,6 +27,10 @@ const (
 
 	tokenUseInterval = time.Minute
 )
+
+// Every process that can log a token masks it from its first record, also one
+// that never builds a [Chain].
+func init() { redact.AddTokenPrefix(tokenLead) }
 
 // The length is fixed for secret scanners, which [rand.Text] does not promise,
 // and hexadecimal digits let a tool outside Sortie check and make a token.
