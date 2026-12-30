@@ -2322,38 +2322,27 @@ access:
 
 Whoever controls the host creates the first administrator. Reaching the HTTP port alone grants nothing.
 
-- **New instance in a terminal.** The start prints `No administrator exists. Create one with this link. It works once, and the next start replaces it.` and the link on a line of its own, to standard error. Open the link and choose a name and a password. You are signed in, and authentication is on. When the link carries the value of `SORTIE_SETUP_TOKEN`, the text ends at `It works once.`
-- **New instance as a service or in a container.** The log says that no administrator exists and names the setup file. Run [`sortie admin setup-link`](#sortie-admin-commands), or open the setup page and put the token from the setup file after the `#`. In a container run the command inside it, as in `docker exec sortie sortie admin setup-link` or `kubectl exec deploy/sortie -- sortie admin setup-link /home/sortie/config/WORKFLOW.md`.
+- **New instance in a terminal.** The start prints the setup link to standard error. Open it and choose a name and a password. You are signed in, and authentication is on.
+- **New instance as a service or in a container.** The log says at `info` level that no administrator exists, with the setup file as `setup_file` and the setup page address as `setup_page`. Open that page and put the token from the file after the `#`, or run [`sortie admin setup-link`](#sortie-admin-commands). In a container run the command inside it, as in `docker exec sortie sortie admin setup-link` or `kubectl exec deploy/sortie -- sortie admin setup-link /home/sortie/config/WORKFLOW.md`.
 - **Existing installation.** A store created before authentication shipped keeps serving its clients as before until someone uses a link from `sortie admin setup-link`. The [one-Sortie-per-database check](#one-sortie-per-database) applies to it too.
 - **Forgotten password.** Run `sortie admin user reset NAME` and send the link to the user.
 - **Every administrator disabled.** Run `sortie admin setup-link` and create an administrator under a new name. A disabled user keeps its name, and no operation enables that user again.
 - **Windows.** The flows are the same, with Sortie stopped for each command. A new store without an administrator needs no command, because every start with an HTTP port writes a token to the setup file.
 
-**Setup token and setup file.** On a new store without an administrator, a start with an HTTP port makes a setup token and writes it, followed by a newline, to `.sortie/<database file name>.setup-token` beside the database, with mode `0600`. It prints the setup link only when standard error is a terminal, and no log record holds the token. A terminal that is recorded, as in a container started with a pseudo-terminal, keeps the printed link. Every start removes the file of an earlier one, and so do a completed setup and `sortie admin setup-link`. When Sortie cannot write or remove the file, it logs a warning and goes on. A setup token works once.
+**Setup token and setup file.** On a new store without an administrator, a start with an HTTP port makes a setup token and writes it, followed by a newline, to `.sortie/<database file name>.setup-token` beside the database, with mode `0600`. It prints the setup link only when standard error is a terminal. A terminal that is recorded, as in a container started with a pseudo-terminal, keeps the printed link. No log record about setup or the host socket carries a token, a link with one, or a user name. Every start removes the file of an earlier one, and so do a completed setup and `sortie admin setup-link`.
 
-Each start on a new store replaces the setup token, the one in a link from `sortie admin setup-link` included, unless `SORTIE_SETUP_TOKEN` still holds its value. So a restart ends a setup link that reached the wrong person. On a store created before authentication shipped, a start makes no token, writes no setup file, and prints no link. A link from `sortie admin setup-link` expires there after 24 hours, and no start replaces it.
+A setup token works once. Each start on a new store replaces it, one in a link from `sortie admin setup-link` included, unless `SORTIE_SETUP_TOKEN` still holds its value, so a restart ends a setup link that reached the wrong person. On a store created before authentication shipped, a start makes no token, writes no setup file, and prints no link. A link from `sortie admin setup-link` expires there after 24 hours, and no start replaces it.
 
 A start without an HTTP port, which means port `0` or a default port that is already taken, makes no setup token, leaves the stored one as it is, and prints no link.
 
-**Setup link.** The link is `/ui/setup#<token>` on the first of these that is set: `--base-url`, `server.public_url`, or `http://` with the address and port Sortie listens on, with `localhost` for an address such as `0.0.0.0`. Sortie drops a path from either URL. The link works once, and only while Sortie serves its HTTP port. The token and the new administrator's `name` and `password` go to [`POST /api/v1/auth/exchange`](#post-apiv1authexchange).
+**When something fails.** A warning, not a failed start, reports each of these:
 
-**`SORTIE_SETUP_TOKEN`.** Set it to choose the token, for example in automation. It takes 32 to 256 characters from `A-Z`, `a-z`, `0-9`, and `-._+/=`, such as the output of `openssl rand -hex 16`. An empty value counts as unset. A start reads it, and `sortie admin setup-link` reads it from its own environment. Neither takes it from a `.env` file. A start removes the variable from its own environment, so hooks, agents, and `<workspace>/.sortie/mcp.json` do not get it. A value that is already the stored token stays, and its link keeps working. When the value was used before, Sortie generates another token and warns. A start that would use a value of another form exits with status `1`, and the error names the variable and the rule, not the value.
+- The setup file cannot be written. Run `sortie admin setup-link`, or, where there is no host socket, start Sortie with `SORTIE_SETUP_TOKEN`.
+- The host socket is unavailable. `sortie admin` cannot reach the running Sortie until you fix the error and restart it.
 
-**Log records.** Where Sortie has no host socket, as on Windows, the records leave out `sortie admin setup-link`. No record carries a token, a link with one, or a user name.
+**Setup link.** The link is `/ui/setup#<token>` on the first of these that is set: `--base-url`, `server.public_url`, or `http://` with the address and port Sortie listens on, with `localhost` for an address such as `0.0.0.0`. Sortie drops a path from either URL. The token and the new administrator's `name` and `password` go to [`POST /api/v1/auth/exchange`](#post-apiv1authexchange).
 
-| Level | Message | Fields |
-| --- | --- | --- |
-| `Info` | `no administrator exists; put the token from the setup file after the # of the setup page, or run sortie admin setup-link` | `setup_file`, `setup_page` (the setup link up to its `#`) |
-| `Warn` | `SORTIE_SETUP_TOKEN has no effect here, because the store predates authentication; run sortie admin setup-link` | |
-| `Warn` | `SORTIE_SETUP_TOKEN has no effect here, because Sortie serves no HTTP port` | |
-| `Warn` | `SORTIE_SETUP_TOKEN was used before; generated another setup token` | |
-| `Warn` | `failed to write the setup file; run sortie admin setup-link, or start Sortie with SORTIE_SETUP_TOKEN` | `setup_file`, `error` |
-| `Warn` | `failed to remove the setup file` | `setup_file`, `error` |
-| `Error` | `failed to prepare setup` (the start ends) | `error` |
-| `Info` | `host socket listening` | `socket` |
-| `Warn` | `host socket is unavailable; sortie admin cannot reach this Sortie until the error is fixed and Sortie restarted` | `socket`, `error` |
-| `Warn` | `host socket refused a caller` | `uid` or `error` |
-| `Warn` | `failed to prepare the lock file` | `lock_file`, `error` |
+**`SORTIE_SETUP_TOKEN`.** Set it to choose the token, for example in automation. It takes 32 to 256 characters from `A-Z`, `a-z`, `0-9`, and `-._+/=`, such as the output of `openssl rand -hex 16`. An empty value counts as unset. A start reads it, and `sortie admin setup-link` reads it from its own environment. Neither takes it from a `.env` file. A start removes the variable from its own environment, so hooks, agents, and `<workspace>/.sortie/mcp.json` do not get it. A value that is already the stored token stays, and its link keeps working. When the value was used before, Sortie generates another token and warns. It also warns that the variable has no effect on a store created before authentication shipped, or without an HTTP port. A start that would use a value of another form exits with status `1`, and the error names the variable and the rule, not the value.
 
 #### `sortie admin` commands
 
@@ -2361,46 +2350,44 @@ A start without an HTTP port, which means port `0` or a default port that is alr
 
 Every command takes `--env-file PATH`, like `sortie` itself. Flags follow the command words and come before `NAME` and the workflow path, which is `./WORKFLOW.md` by default.
 
-| Command | What it does | Standard output |
-| --- | --- | --- |
-| `sortie admin setup-link [--base-url URL]` | Issues a setup link while no administrator exists. | The link |
-| `sortie admin auth on` | Turns authentication on. | `Authentication is on.` |
-| `sortie admin auth off` | Turns authentication off. | `Authentication is off.` |
-| `sortie admin user list` | Lists the users. | Columns `NAME`, `ROLE` (`none` without one), `STATE` (`enabled`, `disabled`) |
-| `sortie admin user create --role ROLE NAME` | Adds a user. | `NAME has the role ROLE.` |
-| `sortie admin user set-role --role ROLE NAME` | Changes a user's role. | `NAME has the role ROLE.` |
-| `sortie admin user disable NAME` | Disables a user and ends their sessions. | `NAME is disabled.` |
-| `sortie admin user invite NAME` | Issues an invite link. | The link |
-| `sortie admin user reset NAME` | Issues a password reset link. | The link |
+| Command | What it does |
+| --- | --- |
+| `sortie admin setup-link [--base-url URL]` | Issues a setup link while no administrator exists, and prints the link. |
+| `sortie admin auth on` | Turns authentication on. |
+| `sortie admin auth off` | Turns authentication off. |
+| `sortie admin user list` | Prints the columns `NAME`, `ROLE` (`none` without one), and `STATE` (`enabled`, `disabled`). |
+| `sortie admin user create --role ROLE NAME` | Adds a user. |
+| `sortie admin user set-role --role ROLE NAME` | Changes a user's role. |
+| `sortie admin user disable NAME` | Disables a user and ends their sessions. |
+| `sortie admin user invite NAME` | Issues an invite link and prints it. |
+| `sortie admin user reset NAME` | Issues a password reset link and prints it. |
 
 `ROLE` is `viewer`, `operator`, or `admin`, and without `--role` the command is refused with `invalid_role`. `NAME` is matched without regard to letter case, and an unknown name is an error before any change. The exit status is `0` for success, a repeat that changes nothing included, and otherwise `1` with `sortie admin: <message>` on standard error. `-h` at any depth prints one help page for all commands and exits `0`. A missing or unknown command prints that page to standard error and exits `1`. Sortie records each change that a command makes in its audit trail under the name `host`.
 
-**Links.** A link stands alone on standard output, so a script can capture it. Standard error says that the link works once and only while Sortie serves its HTTP port, that a setup link replaces the one before it, and until when it works: a time for an invite link, a reset link, and a setup link on a store created before authentication shipped. A link that is a path alone needs the address people use in front of it, or `server.public_url`.
+**Links.** A link stands alone on standard output, so a script can capture it, and notes about it go to standard error. Every link works once, and only while Sortie serves its HTTP port. An invite link and a reset link expire after 24 hours. A setup link replaces the one before it. On a new store it works until the next start. After that, put the token from the setup file after the `#` instead. A link that is a path alone needs the address people use in front of it, or `server.public_url`.
 
-A setup link on a new store works until the next start. Standard error names the setup file, where the next start with an HTTP port writes the token to put after the `#` instead. When the token came from `SORTIE_SETUP_TOKEN`, it says that a start that reads the same value keeps the link.
+While Sortie is stopped and neither `--base-url` nor `server.public_url` is set, `setup-link` takes the address from `server.host` and `server.port` of the workflow file. It cannot know the `--host` and `--port` flags of the next start, so pass `--base-url` when they differ.
 
-While Sortie is stopped and neither `--base-url` nor `server.public_url` is set, `setup-link` takes the address from `server.host` and `server.port` of the workflow file. It cannot know the `--host` and `--port` flags of the next start, so pass `--base-url` when they differ. On a new store without an HTTP port (`server.port: 0`), `setup-link` refuses unless `SORTIE_SETUP_TOKEN` holds a value that was not used before and `--base-url` or `server.public_url` gives the address.
-
-**Authentication mode.** A change applies from the next request, needs no restart, and leaves sessions in place. `auth on` works everywhere once an administrator exists. `auth off` needs Sortie running on Linux and macOS, and stopped on Windows. It also tells you on standard error that callers without a credential are now served only on a store created before authentication shipped or under `server.trust_network: true`. When nobody answers on the host socket on Linux or macOS, `auth off` refuses, and the Sortie log tells when the host socket is unavailable. Recovery never needs `auth off`.
+**Authentication mode.** A change applies from the next request, needs no restart, and leaves sessions in place. `auth on` works everywhere once an administrator exists. `auth off` needs Sortie running on Linux and macOS, and stopped on Windows. After it, callers without a credential are served only on a store created before authentication shipped or under `server.trust_network: true`. When nobody answers on the host socket on Linux or macOS, `auth off` refuses, and the Sortie log tells when the host socket is unavailable. Recovery never needs `auth off`.
 
 **Running and stopped instances.**
 
 - Only the account that runs Sortie, and root, can use the host socket. With a missing permission, run the command as that account or as root.
 - A socket path longer than 107 bytes on Linux or 103 bytes on macOS cannot be used. Sortie runs without the socket and logs a warning, so authentication stays on until you move the database to a shorter path.
-- A command does not time out, because a start can run hooks and call the tracker for minutes before it answers. After 2 seconds it says on standard error that Sortie has not answered yet, and goes on waiting until the answer comes or you interrupt it.
+- A command does not time out, because a start can run hooks and call the tracker for minutes before it answers. It says on standard error that it is still waiting, and you can interrupt it.
 - After a request is sent, a broken connection or an interrupt means that the change may have happened or may still happen. Repeating the command is safe: it ends in the same state, replaces a link, or is refused.
 - A command on a database that does not exist is refused, names the path, and creates nothing.
 - A command never changes the database schema. When the database belongs to an older release, start this release of Sortie once before you use the command. When it belongs to a newer one, use the command of that release.
 
-**Refusals.** These messages follow `sortie admin:`, and the API answers with the same code and message. The other refusals are those of the [user routes](#get-apiv1users).
+**Refusals.** The API answers with the same codes. The other refusals are those of the [user routes](#get-apiv1users).
 
-| Error code | Message | When |
+| Error code | When | What to do |
 | --- | --- | --- |
-| `setup_required` | No administrator exists. `sortie admin setup-link` prints the link that creates one and turns authentication on, or says what it needs first. | `auth on`, or giving a user the `admin` role (`user create --role admin` or `user set-role --role admin`), while no administrator exists. |
-| `setup_complete` | An administrator exists. For one who cannot sign in, `sortie admin user reset NAME` prints a link. | `setup-link` while an administrator exists. |
-| `invalid_setup_token` | `SORTIE_SETUP_TOKEN` needs 32 to 256 characters from `A-Z`, `a-z`, `0-9`, and `-._+/=`. | The variable has another form. |
-| `no_link_address` | Sortie serves no HTTP port, so nobody could open the link. Start it on a free port first, with `server.port` or `--port`. | `setup-link` without an HTTP port: on a new store even with `--base-url`, unless `SORTIE_SETUP_TOKEN` holds a value that was not used before, and on an older store when neither `--base-url` nor `server.public_url` is set. |
-| `declared_administrator` | The `access` declaration makes a service account an administrator. Remove that binding and restart Sortie first. | `auth off`. |
+| `setup_required` | No administrator exists, and you run `auth on` or give a user the `admin` role (`user create --role admin` or `user set-role --role admin`). | Create the first administrator with `sortie admin setup-link`. |
+| `setup_complete` | You run `setup-link` while an administrator exists. | For an administrator who cannot sign in, run `sortie admin user reset NAME`. |
+| `invalid_setup_token` | `SORTIE_SETUP_TOKEN` has another form than the one above. | Fix the value. |
+| `no_link_address` | `setup-link` has no HTTP port to serve the link. On a new store this holds even with `--base-url`, unless `SORTIE_SETUP_TOKEN` holds a value that was not used before and `--base-url` or `server.public_url` gives the address. On an older store it holds when neither of those two is set. | Start Sortie on a free port first, with `server.port` or `--port`. |
+| `declared_administrator` | You run `auth off` while the `access` declaration makes a service account an administrator. | Remove that binding and restart Sortie. |
 
 When another process holds the database and does not answer commands, the command changes nothing. The message names the database and, when known, the Sortie that holds it. If that Sortie is just starting or stopping, try again. If not, stop it, run the command, and start it again.
 
