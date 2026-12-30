@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/sortie-ai/sortie/internal/storage"
@@ -37,8 +38,24 @@ type User struct {
 
 // Link is a single-use link with which a user sets a password.
 type Link struct {
-	URL       string // a path alone when no public URL is set
-	ExpiresAt time.Time
+	URL       string    // an invite or a reset is a path alone when no public URL is set
+	ExpiresAt time.Time // zero for a setup link that has no time limit
+}
+
+// SetupFile is where the setup token lies for whoever controls the host.
+type SetupFile interface {
+	WriteSetupFile(token string) error
+	RemoveSetupFile() error // nil when there is none
+	SetupFilePath() string
+}
+
+// AccountSettings is what the process contributes to [Accounts].
+type AccountSettings struct {
+	PublicURL   string
+	ListenerURL string // empty without a TCP listener
+	HostSocket  bool
+	SetupFile   SetupFile    // nil keeps no file
+	Logger      *slog.Logger // nil means slog.Default
 }
 
 // Errors of [Accounts].
@@ -54,28 +71,35 @@ var (
 	ErrUserName          = storage.ErrPrincipalName
 	ErrUserNameTaken     = storage.ErrNameTaken
 	ErrLastAdministrator = storage.ErrLastAdministrator
+
+	ErrUnexpectedName        = errors.New("link takes no user name")
+	ErrSetupRequired         = storage.ErrSetupRequired
+	ErrSetupComplete         = storage.ErrSetupComplete
+	ErrDeclaredAdministrator = storage.ErrDeclaredAdministrator
 )
 
 // Accounts signs people in and administers users. It is safe for concurrent
 // use.
 type Accounts struct {
-	reads     AccountStore
-	writes    AccountStore
-	publicURL string
-	slots     chan struct{}
-	now       func() time.Time
+	reads    AccountStore
+	writes   AccountStore
+	settings AccountSettings
+	slots    chan struct{}
+	now      func() time.Time
 }
 
 // NewAccounts returns the identity operations over reads, which must see every
-// committed write, and writes. publicURL is the scheme and host that links
-// start with, or empty.
-func NewAccounts(reads, writes AccountStore, publicURL string) *Accounts {
+// committed write, and writes.
+func NewAccounts(reads, writes AccountStore, settings AccountSettings) *Accounts {
+	if settings.Logger == nil {
+		settings.Logger = slog.Default()
+	}
 	return &Accounts{
-		reads:     reads,
-		writes:    writes,
-		publicURL: publicURL,
-		slots:     make(chan struct{}, hashingSlots),
-		now:       time.Now,
+		reads:    reads,
+		writes:   writes,
+		settings: settings,
+		slots:    make(chan struct{}, hashingSlots),
+		now:      time.Now,
 	}
 }
 
@@ -177,19 +201,25 @@ func (a *Accounts) takeSlot(ctx context.Context) (release func(), err error) {
 	return nil, ErrHashingBusy
 }
 
-// Exchange spends an invite or a reset, sets the password, and starts a
-// session in place of previousSession. It returns ErrLinkNotValid,
+// Exchange spends a setup token, an invite, or a reset, sets the password, and
+// starts a session in place of previousSession. A setup token creates the first
+// administrator under name, and the other links take no name. It returns
+// ErrLinkNotValid, ErrUserName, ErrUserNameTaken, ErrUnexpectedName,
 // ErrPasswordLength, ErrHashingBusy, ErrSessionNotStarted, or a store error.
 // After ErrSessionNotStarted the password is set and the link is spent.
-func (a *Accounts) Exchange(ctx context.Context, token, password, previousSession string) (sessionID string, err error) {
+func (a *Accounts) Exchange(ctx context.Context, token, name, password, previousSession string) (sessionID string, err error) {
 	tokenHash := sha256.Sum256([]byte(token))
 	// Looked up first, so that a made-up token costs no hash and no slot.
-	_, found, err := a.reads.GetSingleUseToken(ctx, tokenHash, a.now())
+	stored, found, err := a.reads.GetSingleUseToken(ctx, tokenHash, a.now())
 	if err != nil {
 		return "", fmt.Errorf("exchange link: %w", err)
 	}
 	if !found {
 		return "", ErrLinkNotValid
+	}
+	isSetup := stored.Purpose == storage.PurposeSetup
+	if err := checkExchangeName(name, isSetup); err != nil {
+		return "", err
 	}
 	if err := checkNewPassword(password); err != nil {
 		return "", err
@@ -199,7 +229,12 @@ func (a *Accounts) Exchange(ctx context.Context, token, password, previousSessio
 		return "", err
 	}
 
-	userID, err := a.writes.ExchangeInvite(ctx, tokenHash, encoded, a.now())
+	var userID string
+	if isSetup {
+		userID, err = a.createFirstAdministrator(ctx, tokenHash, name, encoded)
+	} else {
+		userID, err = a.writes.ExchangeInvite(ctx, tokenHash, encoded, a.now())
+	}
 	if errors.Is(err, storage.ErrTokenSpent) {
 		return "", ErrLinkNotValid
 	}
@@ -211,6 +246,26 @@ func (a *Accounts) Exchange(ctx context.Context, token, password, previousSessio
 		return "", fmt.Errorf("%w: %w", ErrSessionNotStarted, err)
 	}
 	return sessionID, nil
+}
+
+func checkExchangeName(name string, isSetup bool) error {
+	if isSetup {
+		_, err := storage.PrincipalNameKey(name)
+		return err
+	}
+	if name != "" {
+		return ErrUnexpectedName
+	}
+	return nil
+}
+
+func (a *Accounts) createFirstAdministrator(ctx context.Context, tokenHash [sha256.Size]byte, name, passwordHash string) (userID string, err error) {
+	admin := storage.Principal{ID: rand.Text(), Kind: storage.PrincipalUser, Name: name}
+	if err := a.writes.ExchangeSetupToken(ctx, tokenHash, admin, passwordHash, a.now()); err != nil {
+		return "", err
+	}
+	a.removeSetupFile(ctx)
+	return admin.ID, nil
 }
 
 func (a *Accounts) hashInSlot(ctx context.Context, password string) (string, error) {
@@ -266,7 +321,7 @@ func (a *Accounts) Users(ctx context.Context) ([]User, error) {
 }
 
 // CreateUser stores a user without a password. It returns ErrRole,
-// ErrUserName, ErrUserNameTaken, or a store error.
+// ErrUserName, ErrUserNameTaken, ErrSetupRequired, or a store error.
 func (a *Accounts) CreateUser(ctx context.Context, by Principal, name, role string) (User, error) {
 	parsed, ok := ParseRole(role)
 	if !ok {
@@ -280,7 +335,7 @@ func (a *Accounts) CreateUser(ctx context.Context, by Principal, name, role stri
 }
 
 // ChangeRole gives the user that role. It returns ErrRole, ErrUserNotFound,
-// ErrUserDisabled, ErrLastAdministrator, or a store error.
+// ErrUserDisabled, ErrLastAdministrator, ErrSetupRequired, or a store error.
 func (a *Accounts) ChangeRole(ctx context.Context, by Principal, userID, role string) error {
 	if _, ok := ParseRole(role); !ok {
 		return ErrRole
@@ -344,7 +399,7 @@ func (a *Accounts) issueLink(ctx context.Context, by Principal, userID, purpose,
 	if err != nil {
 		return Link{}, fmt.Errorf("issue link: %w", err)
 	}
-	return Link{URL: a.publicURL + path + token, ExpiresAt: stored.ExpiresAt}, nil
+	return Link{URL: a.settings.PublicURL + path + token, ExpiresAt: stored.ExpiresAt}, nil
 }
 
 // findUser returns ErrUserNotFound for a service account too, because the store

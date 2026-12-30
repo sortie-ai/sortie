@@ -17,6 +17,7 @@ import (
 )
 
 const (
+	methodHost         = "host"
 	methodPassword     = "password"
 	methodNetworkTrust = "network_trust"
 	methodAnonymous    = "anonymous"
@@ -52,6 +53,7 @@ type Settings struct {
 var (
 	ErrHostNotAllowed     = errors.New("request host is outside the allowlist")
 	ErrSetupIncomplete    = errors.New("setup is incomplete")
+	ErrNetworkNotTrusted  = errors.New("a caller without a credential is not trusted")
 	ErrCredentialRequired = errors.New("request needs a valid credential")
 )
 
@@ -91,7 +93,7 @@ func NewChain(reads IdentityReader, touches SessionToucher, settings Settings, l
 		now:         time.Now,
 		loggedHosts: make(map[string]struct{}),
 	}
-	c.authenticators = []authenticator{c.session, c.network, c.anonymous}
+	c.authenticators = []authenticator{c.host, c.session, c.network, c.anonymous}
 	return c
 }
 
@@ -99,8 +101,9 @@ func NewChain(reads IdentityReader, touches SessionToucher, settings Settings, l
 // request extends no session. staleCookie says that r carries a session cookie
 // that is no longer good, so the response should clear it, whether or not r is
 // served. It returns ErrHostNotAllowed, ErrSetupIncomplete,
-// ErrCredentialRequired, or a wrapped read error. The result does not say that
-// access admits the principal; check that with [Access.Admits].
+// ErrNetworkNotTrusted, ErrCredentialRequired, or a wrapped read error. The
+// result does not say that access admits the principal; check that with
+// [Access.Admits].
 func (c *Chain) Resolve(r *http.Request, access Access, isAutomatic bool) (p Principal, staleCookie bool, err error) {
 	var state storage.AuthState
 	// The probes are AllowAnyone and, without a session cookie, must answer
@@ -134,6 +137,10 @@ func (c *Chain) Resolve(r *http.Request, access Access, isAutomatic bool) (p Pri
 
 	// A caller that trust would serve elsewhere needs a credential, not setup.
 	if state.Mode == storage.AuthModeOff && !c.settings.TrustNetwork && !state.LegacyTrust {
+		// A setup link is refused once an administrator exists.
+		if state.HasAdministrator {
+			return Principal{}, staleCookie, ErrNetworkNotTrusted
+		}
 		return Principal{}, staleCookie, ErrSetupIncomplete
 	}
 	return Principal{}, staleCookie, ErrCredentialRequired
@@ -165,6 +172,15 @@ func (c *Chain) readState(ctx context.Context) (storage.AuthState, error) {
 		return storage.AuthState{}, fmt.Errorf("read authentication state: %w", err)
 	}
 	return state, nil
+}
+
+// host reads and clears no cookie, so that whatever else the request carries
+// cannot change who the host is.
+func (c *Chain) host(r *http.Request, _ Access, _ storage.AuthState, _ bool) (Principal, bool, error) {
+	if marked, _ := r.Context().Value(hostPeerKey{}).(bool); !marked {
+		return Principal{}, false, nil
+	}
+	return Principal{ID: storage.HostPrincipalID, Role: RoleAdmin, Method: methodHost}, true, nil
 }
 
 func (c *Chain) network(r *http.Request, access Access, state storage.AuthState, _ bool) (Principal, bool, error) {

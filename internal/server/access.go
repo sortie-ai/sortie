@@ -49,8 +49,7 @@ func (s *Server) gate(w http.ResponseWriter, r *http.Request) {
 	}
 	r = r.WithContext(auth.WithPrincipal(r.Context(), principal))
 	if !access.Admits(principal) {
-		s.refuse(w, r, http.StatusForbidden, "insufficient_role",
-			"This action needs the "+requiredRole(access)+" role.")
+		s.refuse(w, r, http.StatusForbidden, "insufficient_role", roleRefusal(access))
 		return
 	}
 	s.mux.ServeHTTP(w, r)
@@ -63,7 +62,10 @@ func (s *Server) refuseUnresolved(w http.ResponseWriter, r *http.Request, err er
 			"Sortie does not serve this Host without a credential. Add the host name to server.allowed_hosts.")
 	case errors.Is(err, auth.ErrSetupIncomplete):
 		s.refuse(w, r, http.StatusUnauthorized, "authentication_required",
-			"Sortie serves this caller only the dashboard page, the health probes, the metrics, sign-in, and the link exchange until setup is complete. Complete setup and give each client a credential, or set server.trust_network: true to serve callers without one. Setup is kept in the store, so a container needs a volume for it.")
+			"Sortie serves this caller only the dashboard page, the health probes, the metrics, sign-in, and the link exchange until setup is complete. Complete setup on the host with the link that sortie admin setup-link prints, or on Windows with the setup token in the setup file, and give each client a credential, or set server.trust_network: true to serve callers without one. Setup is kept in the store, so a container needs a volume for it.")
+	case errors.Is(err, auth.ErrNetworkNotTrusted):
+		s.refuse(w, r, http.StatusUnauthorized, "authentication_required",
+			"This request needs a valid credential, because this store does not serve callers without one. Sign in on the dashboard, send an API token in the Authorization header as a bearer token, or set server.trust_network: true to serve callers without one while authentication is off.")
 	case errors.Is(err, auth.ErrCredentialRequired):
 		s.refuse(w, r, http.StatusUnauthorized, "authentication_required",
 			"This request needs a valid credential. Sign in on the dashboard, or send an API token in the Authorization header as a bearer token.")
@@ -92,6 +94,13 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, status int, code
 		slog.String("code", code),
 	)
 	writeErrorJSON(w, logger, status, code, message)
+}
+
+func roleRefusal(access auth.Access) string {
+	if access == auth.RequireHost {
+		return "This action is open only to sortie admin on the host that runs Sortie."
+	}
+	return "This action needs the " + requiredRole(access) + " role."
 }
 
 func requiredRole(access auth.Access) string {

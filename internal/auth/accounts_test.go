@@ -74,7 +74,7 @@ func TestAccountsBackoff(t *testing.T) {
 				}
 			}
 			now := accountsEpoch
-			accounts := NewAccounts(store, store, "")
+			accounts := NewAccounts(store, store, AccountSettings{})
 			accounts.now = func() time.Time { return now }
 
 			if _, err := accounts.SignIn(ctx, "ada", "not the password of ada", ""); !errors.Is(err, ErrSignInRefused) {
@@ -102,7 +102,7 @@ func TestAccountsHashingSlots(t *testing.T) {
 	t.Parallel()
 
 	store := newAdminStore(t)
-	accounts := NewAccounts(store, store, "")
+	accounts := NewAccounts(store, store, AccountSettings{})
 	for range cap(accounts.slots) {
 		accounts.slots <- struct{}{}
 	}
@@ -117,7 +117,7 @@ func TestAccountsHashingSlots(t *testing.T) {
 	if got := adaPassword(t, store).Failures; got != 0 {
 		t.Errorf("failures of ada after a try without a slot = %d, want 0", got)
 	}
-	if _, err := accounts.Exchange(waittest.Context(t), "made-up", composedPassword, ""); !errors.Is(err, ErrLinkNotValid) {
+	if _, err := accounts.Exchange(waittest.Context(t), "made-up", "", composedPassword, ""); !errors.Is(err, ErrLinkNotValid) {
 		t.Errorf("Exchange(made-up token) with every slot held = %v, want %v", err, ErrLinkNotValid)
 	}
 }

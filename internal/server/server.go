@@ -356,8 +356,9 @@ type Params struct {
 	// Auth resolves the caller of every request. Required.
 	Auth *auth.Chain
 
-	// Accounts carries out sign-in and user administration. When nil, the
-	// routes under /api/v1/auth/ and /api/v1/users are not registered.
+	// Accounts carries out sign-in, user administration, and setup. When nil,
+	// the routes under /api/v1/auth/, /api/v1/users, and /host/ are not
+	// registered.
 	Accounts *auth.Accounts
 
 	// SnapshotFn returns the current runtime state. Called on each
@@ -608,14 +609,7 @@ func New(params Params) *Server {
 	s.handle("/api/v1/{identifier}", auth.RequireViewer, s.routeIssueDetail)
 
 	if params.Accounts != nil {
-		s.handle("/api/v1/auth/sign-in", auth.AllowAnyone, s.routeSignIn)
-		s.handle("/api/v1/auth/exchange", auth.AllowAnyone, s.routeExchange)
-		s.handle("/api/v1/auth/sign-out", auth.RequireCredential, s.routeSignOut)
-		s.handle("/api/v1/users", auth.RequireAdmin, s.routeUsers)
-		s.handle("/api/v1/users/{id}/role", auth.RequireAdmin, s.routeUserRole)
-		s.handle("/api/v1/users/{id}/invite", auth.RequireAdmin, s.routeUserInvite)
-		s.handle("/api/v1/users/{id}/reset", auth.RequireAdmin, s.routeUserReset)
-		s.handle("/api/v1/users/{id}/disable", auth.RequireAdmin, s.routeUserDisable)
+		s.handleIdentityRoutes()
 	}
 
 	if params.MetricsRegistry != nil {
@@ -625,9 +619,7 @@ func New(params Params) *Server {
 		).ServeHTTP)
 	}
 
-	protection := http.NewCrossOriginProtection()
-	protection.SetDenyHandler(http.HandlerFunc(s.crossOriginForbidden))
-	s.handler = protection.Handler(http.HandlerFunc(s.gate))
+	s.handler = s.guarded()
 
 	s.httpServer = &http.Server{
 		Addr:              params.Addr,
@@ -636,10 +628,65 @@ func New(params Params) *Server {
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
 		IdleTimeout:       60 * time.Second,
+		BaseContext:       baseContext,
 	}
 	s.httpServer.RegisterOnShutdown(s.changes.close)
 
 	return s
+}
+
+// handleIdentityRoutes registers what [New] and [HostHandler] both serve, so a
+// command meets the same rules with and without a running server.
+func (s *Server) handleIdentityRoutes() {
+	s.handle("/api/v1/auth/sign-in", auth.AllowAnyone, s.routeSignIn)
+	s.handle("/api/v1/auth/exchange", auth.AllowAnyone, s.routeExchange)
+	s.handle("/api/v1/auth/sign-out", auth.RequireCredential, s.routeSignOut)
+	s.handle("/api/v1/users", auth.RequireAdmin, s.routeUsers)
+	s.handle("/api/v1/users/{id}/role", auth.RequireAdmin, s.routeUserRole)
+	s.handle("/api/v1/users/{id}/invite", auth.RequireAdmin, s.routeUserInvite)
+	s.handle("/api/v1/users/{id}/reset", auth.RequireAdmin, s.routeUserReset)
+	s.handle("/api/v1/users/{id}/disable", auth.RequireAdmin, s.routeUserDisable)
+	s.handle("/host/setup-link", auth.RequireHost, s.routeSetupLink)
+	s.handle("/host/authentication/on", auth.RequireHost, s.routeAuthenticationOn)
+	s.handle("/host/authentication/off", auth.RequireHost, s.routeAuthenticationOff)
+}
+
+func (s *Server) guarded() http.Handler {
+	protection := http.NewCrossOriginProtection()
+	protection.SetDenyHandler(http.HandlerFunc(s.crossOriginForbidden))
+	return protection.Handler(http.HandlerFunc(s.gate))
+}
+
+// HostHandler returns a handler that serves the identity and host routes alone
+// and resolves every request as the host. It is only for a caller that already
+// controls the host, and must never be given a network listener. A nil logger
+// means [slog.Default].
+func HostHandler(chain *auth.Chain, accounts *auth.Accounts, logger *slog.Logger) http.Handler {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	s := &Server{
+		mux:      http.NewServeMux(),
+		access:   make(map[string]auth.Access),
+		chain:    chain,
+		accounts: accounts,
+		logger:   logger,
+	}
+	s.handleIdentityRoutes()
+	handler := s.guarded()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r.WithContext(auth.WithHostPeer(r.Context())))
+	})
+}
+
+// Private, so that only [Server.ServeHost] can mark a connection as the host's.
+type hostListener struct{ net.Listener }
+
+func baseContext(ln net.Listener) context.Context {
+	if _, isHost := ln.(hostListener); isHost {
+		return auth.WithHostPeer(context.Background())
+	}
+	return context.Background()
 }
 
 // Handler returns what the server serves, the cross-origin and access checks
@@ -660,6 +707,13 @@ func (s *Server) ListenAndServe() error {
 // (e.g. to discover the actual port for ephemeral port 0).
 func (s *Server) Serve(ln net.Listener) error {
 	return s.httpServer.Serve(ln)
+}
+
+// ServeHost accepts connections on ln and serves every one of them as the host,
+// so ln must admit no caller but one who controls the host. It blocks as
+// [Server.Serve] does, and [Server.Shutdown] closes both listeners.
+func (s *Server) ServeHost(ln net.Listener) error {
+	return s.httpServer.Serve(hostListener{ln})
 }
 
 // Shutdown gracefully shuts down the server without interrupting

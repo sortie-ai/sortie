@@ -14,6 +14,8 @@ import (
 // longest user name.
 const maxBodyBytes = 8 << 10
 
+const invalidBodyMessage = "The request body must be one JSON object in UTF-8 with only the members this route takes."
+
 // readBody decodes the JSON body of r into dst, which points to a
 // struct of strings. When it refuses the body, it has written the answer and
 // returns false.
@@ -34,8 +36,7 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request, dst any) (ok b
 		return false
 	}
 	if err != nil || !decodeOneValue(body, dst) {
-		s.refuse(w, r, http.StatusBadRequest, "invalid_body",
-			"The request body must be one JSON object in UTF-8 with only the members this route takes.")
+		s.refuse(w, r, http.StatusBadRequest, "invalid_body", invalidBodyMessage)
 		return false
 	}
 	return true

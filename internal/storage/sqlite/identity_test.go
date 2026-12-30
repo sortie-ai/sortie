@@ -111,9 +111,34 @@ func TestIdentityOnlySetupCreatesTheOneFirstAdministrator(t *testing.T) {
 		t.Errorf("SaveRoleBinding(ci, admin) before setup = %v, want %v", err, storage.ErrSetupRequired)
 	}
 
-	token := storage.SingleUseToken{Hash: identityHash("setup"), Purpose: storage.PurposeSetup}
-	if err := s.ReplaceSingleUseToken(ctx, token, identityEpoch, storage.Attribution{}); err != nil {
-		t.Fatalf("ReplaceSingleUseToken(setup) = %v, want nil", err)
+	setupToken := func(label string, expiresAt time.Time, by storage.Attribution) storage.SingleUseToken {
+		t.Helper()
+		token := storage.SingleUseToken{Hash: identityHash(label), Purpose: storage.PurposeSetup, ExpiresAt: expiresAt}
+		if err := s.ReplaceSingleUseToken(ctx, token, identityEpoch, by); err != nil {
+			t.Fatalf("ReplaceSingleUseToken(%q) = %v, want nil", label, err)
+		}
+		return token
+	}
+	assertRefused := func(label string, token storage.SingleUseToken) {
+		t.Helper()
+		if _, found, err := s.GetSingleUseToken(ctx, token.Hash, identityEpoch); err != nil || found {
+			t.Errorf("GetSingleUseToken(%s) = found %t, %v, want found false, nil", label, found, err)
+		}
+		eve := storage.Principal{ID: "eve-id", Name: "eve"}
+		if err := s.ExchangeSetupToken(ctx, token.Hash, eve, argonHash("eve"), identityEpoch); !errors.Is(err, storage.ErrTokenSpent) {
+			t.Errorf("ExchangeSetupToken(%s) = %v, want %v", label, err, storage.ErrTokenSpent)
+		}
+	}
+	byStart := setupToken("start", time.Time{}, storage.Attribution{})
+	byLink := setupToken("link", time.Time{}, host)
+	assertRefused("start token replaced by setup-link", byStart)
+	expired := setupToken("expired", identityEpoch, storage.Attribution{})
+	assertRefused("setup-link token replaced by a start", byLink)
+	assertRefused("expiry equal to now", expired)
+	token := setupToken("setup", identityEpoch.Add(time.Microsecond), host)
+	got, found, err := s.GetSingleUseToken(ctx, token.Hash, identityEpoch)
+	if err != nil || !found || got.Purpose != storage.PurposeSetup || !got.ExpiresAt.Equal(token.ExpiresAt) {
+		t.Errorf("GetSingleUseToken(current) = %+v, %t, %v, want %+v, true, nil", got, found, err, token)
 	}
 	clash := storage.Principal{ID: "clash-id", Name: "TAKEN"}
 	if err := s.ExchangeSetupToken(ctx, token.Hash, clash, argonHash("clash"), identityEpoch); !errors.Is(err, storage.ErrNameTaken) {
@@ -142,6 +167,11 @@ func TestIdentityOnlySetupCreatesTheOneFirstAdministrator(t *testing.T) {
 	if err := s.ReplaceSingleUseToken(ctx, next, identityEpoch, host); !errors.Is(err, storage.ErrSetupComplete) {
 		t.Errorf("ReplaceSingleUseToken(setup) after setup = %v, want %v", err, storage.ErrSetupComplete)
 	}
+	// Only a direct write leaves an unused setup token beside an administrator.
+	if _, err := s.db.ExecContext(ctx, `UPDATE single_use_tokens SET used_at = ''`); err != nil {
+		t.Fatalf("clear used_at = %v, want nil", err)
+	}
+	assertRefused("unused token beside an administrator", token)
 }
 
 func TestIdentityLastAdministratorCannotBeRemoved(t *testing.T) {

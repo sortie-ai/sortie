@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -54,6 +55,26 @@ func (s *Store) Migrate(ctx context.Context) error {
 		if err := s.applyMigrations(ctx, m); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// CheckSchema returns nil only when the store has applied exactly the
+// migrations this binary carries. It writes nothing.
+func (s *Store) CheckSchema(ctx context.Context) error {
+	applied, err := s.appliedVersions(ctx)
+	if err != nil {
+		return fmt.Errorf("check schema: %w", err)
+	}
+	for _, m := range migrations {
+		if _, ok := applied[m.Version]; !ok {
+			return fmt.Errorf("check schema: database lacks migration %d", m.Version)
+		}
+		delete(applied, m.Version)
+	}
+	if len(applied) > 0 {
+		unknown := slices.Min(slices.Collect(maps.Keys(applied)))
+		return fmt.Errorf("check schema: database has migration %d, which this binary does not know", unknown)
 	}
 	return nil
 }

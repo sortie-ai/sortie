@@ -120,6 +120,22 @@ func createForOwner(path string) error {
 	return nil
 }
 
+// ResolveFile returns the file the driver opens for path, with links resolved.
+// create makes a missing file as [Open] does; without it a missing file is an
+// error that wraps [fs.ErrNotExist].
+func ResolveFile(path string, create bool) (string, error) {
+	if create {
+		if err := createForOwner(path); err != nil {
+			return "", fmt.Errorf("create sqlite %q: %w", path, err)
+		}
+	}
+	resolved, err := filepath.EvalSymlinks(databaseFile(path))
+	if err != nil {
+		return "", fmt.Errorf("resolve sqlite %q: %w", path, err)
+	}
+	return resolved, nil
+}
+
 // ExposedFiles returns the files of the database at path, its journal files
 // included, that every local account may read, with links in path resolved. It
 // returns none on Windows, and it never opens a file.
@@ -127,7 +143,7 @@ func ExposedFiles(path string) []string {
 	if runtime.GOOS == "windows" {
 		return nil
 	}
-	resolved, err := filepath.EvalSymlinks(databaseFile(path))
+	resolved, err := ResolveFile(path, false)
 	if err != nil {
 		return nil
 	}

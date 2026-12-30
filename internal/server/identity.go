@@ -17,6 +17,7 @@ type signInRequest struct {
 
 type exchangeRequest struct {
 	Token    string `json:"token"`
+	Name     string `json:"name,omitempty"`
 	Password string `json:"password"`
 }
 
@@ -71,7 +72,13 @@ var identityAnswers = []identityAnswer{
 		cause:   auth.ErrLinkNotValid,
 		status:  http.StatusUnauthorized,
 		code:    "link_not_valid",
-		message: "The link was used, was replaced, or has expired. Ask an administrator for a new one.",
+		message: "The link was used, was replaced, or has expired. Ask an administrator for a new one. While no administrator exists, sortie admin setup-link on the host prints one, or the setup file holds the current token.",
+	},
+	{
+		cause:   auth.ErrUnexpectedName,
+		status:  http.StatusBadRequest,
+		code:    "invalid_body",
+		message: invalidBodyMessage,
 	},
 	{
 		cause:   auth.ErrPasswordLength,
@@ -120,6 +127,36 @@ var identityAnswers = []identityAnswer{
 		status:  http.StatusConflict,
 		code:    "last_administrator",
 		message: "This is the only administrator. Make another user an administrator first.",
+	},
+	{
+		cause:   auth.ErrSetupRequired,
+		status:  http.StatusConflict,
+		code:    "setup_required",
+		message: "No administrator exists. sortie admin setup-link prints the link that creates one and turns authentication on, or says what it needs first.",
+	},
+	{
+		cause:   auth.ErrSetupComplete,
+		status:  http.StatusConflict,
+		code:    "setup_complete",
+		message: "An administrator exists. For one who cannot sign in, sortie admin user reset NAME prints a link.",
+	},
+	{
+		cause:   auth.ErrSetupTokenForm,
+		status:  http.StatusBadRequest,
+		code:    "invalid_setup_token",
+		message: "SORTIE_SETUP_TOKEN needs 32 to 256 characters from A-Z, a-z, 0-9, and -._+/=.",
+	},
+	{
+		cause:   auth.ErrNoLinkAddress,
+		status:  http.StatusConflict,
+		code:    "no_link_address",
+		message: "Sortie serves no HTTP port, so nobody could open the link. Start it on a free port first, with server.port or --port.",
+	},
+	{
+		cause:   auth.ErrDeclaredAdministrator,
+		status:  http.StatusConflict,
+		code:    "declared_administrator",
+		message: "The access declaration makes a service account an administrator. Remove that binding and restart Sortie first.",
 	},
 }
 
@@ -182,7 +219,7 @@ func (s *Server) routeExchange(w http.ResponseWriter, r *http.Request) {
 	if !s.readBody(w, r, &body) {
 		return
 	}
-	sessionID, err := s.accounts.Exchange(r.Context(), body.Token, body.Password, s.chain.SessionID(r))
+	sessionID, err := s.accounts.Exchange(r.Context(), body.Token, body.Name, body.Password, s.chain.SessionID(r))
 	if err != nil {
 		s.identityError(w, r, err)
 		return

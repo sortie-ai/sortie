@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/sortie-ai/sortie/internal/workspacekit"
 )
 
 // unsafeChars matches any character not in the allowed set for
@@ -220,9 +222,10 @@ func Ensure(root, identifier string) (EnsureResult, error) {
 }
 
 // ListWorkspaceKeys returns the names of direct child directories
-// under root. Non-directory entries and symlinks are skipped. Returns
-// an empty slice (not nil) if root does not exist or contains no
-// directories.
+// under root. Non-directory entries, symlinks, and the reserved
+// [workspacekit.SortieDir] directory, which sits beside a database kept in
+// root, are skipped. Returns an empty slice (not nil) if root does not exist
+// or contains no directories.
 //
 // This function does not validate or reverse-map keys to identifiers;
 // callers are responsible for matching keys against known issue
@@ -265,7 +268,7 @@ func ListWorkspaceKeys(root string) ([]string, error) {
 			}
 			return nil, statErr
 		}
-		if fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
+		if fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 && entry.Name() != workspacekit.SortieDir {
 			keys = append(keys, entry.Name())
 		}
 	}

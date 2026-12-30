@@ -1,0 +1,625 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/sortie-ai/sortie/internal/auth"
+	"github.com/sortie-ai/sortie/internal/config"
+	"github.com/sortie-ai/sortie/internal/hostaccess"
+	"github.com/sortie-ai/sortie/internal/logging"
+	"github.com/sortie-ai/sortie/internal/server"
+	"github.com/sortie-ai/sortie/internal/storage"
+	"github.com/sortie-ai/sortie/internal/storage/sqlite"
+)
+
+// A variable, so that a test can shorten it.
+var adminSlowNotice = 2 * time.Second
+
+type adminCommand struct {
+	takesName    bool
+	takesRole    bool
+	takesBaseURL bool
+	run          func(context.Context, *adminCall) error
+}
+
+var adminCommands = map[string]adminCommand{
+	"setup-link":    {takesBaseURL: true, run: adminSetupLink},
+	"auth on":       {run: adminAuthOn},
+	"auth off":      {run: adminAuthOff},
+	"user list":     {run: adminUserList},
+	"user create":   {takesName: true, takesRole: true, run: adminUserCreate},
+	"user set-role": {takesName: true, takesRole: true, run: adminUserSetRole},
+	"user disable":  {takesName: true, run: adminUserDisable},
+	"user invite":   {takesName: true, run: adminUserInvite},
+	"user reset":    {takesName: true, run: adminUserReset},
+}
+
+type adminCall struct {
+	command      string
+	name         string
+	role         string
+	baseURL      string
+	workflowPath string
+	stdout       io.Writer
+	stderr       io.Writer
+
+	api       *adminAPI
+	setupFile string
+	// assumedAddress reports that a setup link takes its address from the
+	// workflow file, which the flags of the next start may override.
+	assumedAddress bool
+}
+
+type adminRefusal string
+
+func (r adminRefusal) Error() string { return string(r) }
+
+func refusef(format string, args ...any) error {
+	return adminRefusal("sortie admin: " + fmt.Sprintf(format, args...))
+}
+
+func runAdmin(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if containsHelpFlag(args) {
+		printAdminHelp(stdout)
+		return 0
+	}
+	call := &adminCall{stdout: stdout, stderr: stderr}
+	command, rest, ok := call.lookUpCommand(args)
+	if !ok {
+		printAdminHelp(stderr)
+		return 1
+	}
+
+	err := call.execute(ctx, command, rest)
+	var refusal adminRefusal
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, flag.ErrHelp):
+		printAdminHelp(stdout)
+		return 0
+	// An interrupt before any request ends the command without a word.
+	case errors.Is(err, context.Canceled):
+	case errors.As(err, &refusal):
+		fmt.Fprintln(stderr, refusal) //nolint:errcheck // stderr write failure is unrecoverable
+	default:
+		fmt.Fprintf(stderr, "sortie admin: %s\n", err) //nolint:errcheck // stderr write failure is unrecoverable
+	}
+	return 1
+}
+
+func (c *adminCall) lookUpCommand(args []string) (command adminCommand, rest []string, ok bool) {
+	for words := 1; words <= min(2, len(args)); words++ {
+		name := strings.Join(args[:words], " ")
+		if command, ok = adminCommands[name]; ok {
+			c.command = name
+			return command, args[words:], true
+		}
+	}
+	return adminCommand{}, nil, false
+}
+
+func (c *adminCall) execute(ctx context.Context, command adminCommand, args []string) error {
+	if err := c.parse(command, args); err != nil {
+		return err
+	}
+	_, cfg, dbPath, err := loadStoreConfig(c.workflowPath)
+	if err != nil {
+		return err
+	}
+	serverSection := cfg.ExtensionSection("server")
+	settings, err := resolveServerAuth(serverSection)
+	if err != nil {
+		return err
+	}
+	disconnect, err := c.connect(ctx, dbPath, settings, serverSection)
+	if err != nil {
+		return err
+	}
+	defer disconnect()
+
+	return command.run(ctx, c)
+}
+
+func (c *adminCall) parse(command adminCommand, args []string) error {
+	flags := flag.NewFlagSet("sortie admin "+c.command, flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	envFile := flags.String("env-file", "", "Path to .env file for config overrides")
+	var baseURL string
+	if command.takesRole {
+		flags.StringVar(&c.role, "role", "", "viewer, operator, or admin")
+	}
+	if command.takesBaseURL {
+		flags.StringVar(&baseURL, "base-url", "", "Address people use to reach Sortie")
+	}
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+
+	positional := flags.Args()
+	if command.takesName {
+		if len(positional) == 0 {
+			return refusef("%s needs a NAME.", c.command)
+		}
+		c.name, positional = positional[0], positional[1:]
+	}
+	path, err := resolveWorkflowPath(positional)
+	if err != nil {
+		return err
+	}
+	c.workflowPath = path
+
+	if baseURL != "" {
+		origin, _, ok := parsePublicURL(baseURL)
+		if !ok {
+			return refusef("--base-url: expected an absolute http or https URL with a host.")
+		}
+		c.baseURL = origin
+	}
+	if *envFile != "" {
+		config.SetDotEnvPath(*envFile)
+	}
+	return nil
+}
+
+func (c *adminCall) connect(ctx context.Context, dbPath string, settings auth.Settings, serverSection map[string]any) (disconnect func(), err error) {
+	file, err := sqlite.ResolveFile(dbPath, false)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, refusef("there is no database at %s, so nothing changed. Start Sortie once to create it.", dbPath)
+	case errors.Is(err, fs.ErrPermission):
+		return nil, refusef("no permission to open the database at %s, so nothing changed. Run this command as the account that runs Sortie, or as root.", dbPath)
+	case err != nil:
+		return nil, refusef("could not open the database at %s, so nothing changed: %s", dbPath, err)
+	}
+
+	dir := hostaccess.DirFor(file)
+	c.setupFile = dir.SetupFilePath()
+	probe, err := dir.Dial(ctx)
+	switch {
+	case err == nil:
+		return c.useSocket(dir, probe), nil
+	case errors.Is(err, errors.ErrUnsupported):
+	case errors.Is(err, hostaccess.ErrNoSocket):
+		if c.command == "auth off" {
+			return nil, refusef("turning authentication off needs Sortie running, and nothing answers on its host socket, so nothing changed. Start Sortie and run this command again. If it already runs, its log says when the host socket is unavailable.")
+		}
+	default:
+		return nil, socketRefusal(ctx, err)
+	}
+
+	logger := logging.Setup(c.stderr, slog.LevelError, logging.FormatText)
+	ownership, err := ownStore(ctx, file, nil, storeLockWait, logger)
+	if _, held := errors.AsType[*hostaccess.HeldError](err); held {
+		// The holder may have been a Sortie that had not opened its socket yet.
+		probe, dialErr := dir.Dial(ctx)
+		switch {
+		case dialErr == nil:
+			return c.useSocket(dir, probe), nil
+		case !errors.Is(dialErr, hostaccess.ErrNoSocket) && !errors.Is(dialErr, errors.ErrUnsupported):
+			return nil, socketRefusal(ctx, dialErr)
+		}
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, adminRefusal(commandRefusal(file, c.command == "setup-link", err))
+	}
+
+	closeStore, err := c.useStore(ctx, file, settings, serverSection, logger)
+	if err != nil {
+		ownership.Release()
+		return nil, err
+	}
+	return func() {
+		closeStore()
+		ownership.Release()
+	}, nil
+}
+
+func socketRefusal(ctx context.Context, err error) error {
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.Is(err, fs.ErrPermission):
+		return refusef("no permission to reach the running Sortie, so nothing changed: %s. Run this command as the account that runs Sortie, or as root.", err)
+	default:
+		return refusef("cannot tell whether Sortie is running, so nothing changed: %s", err)
+	}
+}
+
+// useStore needs a process that owns the database file.
+func (c *adminCall) useStore(ctx context.Context, file string, settings auth.Settings, serverSection map[string]any, logger *slog.Logger) (closeStore func(), err error) {
+	port, listens, err := resolveServerPort(0, false, serverSection)
+	if err != nil {
+		return nil, err
+	}
+	host, err := resolveServerHost("", false, serverSection)
+	if err != nil {
+		return nil, err
+	}
+	accountSettings := auth.AccountSettings{
+		PublicURL: settings.PublicURL,
+		SetupFile: hostaccess.DirFor(file),
+		Logger:    logger,
+	}
+	if listens {
+		accountSettings.ListenerURL = listenerURL(host, port)
+	}
+
+	store, err := sqlite.Open(ctx, file)
+	if err != nil {
+		return nil, refusef("could not open the database at %s, so nothing changed: %s", file, err)
+	}
+	closeStore = func() {
+		_ = store.Close() //nolint:errcheck // every change is committed before this
+	}
+	if err := store.CheckSchema(ctx); err != nil {
+		closeStore()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, refusef("the database at %s is not ready for this release of Sortie, so nothing changed. Start this release of Sortie once, then run this command again.", file)
+	}
+
+	chain := auth.NewChain(store, store, settings, logger)
+	accounts := auth.NewAccounts(store, store, accountSettings)
+	c.api = &adminAPI{client: &http.Client{Transport: handlerTransport{server.HostHandler(chain, accounts, logger)}}}
+	c.assumedAddress = c.baseURL == "" && settings.PublicURL == ""
+	return closeStore, nil
+}
+
+type adminAPI struct {
+	client *http.Client
+	remote bool
+}
+
+func (c *adminCall) useSocket(dir hostaccess.Dir, probe net.Conn) (disconnect func()) {
+	unused := make(chan net.Conn, 1)
+	unused <- probe
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		select {
+		case conn := <-unused:
+			return conn, nil
+		default:
+			return dir.Dial(ctx)
+		}
+	}}
+	c.api = &adminAPI{client: &http.Client{Transport: transport}, remote: true}
+
+	return func() {
+		transport.CloseIdleConnections()
+		select {
+		case conn := <-unused:
+			_ = conn.Close() //nolint:errcheck // nothing was sent on it
+		default:
+		}
+	}
+}
+
+type handlerTransport struct{ handler http.Handler }
+
+func (t handlerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	served := r.Clone(r.Context())
+	if served.Body == nil {
+		served.Body = http.NoBody
+	}
+	defer served.Body.Close() //nolint:errcheck // the body is held in memory
+
+	answer := &handlerAnswer{header: make(http.Header), status: http.StatusOK}
+	t.handler.ServeHTTP(answer, served)
+	return &http.Response{
+		StatusCode: answer.status,
+		Header:     answer.header,
+		Body:       io.NopCloser(&answer.body),
+		Request:    r,
+	}, nil
+}
+
+type handlerAnswer struct {
+	header http.Header
+	status int
+	body   bytes.Buffer
+}
+
+func (a *handlerAnswer) Header() http.Header         { return a.header }
+func (a *handlerAnswer) WriteHeader(status int)      { a.status = status }
+func (a *handlerAnswer) Write(p []byte) (int, error) { return a.body.Write(p) }
+
+func (c *adminCall) send(ctx context.Context, method, path string, in, out any) error {
+	var body io.Reader
+	if in != nil {
+		encoded, err := json.Marshal(in)
+		if err != nil {
+			return fmt.Errorf("encode request: %w", err)
+		}
+		body = bytes.NewReader(encoded)
+	}
+	// Every rule on the Host of a request admits localhost.
+	request, err := http.NewRequestWithContext(ctx, method, "http://localhost"+path, body)
+	if err != nil {
+		return fmt.Errorf("build request: %w", err)
+	}
+	if in != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
+
+	response, err := c.await(request)
+	if err != nil {
+		return unanswered(ctx, method, err)
+	}
+	defer response.Body.Close() //nolint:errcheck // the body is read in full below
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		return unanswered(ctx, method, err)
+	}
+
+	if response.StatusCode >= http.StatusMultipleChoices {
+		var envelope struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if json.Unmarshal(answer, &envelope) != nil || envelope.Error.Message == "" {
+			return refusef("Sortie answered with status %d.", response.StatusCode)
+		}
+		return refusef("%s", envelope.Error.Message)
+	}
+	if out == nil {
+		return nil
+	}
+	if err := json.Unmarshal(answer, out); err != nil {
+		return fmt.Errorf("read the answer of Sortie: %w", err)
+	}
+	return nil
+}
+
+// await has no time limit, because a start can run hooks and call the tracker
+// for minutes before it answers on its socket.
+func (c *adminCall) await(request *http.Request) (*http.Response, error) {
+	if !c.api.remote {
+		return c.api.client.Do(request)
+	}
+
+	type outcome struct {
+		response *http.Response
+		err      error
+	}
+	answered := make(chan outcome, 1)
+	go func() {
+		response, err := c.api.client.Do(request) //nolint:bodyclose // the receiver closes it
+		answered <- outcome{response, err}
+	}()
+	notice := time.After(adminSlowNotice)
+	for {
+		select {
+		case got := <-answered:
+			return got.response, got.err
+		case <-notice:
+			c.note("sortie admin: Sortie has not answered yet, as during a start. Still waiting; press Ctrl-C to stop.")
+		}
+	}
+}
+
+func unanswered(ctx context.Context, method string, cause error) error {
+	if sent, ok := errors.AsType[*url.Error](cause); ok {
+		cause = sent.Err
+	}
+	reason := "the connection to Sortie broke before it answered: " + cause.Error()
+	if ctx.Err() != nil {
+		reason = "interrupted before Sortie answered"
+	}
+	if method == http.MethodGet {
+		return refusef("%s. Nothing changed.", reason)
+	}
+	return refusef("%s. The change may have happened or may still happen, and repeating the command is safe.", reason)
+}
+
+func (c *adminCall) print(format string, args ...any) {
+	fmt.Fprintf(c.stdout, format+"\n", args...) //nolint:errcheck // stdout write failure is unrecoverable
+}
+
+func (c *adminCall) note(format string, args ...any) {
+	fmt.Fprintf(c.stderr, format+"\n", args...) //nolint:errcheck // stderr write failure is unrecoverable
+}
+
+type adminLink struct {
+	Link      string     `json:"link"`
+	ExpiresAt *time.Time `json:"expires_at"` // nil on a setup link without a time limit
+}
+
+// The link stands alone on standard output, so that a script can capture it.
+func (c *adminCall) printLink(link string, lifetime ...string) {
+	c.print("%s", link)
+	for _, sentence := range lifetime {
+		c.note("%s", sentence)
+	}
+	c.note("It works once, and only while Sortie serves its HTTP port.")
+	if strings.HasPrefix(link, "/") {
+		c.note("This is a path alone. Put the address people use to reach Sortie in front of it, or set server.public_url.")
+	}
+}
+
+func worksUntil(expiresAt time.Time) string {
+	return "The link works until " + expiresAt.Format(time.RFC3339) + "."
+}
+
+func adminSetupLink(ctx context.Context, c *adminCall) error {
+	chosen := os.Getenv(setupTokenEnv)
+	request := struct {
+		Token   string `json:"token,omitempty"`
+		BaseURL string `json:"base_url,omitempty"`
+	}{Token: chosen, BaseURL: c.baseURL}
+	var issued adminLink
+	if err := c.send(ctx, http.MethodPost, "/host/setup-link", request, &issued); err != nil {
+		return err
+	}
+
+	_, token, _ := strings.Cut(issued.Link, "#")
+	var lifetime []string
+	if issued.ExpiresAt != nil {
+		lifetime = append(lifetime, worksUntil(*issued.ExpiresAt))
+	} else {
+		lifetime = append(lifetime, "The link works until Sortie starts again. After that, take the token from "+c.setupFile+
+			", where the next start with an HTTP port writes it, and put it after the # instead.")
+		if token == chosen {
+			lifetime = append(lifetime, "A start that reads the same "+setupTokenEnv+" keeps this link.")
+		}
+	}
+	c.printLink(issued.Link, lifetime...)
+
+	c.note("It replaces the setup link before it.")
+	if chosen != "" && token != chosen {
+		c.note("warning: %s was used before, so this link carries another token.", setupTokenEnv)
+	}
+	if c.assumedAddress {
+		c.note("The address in the link comes from the workflow file. If Sortie starts with another host or port, pass --base-url.")
+	}
+	return nil
+}
+
+func adminAuthOn(ctx context.Context, c *adminCall) error {
+	if err := c.send(ctx, http.MethodPost, "/host/authentication/on", nil, nil); err != nil {
+		return err
+	}
+	c.print("Authentication is on.")
+	return nil
+}
+
+func adminAuthOff(ctx context.Context, c *adminCall) error {
+	if err := c.send(ctx, http.MethodPost, "/host/authentication/off", nil, nil); err != nil {
+		return err
+	}
+	c.print("Authentication is off.")
+	c.note("Callers without a credential are now served only if the database is older than authentication, or with server.trust_network: true.")
+	return nil
+}
+
+type adminUser struct {
+	ID       string  `json:"id"`
+	Name     string  `json:"name"`
+	Role     *string `json:"role"`
+	Disabled bool    `json:"disabled"`
+}
+
+func (c *adminCall) users(ctx context.Context) ([]adminUser, error) {
+	var listed struct {
+		Users []adminUser `json:"users"`
+	}
+	if err := c.send(ctx, http.MethodGet, "/api/v1/users", nil, &listed); err != nil {
+		return nil, err
+	}
+	return listed.Users, nil
+}
+
+func (c *adminCall) namedUser(ctx context.Context) (adminUser, error) {
+	users, err := c.users(ctx)
+	if err != nil {
+		return adminUser{}, err
+	}
+	if wanted, err := storage.PrincipalNameKey(c.name); err == nil {
+		for _, user := range users {
+			if key, err := storage.PrincipalNameKey(user.Name); err == nil && key == wanted {
+				return user, nil
+			}
+		}
+	}
+	return adminUser{}, refusef("no user is named %q, so nothing changed.", c.name)
+}
+
+func (c *adminCall) sendForUser(ctx context.Context, action string, in, out any) (adminUser, error) {
+	user, err := c.namedUser(ctx)
+	if err != nil {
+		return adminUser{}, err
+	}
+	path := "/api/v1/users/" + url.PathEscape(user.ID) + "/" + action
+	return user, c.send(ctx, http.MethodPost, path, in, out)
+}
+
+func adminUserList(ctx context.Context, c *adminCall) error {
+	users, err := c.users(ctx)
+	if err != nil {
+		return err
+	}
+	table := tabwriter.NewWriter(c.stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(table, "NAME\tROLE\tSTATE") //nolint:errcheck // stdout write failure is unrecoverable
+	for _, user := range users {
+		role, state := "none", "enabled"
+		if user.Role != nil {
+			role = *user.Role
+		}
+		if user.Disabled {
+			state = "disabled"
+		}
+		fmt.Fprintf(table, "%s\t%s\t%s\n", user.Name, role, state) //nolint:errcheck // stdout write failure is unrecoverable
+	}
+	return table.Flush()
+}
+
+type adminRoleRequest struct {
+	Role string `json:"role"`
+}
+
+func adminUserCreate(ctx context.Context, c *adminCall) error {
+	request := struct {
+		Name string `json:"name"`
+		Role string `json:"role"`
+	}{Name: c.name, Role: c.role}
+	var created adminUser
+	if err := c.send(ctx, http.MethodPost, "/api/v1/users", request, &created); err != nil {
+		return err
+	}
+	c.print("%s has the role %s.", created.Name, c.role)
+	return nil
+}
+
+func adminUserSetRole(ctx context.Context, c *adminCall) error {
+	user, err := c.sendForUser(ctx, "role", adminRoleRequest{Role: c.role}, nil)
+	if err != nil {
+		return err
+	}
+	c.print("%s has the role %s.", user.Name, c.role)
+	return nil
+}
+
+func adminUserDisable(ctx context.Context, c *adminCall) error {
+	user, err := c.sendForUser(ctx, "disable", nil, nil)
+	if err != nil {
+		return err
+	}
+	c.print("%s is disabled.", user.Name)
+	return nil
+}
+
+func adminUserInvite(ctx context.Context, c *adminCall) error {
+	return c.issueUserLink(ctx, "invite")
+}
+
+func adminUserReset(ctx context.Context, c *adminCall) error {
+	return c.issueUserLink(ctx, "reset")
+}
+
+func (c *adminCall) issueUserLink(ctx context.Context, action string) error {
+	var issued adminLink
+	if _, err := c.sendForUser(ctx, action, nil, &issued); err != nil {
+		return err
+	}
+	c.printLink(issued.Link, worksUntil(*issued.ExpiresAt))
+	return nil
+}

@@ -62,6 +62,12 @@ var workflowAdvisories workflow.AdvisoryFunc = func(cfg config.ServiceConfig) []
 	return append(advisories, route.TemplateAdvisories(cfg.Notifications.Backends, registry.Notifiers)...)
 }
 
+// A variable, so that a test can answer for a writer that is no terminal.
+var isTerminal = func(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	return ok && isTerminalFile(f)
+}
+
 type bootParams struct {
 	args   []string
 	stdout io.Writer
@@ -104,6 +110,9 @@ func boot(ctx context.Context, p bootParams) (bootResult, int) {
 	}
 	if len(p.args) > 0 && p.args[0] == "stats" {
 		return bootResult{}, runStats(ctx, p.args[1:], p.stdout, p.stderr)
+	}
+	if len(p.args) > 0 && p.args[0] == "admin" {
+		return bootResult{}, runAdmin(ctx, p.args[1:], p.stdout, p.stderr)
 	}
 	if len(p.args) > 0 && p.args[0] == "mcp-server" {
 		return bootResult{}, runMCPServer(ctx, p.args[1:], p.stdout, p.stderr)

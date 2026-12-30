@@ -213,6 +213,7 @@ export interface ErrorResponse {
 
 export interface ExchangeRequest {
   token: string;
+  name?: string;
   password: string;
 }
 

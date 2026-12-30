@@ -35,6 +35,9 @@ codecov.yml
 .sortie.db-shm
 .sortie.db-wal
 
+# A build beside a live instance must not copy its setup token.
+**/.sortie/
+
 # Build tools and configs
 .tool-versions
 Makefile

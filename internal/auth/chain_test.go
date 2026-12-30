@@ -111,11 +111,13 @@ func TestChainResolve(t *testing.T) {
 		anyone     = outcome{principal: Principal{Method: "anonymous"}}
 		badHost    = outcome{err: ErrHostNotAllowed}
 		setup      = outcome{err: ErrSetupIncomplete}
+		untrusted  = outcome{err: ErrNetworkNotTrusted}
 		credential = outcome{err: ErrCredentialRequired}
 	)
 	off := storage.AuthState{Mode: storage.AuthModeOff}
 	legacy := storage.AuthState{Mode: storage.AuthModeOff, LegacyTrust: true}
 	turnedOn := storage.AuthState{Mode: storage.AuthModeOn, LegacyTrust: true}
+	turnedOff := storage.AuthState{Mode: storage.AuthModeOff, HasAdministrator: true}
 
 	configs := []struct {
 		name     string
@@ -125,6 +127,7 @@ func TestChainResolve(t *testing.T) {
 		required byHost
 	}{
 		{"fresh store", off, Settings{}, byHost{scraper, badHost}, byHost{setup, setup}},
+		{"administrator with mode off", turnedOff, Settings{}, byHost{scraper, badHost}, byHost{untrusted, untrusted}},
 		{"trust_network", off, Settings{TrustNetwork: true}, byHost{network, badHost}, byHost{network, badHost}},
 		{"legacy marker", legacy, Settings{}, byHost{network, network}, byHost{network, network}},
 		{"legacy marker with allowed_hosts", legacy, Settings{AllowedHostsSet: true}, byHost{network, badHost}, byHost{network, badHost}},
@@ -180,6 +183,34 @@ func TestChainResolve(t *testing.T) {
 					}
 				})
 			}
+		}
+	}
+}
+
+func TestChainResolveHostPeer(t *testing.T) {
+	t.Parallel()
+
+	states := &countingStates{}
+	chain := NewChain(states, states, Settings{}, slog.New(slog.DiscardHandler))
+	r := requestFor("localhost:7678")
+	r.AddCookie(&http.Cookie{Name: "sortie_session_7678", Value: "session-id"})
+
+	got, staleCookie, err := chain.Resolve(r.WithContext(WithHostPeer(r.Context())), AllowAnyone, false)
+
+	want := Principal{ID: "host", Role: RoleAdmin, Method: "host"}
+	if got != want || staleCookie || err != nil || states.reads != 0 {
+		t.Errorf("Resolve(host peer with a cookie) = %+v, stale %t, %v with %d store reads, want %+v, stale false, nil with 0", got, staleCookie, err, states.reads, want)
+	}
+	for _, tt := range []struct {
+		principal Principal
+		want      bool
+	}{
+		{got, true},
+		{Principal{ID: "network", Role: RoleOperator, Method: "network_trust"}, false},
+		{Principal{ID: "ada-id", Role: RoleAdmin, Method: "password"}, false},
+	} {
+		if admitted := RequireHost.Admits(tt.principal); admitted != tt.want {
+			t.Errorf("RequireHost.Admits(%+v) = %t, want %t", tt.principal, admitted, tt.want)
 		}
 	}
 }

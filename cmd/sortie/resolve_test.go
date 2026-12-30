@@ -970,6 +970,7 @@ func TestResolveServerAuth(t *testing.T) {
 		wantField string
 		want      auth.Settings
 	}{
+		{name: "data_dir", section: map[string]any{"data_dir": "/var/lib/sortie"}, wantField: "server.data_dir"},
 		{name: "trust_network string", section: map[string]any{"trust_network": "true"}, wantField: "server.trust_network"},
 		{name: "trust_network number", section: map[string]any{"trust_network": 1}, wantField: "server.trust_network"},
 		{name: "allowed_hosts not a list", section: map[string]any{"allowed_hosts": "sortie.example.com"}, wantField: "server.allowed_hosts"},

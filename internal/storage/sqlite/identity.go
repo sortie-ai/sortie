@@ -50,13 +50,20 @@ func checkWrite(at time.Time, by storage.Attribution) error {
 	return nil
 }
 
+// administratorExists takes storage.RootScopeID and storage.RoleAdmin.
+const administratorExists = `EXISTS (SELECT 1 FROM principals p
+	JOIN role_bindings b ON b.principal_id = p.id
+	WHERE p.disabled_at = '' AND b.scope_id = ? AND b.role = ?)`
+
 // GetAuthState implements [storage.IdentityStore].
 func (s *Store) GetAuthState(ctx context.Context) (storage.AuthState, error) {
 	var state storage.AuthState
 	var digest string
 	if err := s.db.QueryRowContext(ctx,
-		`SELECT mode, legacy_trust, access_revision, access_digest FROM auth_state WHERE id = 1`,
-	).Scan(&state.Mode, &state.LegacyTrust, &state.AccessRevision, &digest); err != nil {
+		`SELECT mode, legacy_trust, access_revision, access_digest, `+administratorExists+`
+		FROM auth_state WHERE id = 1`,
+		storage.RootScopeID, storage.RoleAdmin,
+	).Scan(&state.Mode, &state.LegacyTrust, &state.AccessRevision, &digest, &state.HasAdministrator); err != nil {
 		return storage.AuthState{}, fmt.Errorf("get auth state: %w", err)
 	}
 	if digest != "" {
@@ -67,6 +74,77 @@ func (s *Store) GetAuthState(ctx context.Context) (storage.AuthState, error) {
 		copy(state.AccessDigest[:], raw)
 	}
 	return state, nil
+}
+
+// SetAuthMode implements [storage.IdentityStore].
+func (s *Store) SetAuthMode(ctx context.Context, mode string, at time.Time, by storage.Attribution) error {
+	fail := func(err error) error {
+		return fmt.Errorf("set authentication mode %q: %w", mode, err)
+	}
+
+	if err := checkWrite(at, by); err != nil {
+		return fail(err)
+	}
+	if mode != storage.AuthModeOn && mode != storage.AuthModeOff {
+		return fail(errors.New("unknown authentication mode"))
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fail(err)
+	}
+	defer tx.Rollback() //nolint:errcheck // rollback on error path; no-op after commit
+
+	var stored string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT mode FROM auth_state WHERE id = 1`).Scan(&stored); err != nil {
+		return fail(err)
+	}
+	if stored == mode {
+		return nil
+	}
+
+	switch mode {
+	case storage.AuthModeOn:
+		administrators, err := otherAdministrators(ctx, tx, "")
+		if err != nil {
+			return fail(err)
+		}
+		if administrators == 0 {
+			return fail(storage.ErrSetupRequired)
+		}
+	case storage.AuthModeOff:
+		var declared bool
+		if err := tx.QueryRowContext(ctx,
+			`SELECT EXISTS (SELECT 1 FROM principals p
+				JOIN role_bindings b ON b.principal_id = p.id
+				WHERE p.disabled_at = '' AND b.scope_id = ? AND b.role = ? AND b.declared <> 0)`,
+			storage.RootScopeID, storage.RoleAdmin,
+		).Scan(&declared); err != nil {
+			return fail(fmt.Errorf("check declared administrator: %w", err))
+		}
+		if declared {
+			return fail(storage.ErrDeclaredAdministrator)
+		}
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE auth_state SET mode = ? WHERE id = 1`, mode); err != nil {
+		return fail(err)
+	}
+	if err := appendAuditEvent(ctx, tx, storage.AuditEvent{
+		At:          at,
+		Attribution: by,
+		Action:      storage.AuditAuthModeChanged,
+		Detail:      mode,
+	}); err != nil {
+		return fail(err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fail(err)
+	}
+	return nil
 }
 
 // GetPrincipal implements [storage.IdentityStore].

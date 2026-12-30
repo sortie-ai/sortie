@@ -619,6 +619,18 @@ func writeStatsWarnings(stderr io.Writer, warnings []string) {
 	}
 }
 
+func loadStoreConfig(path string) (wf workflow.Workflow, cfg config.ServiceConfig, dbPath string, err error) {
+	wf, err = workflow.Load(path)
+	if err != nil {
+		return workflow.Workflow{}, config.ServiceConfig{}, "", err
+	}
+	cfg, err = config.NewServiceConfig(wf.Config, config.WithLiteralSettings(registry.LiteralSettingsOf))
+	if err != nil {
+		return workflow.Workflow{}, config.ServiceConfig{}, "", err
+	}
+	return wf, cfg, resolveDBPath(cfg.DBPath, filepath.Dir(path)), nil
+}
+
 // runStats implements the "sortie stats" subcommand: it opens the
 // database read-only, aggregates run_history over the requested range,
 // and renders the result to stdout in text or JSON form.
@@ -670,12 +682,7 @@ func runStats(ctx context.Context, args []string, stdout io.Writer, stderr io.Wr
 		return 1
 	}
 
-	wf, err := workflow.Load(path)
-	if err != nil {
-		emitDiags(stdout, stderr, "text", mapManagerError(err), nil, nil)
-		return 1
-	}
-	cfg, err := config.NewServiceConfig(wf.Config, config.WithLiteralSettings(registry.LiteralSettingsOf))
+	wf, cfg, dbPath, err := loadStoreConfig(path)
 	if err != nil {
 		emitDiags(stdout, stderr, "text", mapManagerError(err), nil, nil)
 		return 1
@@ -686,8 +693,6 @@ func runStats(ctx context.Context, args []string, stdout io.Writer, stderr io.Wr
 		emitDiags(stdout, stderr, "text", mapManagerError(err), nil, nil)
 		return 1
 	}
-
-	dbPath := resolveDBPath(cfg.DBPath, filepath.Dir(path))
 
 	src := statsSource{
 		dbPath:       dbPath,
