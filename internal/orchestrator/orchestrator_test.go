@@ -2176,6 +2176,7 @@ func TestMakeWorkerFn(t *testing.T) {
 			AgentAdapter:    agent,
 			WorkflowManager: wm,
 			Store:           &stubStore{},
+			PreflightParams: PreflightParams{AgentRegistry: passingPreflightRegistries().AgentRegistry},
 		})
 
 		issue := workerTestIssue()
@@ -2197,7 +2198,7 @@ func TestMakeWorkerFn(t *testing.T) {
 		<-exitDone
 
 		if exitResult.ExitKind == WorkerExitError {
-			t.Skipf("worker exited with error (environment limitation): %v", exitResult.Error)
+			t.Fatalf("worker exited with error: %v", exitResult.Error)
 		}
 
 		if !eventReceived.Load() {
@@ -2231,6 +2232,7 @@ func TestMakeWorkerFn(t *testing.T) {
 			AgentAdapter:    &mockAgentAdapter{},
 			WorkflowManager: wm,
 			Store:           &stubStore{},
+			PreflightParams: PreflightParams{AgentRegistry: passingPreflightRegistries().AgentRegistry},
 		})
 
 		issue := workerTestIssue()
@@ -2280,6 +2282,7 @@ func TestMakeWorkerFn(t *testing.T) {
 			AgentAdapter:    agent,
 			WorkflowManager: wm,
 			Store:           &stubStore{},
+			PreflightParams: PreflightParams{AgentRegistry: passingPreflightRegistries().AgentRegistry},
 		})
 
 		issue := workerTestIssue()
@@ -2329,6 +2332,7 @@ func TestMakeWorkerFn(t *testing.T) {
 			AgentAdapter:    agent,
 			WorkflowManager: wm,
 			Store:           &stubStore{},
+			PreflightParams: PreflightParams{AgentRegistry: passingPreflightRegistries().AgentRegistry},
 		})
 
 		o.sshStrictHostKeyChecking = "yes"
@@ -2379,6 +2383,7 @@ func TestMakeWorkerFn(t *testing.T) {
 			AgentAdapter:    agent,
 			WorkflowManager: wm,
 			Store:           &stubStore{},
+			PreflightParams: PreflightParams{AgentRegistry: passingPreflightRegistries().AgentRegistry},
 		})
 
 		issue := workerTestIssue()
@@ -2451,6 +2456,7 @@ func TestMakeWorkerFn_DerivesPostureFromReactionKind(t *testing.T) {
 				AgentAdapter:    &mockAgentAdapter{},
 				WorkflowManager: &stubWorkflowManager{config: cfg, template: tmpl},
 				Store:           &stubStore{},
+				PreflightParams: PreflightParams{AgentRegistry: passingPreflightRegistries().AgentRegistry},
 			})
 
 			issue := workerTestIssue()

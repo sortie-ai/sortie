@@ -19,7 +19,7 @@ For larger work - new features, new adapters, architectural changes - open an is
 
 ## Setup
 
-**Requirements:** Go 1.26.2 (see [go.mod](go.mod)), golangci-lint, gopls, and [lychee](https://github.com/lycheeverse/lychee) for documentation changes.
+**Requirements:** Go 1.26.12 (see [go.mod](go.mod)), golangci-lint, gopls, and [lychee](https://github.com/lycheeverse/lychee) for documentation changes.
 
 ```bash
 git clone https://github.com/sortie-ai/sortie.git

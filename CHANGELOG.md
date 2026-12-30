@@ -39,6 +39,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - On GitLab and GitHub, code review replies written after the commented line changed, and comments written while the agent was working on it, now reach the agent instead of being silently ignored. ([#1731](https://github.com/sortie-ai/sortie/issues/1731))
 - `sortie stats` and the agent tools that read run history now open the right database when its path contains `#`, `%`, or `?`, or starts with `//`. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
 
+### Security
+
+- The `sortie` binary and container image are now built with Go 1.26.12, which fixes the known Go standard library vulnerabilities that security scanners report in earlier Sortie releases. ([#1678](https://github.com/sortie-ai/sortie/issues/1678))
+
 ## [1.33.0] - 2026-12-17
 
 ### Added
