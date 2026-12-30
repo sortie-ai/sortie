@@ -1,6 +1,6 @@
 module github.com/sortie-ai/sortie/tools/qualify
 
-go 1.26.2
+go 1.26.12
 
 require (
 	github.com/sortie-ai/sortie v0.0.0
