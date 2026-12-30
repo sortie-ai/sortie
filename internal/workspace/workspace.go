@@ -48,7 +48,8 @@ type EnsureResult struct {
 // SanitizeKey derives a safe directory name from an issue identifier
 // by replacing every character not in [A-Za-z0-9._-] with underscore.
 // Returns a [*PathError] if the input is empty or the sanitized result
-// is "." or ".." (filesystem special names).
+// is "." or ".." (filesystem special names) or the reserved
+// [workspacekit.SortieDir] in any letter case.
 func SanitizeKey(identifier string) (string, error) {
 	if identifier == "" {
 		return "", &PathError{
@@ -65,6 +66,17 @@ func SanitizeKey(identifier string) (string, error) {
 			Op:         "sanitize",
 			Identifier: identifier,
 			Err:        errors.New("sanitized key is a filesystem special name"),
+		}
+	}
+
+	// Beside a database kept in the workspace root, this directory holds the
+	// lock of the store, and a workspace is removed with everything in it. Some
+	// file systems ignore letter case.
+	if strings.EqualFold(key, workspacekit.SortieDir) {
+		return "", &PathError{
+			Op:         "sanitize",
+			Identifier: identifier,
+			Err:        errors.New("sanitized key is reserved for the files of Sortie"),
 		}
 	}
 

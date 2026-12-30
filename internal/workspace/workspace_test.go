@@ -35,6 +35,8 @@ func TestSanitizeKey(t *testing.T) {
 		{"empty input", "", "", true, "sanitize"},
 		{"result is dot", ".", "", true, "sanitize"},
 		{"result is dotdot", "..", "", true, "sanitize"},
+		{"result is reserved", ".sortie", "", true, "sanitize"},
+		{"result is reserved in another letter case", ".Sortie", "", true, "sanitize"},
 	}
 
 	for _, tt := range tests {

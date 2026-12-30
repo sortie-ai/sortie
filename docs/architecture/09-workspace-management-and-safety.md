@@ -199,6 +199,7 @@ Invariant 3: Workspace key is sanitized.
 
 - Only `[A-Za-z0-9._-]` allowed in workspace directory names.
 - Replace all other characters with `_`.
+- Refuse a key that is `.` or `..`, and `.sortie` in any letter case, because beside a database in the workspace root that directory holds the lock of the store.
 
 Invariant 4: A workspace key held by an entry in the running map or the retry map is never a sweep candidate, whatever its age, and so is removed by neither the terminal gate nor the age bound on that pass. These exclusions are absolute; the age bound does not weaken them.
 
