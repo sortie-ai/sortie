@@ -6,7 +6,13 @@ import (
 	"errors"
 	"os"
 	"syscall"
+
+	"github.com/sortie-ai/sortie/internal/workspacekit"
 )
+
+func replacePrivateFile(dir *os.Root, name string, data []byte, _ string) error {
+	return workspacekit.ReplaceFile(dir, name, data)
+}
 
 func restrictDir(root *os.Root, databaseFile string) error {
 	dir, err := root.Open(".")

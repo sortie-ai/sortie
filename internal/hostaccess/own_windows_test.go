@@ -20,13 +20,23 @@ func TestSetupFileIsPrivateUnderAReadableParent(t *testing.T) {
 		t.Fatal("a file beside the database does not inherit access for everyone, so the test proves nothing")
 	}
 
+	owned, err := Own(t.Context(), databaseFile, nil, 0, nil)
+	if err != nil {
+		t.Fatalf("Own = %v, want nil", err)
+	}
+	t.Cleanup(owned.Release)
 	hostDir := DirFor(databaseFile)
-	if err := hostDir.WriteSetupFile("token"); err != nil {
-		t.Fatalf("WriteSetupFile = %v, want nil", err)
+	for _, token := range []string{"replaced", "token"} {
+		if err := hostDir.WriteSetupFile(token); err != nil {
+			t.Fatalf("WriteSetupFile(%q) = %v, want nil", token, err)
+		}
 	}
 
 	if everyoneHasAccess(t, hostDir.SetupFilePath()) {
 		t.Error("everyone has access to the setup file")
+	}
+	if !everyoneHasAccess(t, LockPath(databaseFile)) {
+		t.Error("the lock file lost the access of its parent, so another account cannot take the lock")
 	}
 	content, err := os.ReadFile(hostDir.SetupFilePath())
 	if err != nil || string(content) != "token\n" {

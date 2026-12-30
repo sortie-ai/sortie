@@ -63,7 +63,7 @@ func (d Dir) WriteSetupFile(token string) error {
 	if err := prepare(root, d.databaseFile); err != nil {
 		return err
 	}
-	return workspacekit.ReplaceFile(root, filepath.Base(d.SetupFilePath()), []byte(token+"\n"))
+	return replacePrivateFile(root, filepath.Base(d.SetupFilePath()), []byte(token+"\n"), d.databaseFile)
 }
 
 // RemoveSetupFile removes the setup file. It returns nil when there is none,
