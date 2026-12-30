@@ -263,6 +263,9 @@ func (c *adminCall) useStore(ctx context.Context, file string, settings auth.Set
 		accountSettings.ListenerURL = listenerURL(host, port)
 	}
 
+	if err := checkSchema(ctx, file); err != nil {
+		return nil, err
+	}
 	store, err := sqlite.Open(ctx, file)
 	if err != nil {
 		return nil, refusef("could not open the database at %s, so nothing changed: %s", file, err)
@@ -270,19 +273,34 @@ func (c *adminCall) useStore(ctx context.Context, file string, settings auth.Set
 	closeStore = func() {
 		_ = store.Close() //nolint:errcheck // every change is committed before this
 	}
-	if err := store.CheckSchema(ctx); err != nil {
-		closeStore()
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, refusef("the database at %s is not ready for this release of Sortie, so nothing changed. Start this release of Sortie once, then run this command again.", file)
-	}
 
 	chain := auth.NewChain(store, store, settings, logger)
 	accounts := auth.NewAccounts(store, store, accountSettings)
 	c.api = &adminAPI{client: &http.Client{Transport: handlerTransport{server.HostHandler(chain, accounts, logger)}}}
 	c.assumedAddress = c.baseURL == "" && settings.PublicURL == ""
 	return closeStore, nil
+}
+
+// checkSchema reads through a handle of its own, because opening the database
+// for writing can change the file before anything is known about it.
+func checkSchema(ctx context.Context, file string) error {
+	store, err := sqlite.OpenReadOnly(ctx, file)
+	if err != nil {
+		return refusef("could not open the database at %s, so nothing changed: %s", file, err)
+	}
+	defer store.Close() //nolint:errcheck // nothing is written through it
+
+	err = store.CheckSchema(ctx)
+	switch {
+	case err == nil:
+		return nil
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.Is(err, sqlite.ErrNewerSchema):
+		return refusef("the database at %s was last used by a newer release of Sortie, so nothing changed. Run this command with that release.", file)
+	default:
+		return refusef("the database at %s is not ready for this release of Sortie, so nothing changed. Start this release of Sortie once, then run this command again.", file)
+	}
 }
 
 type adminAPI struct {

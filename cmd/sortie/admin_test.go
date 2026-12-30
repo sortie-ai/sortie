@@ -144,14 +144,21 @@ func TestAdminSetupLinkMadeWithSortieStopped(t *testing.T) {
 func TestAdminRefusesAStoreItCannotUse(t *testing.T) {
 	tests := []struct {
 		name    string
+		advice  string
 		prepare func(t *testing.T, dbPath string)
 	}{
-		{name: "no database", prepare: func(*testing.T, string) {}},
-		{name: "never migrated", prepare: func(t *testing.T, dbPath string) {
+		{name: "no database", advice: "Start Sortie once", prepare: func(*testing.T, string) {}},
+		{name: "empty file", advice: "Start this release of Sortie once", prepare: func(t *testing.T, dbPath string) {
+			t.Helper()
+			if err := os.WriteFile(dbPath, nil, 0o600); err != nil {
+				t.Fatalf("WriteFile(%q) = %v, want nil", dbPath, err)
+			}
+		}},
+		{name: "never migrated", advice: "Start this release of Sortie once", prepare: func(t *testing.T, dbPath string) {
 			t.Helper()
 			stoppedStore(t, dbPath, false)
 		}},
-		{name: "written by a newer release", prepare: func(t *testing.T, dbPath string) {
+		{name: "written by a newer release", advice: "Run this command with that release", prepare: func(t *testing.T, dbPath string) {
 			t.Helper()
 			stoppedStore(t, dbPath, true)
 			stoppedSQL(t, dbPath, "INSERT INTO schema_migrations (version, applied_at) VALUES (100000, '2030-01-01T00:00:00Z')")
@@ -172,14 +179,17 @@ func TestAdminRefusesAStoreItCannotUse(t *testing.T) {
 
 			code, stdout, stderr := stoppedRunAdmin(t, "user", "create", "--role", "viewer", "ada", wfPath)
 
-			if code != 1 || stdout != "" || !strings.Contains(stderr, named) {
-				t.Errorf("runAdmin(user create) = %d, stdout %q, stderr %q, want 1, nothing, and a refusal that names %q", code, stdout, stderr, named)
+			if code != 1 || stdout != "" || !strings.Contains(stderr, named) || !strings.Contains(stderr, tt.advice) {
+				t.Errorf("runAdmin(user create) = %d, stdout %q, stderr %q, want 1, nothing, and a refusal that names %q and says %q", code, stdout, stderr, named, tt.advice)
 			}
 			after := stoppedFiles(t, dir)
 			// The schema is read only by the owner of the store, so the lock
-			// directory stays behind.
+			// directory stays behind. SQLite leaves its journal files when the
+			// last connection to close was a read-only one.
 			if storeExists {
-				delete(after, ".sortie")
+				for _, left := range []string{".sortie", ".sortie.db-wal", ".sortie.db-shm"} {
+					delete(after, left)
+				}
 			}
 			if !maps.Equal(after, before) {
 				t.Errorf("after the refusal: files %q, database changed %t; want files %q, database unchanged",
