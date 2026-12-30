@@ -2390,7 +2390,7 @@ While Sortie is stopped and neither `--base-url` nor `server.public_url` is set,
 - A command does not time out, because a start can run hooks and call the tracker for minutes before it answers. After 2 seconds it says on standard error that Sortie has not answered yet, and goes on waiting until the answer comes or you interrupt it.
 - After a request is sent, a broken connection or an interrupt means that the change may have happened or may still happen. Repeating the command is safe: it ends in the same state, replaces a link, or is refused.
 - A command on a database that does not exist is refused, names the path, and creates nothing.
-- A command never changes the database schema. When the database schema does not match this release, the command refuses, names the path, and says to start this release of Sortie once.
+- A command never changes the database schema. When the database belongs to an older release, start this release of Sortie once before you use the command. When it belongs to a newer one, use the command of that release.
 
 **Refusals.** These messages follow `sortie admin:`, and the API answers with the same code and message. The other refusals are those of the [user routes](#get-apiv1users).
 
