@@ -182,6 +182,7 @@ func TestGateLegacyStoreAnswersAsBareMux(t *testing.T) {
 				r := routeRequest(t, srv, route, foreignHost, peer)
 				r.Header.Set("X-Forwarded-For", "203.0.113.7")
 				r.Header.Set("Authorization", "Basic dXNlcjpwYXNz")
+				r.Header.Add("Authorization", "Bearer some-proxy-jwt")
 				return r
 			}
 			got, want := serveRequest(srv.Handler(), request()).Code, serveRequest(srv.mux, request()).Code
@@ -247,8 +248,16 @@ func TestGateHandsCallerToOperatorActions(t *testing.T) {
 func TestGateTrustNetworkRefusesUnlistedHost(t *testing.T) {
 	t.Parallel()
 
-	trusting := gateServer(freshStates(), auth.Settings{TrustNetwork: true})
+	states := freshStates()
+	states.token = storage.APIToken{ID: "token"}
+	states.bindings = []storage.RoleBinding{{ScopeID: storage.RootScopeID, Role: "viewer"}}
+	trusting := gateServer(states, auth.Settings{TrustNetwork: true})
 	assertGate(t, trusting, foreignHost, loopbackPeer, anyoneRoutes, http.StatusForbidden, "host_not_allowed")
+	withToken := routeRequest(t, trusting, "/api/v1/state", foreignHost, loopbackPeer)
+	withToken.Header.Set("Authorization", "Bearer sortie_sa_0123456789abcdef0123456789abcdef01234567dce7f282")
+	if got := serveRequest(trusting.Handler(), withToken).Code; got != http.StatusOK {
+		t.Errorf("GET /api/v1/state Host %q with an API token = %d, want %d", foreignHost, got, http.StatusOK)
+	}
 
 	// Without trust_network the metrics are served by another authenticator,
 	// which has to apply the rule too.

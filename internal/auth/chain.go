@@ -13,11 +13,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sortie-ai/sortie/internal/redact"
 	"github.com/sortie-ai/sortie/internal/storage"
 )
 
 const (
 	methodHost         = "host"
+	methodAPIToken     = "api_token"
 	methodPassword     = "password"
 	methodNetworkTrust = "network_trust"
 	methodAnonymous    = "anonymous"
@@ -28,17 +30,20 @@ const (
 const maxLoggedHosts = 100
 
 // IdentityReader reads what a [Chain] needs to resolve a caller, with the
-// contracts of [storage.IdentityStore] and [storage.AuthSessionStore].
+// contracts of [storage.IdentityStore], [storage.AuthSessionStore], and
+// [storage.APITokenStore].
 type IdentityReader interface {
 	GetAuthState(ctx context.Context) (storage.AuthState, error)
+	GetAPIToken(ctx context.Context, hash [sha256.Size]byte, now time.Time) (storage.APIToken, bool, error)
 	GetAuthSession(ctx context.Context, idHash [sha256.Size]byte, now time.Time) (storage.AuthSession, bool, error)
 	ListRoleBindings(ctx context.Context, principalID string) ([]storage.RoleBinding, error)
 }
 
-// SessionToucher records the use of a session, with the contract of
-// [storage.AuthSessionStore].
-type SessionToucher interface {
+// UseRecorder records the use of a session or an API token, with the contracts
+// of [storage.AuthSessionStore] and [storage.APITokenStore].
+type UseRecorder interface {
 	TouchAuthSession(ctx context.Context, idHash [sha256.Size]byte, at, unusedSince time.Time) error
+	TouchAPIToken(ctx context.Context, id string, at, unusedSince time.Time) error
 }
 
 // Settings is what the configuration contributes to a [Chain].
@@ -55,6 +60,7 @@ var (
 	ErrSetupIncomplete    = errors.New("setup is incomplete")
 	ErrNetworkNotTrusted  = errors.New("a caller without a credential is not trusted")
 	ErrCredentialRequired = errors.New("request needs a valid credential")
+	ErrTokenNotValid      = errors.New("API token is not valid")
 )
 
 // An authenticator that does not own the request reports mine false and no
@@ -62,13 +68,13 @@ var (
 // errStaleSession for a cookie that an anonymous path ignores. An
 // authenticator that serves a caller without a credential has to apply the Host
 // rule itself, so that a valid credential never meets it. extends says that the
-// request is a use of the credential.
+// request is a use of the session.
 type authenticator func(r *http.Request, access Access, state storage.AuthState, extends bool) (p Principal, mine bool, err error)
 
 // Chain resolves callers and is safe for concurrent use.
 type Chain struct {
 	reads          IdentityReader
-	touches        SessionToucher
+	uses           UseRecorder
 	settings       Settings
 	logger         *slog.Logger
 	authenticators []authenticator
@@ -79,32 +85,43 @@ type Chain struct {
 }
 
 // NewChain returns a chain that reads from reads on every request that needs
-// it and records the use of a session through touches, which may wait for a
-// writer. A nil logger means [slog.Default].
-func NewChain(reads IdentityReader, touches SessionToucher, settings Settings, logger *slog.Logger) *Chain {
+// it and records the use of a session or an API token through uses, which may
+// wait for a writer. A nil logger means [slog.Default]. From then on
+// [redact.ReplaceAttr] masks text in the form of an API token.
+func NewChain(reads IdentityReader, uses UseRecorder, settings Settings, logger *slog.Logger) *Chain {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	redact.AddTokenPrefix(tokenLead)
 	c := &Chain{
 		reads:       reads,
-		touches:     touches,
+		uses:        uses,
 		settings:    settings,
 		logger:      logger,
 		now:         time.Now,
 		loggedHosts: make(map[string]struct{}),
 	}
-	c.authenticators = []authenticator{c.host, c.session, c.network, c.anonymous}
+	c.authenticators = []authenticator{c.session, c.network, c.anonymous}
 	return c
 }
 
 // Resolve returns the caller of r on a route of the given access. An automatic
-// request extends no session. staleCookie says that r carries a session cookie
-// that is no longer good, so the response should clear it, whether or not r is
-// served. It returns ErrHostNotAllowed, ErrSetupIncomplete,
-// ErrNetworkNotTrusted, ErrCredentialRequired, or a wrapped read error. The
-// result does not say that access admits the principal; check that with
-// [Access.Admits].
+// request extends no session, though it is a use of an API token. staleCookie
+// says that r carries a session cookie that is no longer good, so the response
+// should clear it, whether or not r is served. It returns ErrHostNotAllowed,
+// ErrSetupIncomplete, ErrNetworkNotTrusted, ErrCredentialRequired,
+// ErrTokenNotValid, or a wrapped read error. The result does not say that
+// access admits the principal; check that with [Access.Admits].
 func (c *Chain) Resolve(r *http.Request, access Access, isAutomatic bool) (p Principal, staleCookie bool, err error) {
+	// Neither the host nor a token depends on the mode, so both are decided
+	// before the state is read.
+	if p, mine := c.host(r); mine {
+		return p, false, nil
+	}
+	if p, mine, err := c.apiToken(r, access); mine {
+		return p, false, err
+	}
+
 	var state storage.AuthState
 	// The probes are AllowAnyone and, without a session cookie, must answer
 	// without I/O.
@@ -176,11 +193,11 @@ func (c *Chain) readState(ctx context.Context) (storage.AuthState, error) {
 
 // host reads and clears no cookie, so that whatever else the request carries
 // cannot change who the host is.
-func (c *Chain) host(r *http.Request, _ Access, _ storage.AuthState, _ bool) (Principal, bool, error) {
+func (c *Chain) host(r *http.Request) (Principal, bool) {
 	if marked, _ := r.Context().Value(hostPeerKey{}).(bool); !marked {
-		return Principal{}, false, nil
+		return Principal{}, false
 	}
-	return Principal{ID: storage.HostPrincipalID, Role: RoleAdmin, Method: methodHost}, true, nil
+	return Principal{ID: storage.HostPrincipalID, Role: RoleAdmin, Method: methodHost}, true
 }
 
 func (c *Chain) network(r *http.Request, access Access, state storage.AuthState, _ bool) (Principal, bool, error) {

@@ -30,10 +30,12 @@ import (
 )
 
 type stubStates struct {
-	mu    sync.Mutex
-	state storage.AuthState
-	err   error
-	reads int
+	mu       sync.Mutex
+	state    storage.AuthState
+	err      error
+	reads    int
+	token    storage.APIToken
+	bindings []storage.RoleBinding
 }
 
 func (s *stubStates) GetAuthState(context.Context) (storage.AuthState, error) {
@@ -48,7 +50,15 @@ func (s *stubStates) GetAuthSession(context.Context, [sha256.Size]byte, time.Tim
 }
 
 func (s *stubStates) ListRoleBindings(context.Context, string) ([]storage.RoleBinding, error) {
-	return nil, nil
+	return s.bindings, nil
+}
+
+func (s *stubStates) GetAPIToken(context.Context, [sha256.Size]byte, time.Time) (storage.APIToken, bool, error) {
+	return s.token, s.token.ID != "", nil
+}
+
+func (s *stubStates) TouchAPIToken(context.Context, string, time.Time, time.Time) error {
+	return nil
 }
 
 func (s *stubStates) TouchAuthSession(context.Context, [sha256.Size]byte, time.Time, time.Time) error {

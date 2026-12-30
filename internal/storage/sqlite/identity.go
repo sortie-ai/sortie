@@ -236,6 +236,45 @@ func (s *Store) ListUsers(ctx context.Context) ([]storage.User, error) {
 	return users, nil
 }
 
+// ListServiceAccounts implements [storage.IdentityStore].
+func (s *Store) ListServiceAccounts(ctx context.Context) ([]storage.ServiceAccount, error) {
+	fail := func(err error) ([]storage.ServiceAccount, error) {
+		return nil, fmt.Errorf("list service accounts: %w", err)
+	}
+
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT p.id, p.kind, p.name, p.disabled_at, p.declared, COALESCE(b.role, ''),
+			COALESCE((SELECT MAX(t.last_used_at) FROM api_tokens t WHERE t.principal_id = p.id), '')
+		FROM principals p
+		LEFT JOIN role_bindings b ON b.principal_id = p.id AND b.scope_id = ?
+		WHERE p.kind = ?
+		ORDER BY p.name_key ASC`, storage.RootScopeID, storage.PrincipalService)
+	if err != nil {
+		return fail(err)
+	}
+	defer rows.Close() //nolint:errcheck // read-only query; close error is non-actionable
+
+	accounts := []storage.ServiceAccount{}
+	for rows.Next() {
+		var a storage.ServiceAccount
+		var disabledAt, lastUsedAt string
+		if err := rows.Scan(&a.ID, &a.Kind, &a.Name, &disabledAt, &a.Declared, &a.Role, &lastUsedAt); err != nil {
+			return fail(err)
+		}
+		var disabledErr, lastUsedErr error
+		a.DisabledAt, disabledErr = parseIdentityTime(disabledAt)
+		a.LastUsedAt, lastUsedErr = parseIdentityTime(lastUsedAt)
+		if err := errors.Join(disabledErr, lastUsedErr); err != nil {
+			return fail(fmt.Errorf("principal %q: %w", a.ID, err))
+		}
+		accounts = append(accounts, a)
+	}
+	if err := rows.Err(); err != nil {
+		return fail(err)
+	}
+	return accounts, nil
+}
+
 // CreatePrincipal implements [storage.IdentityStore].
 func (s *Store) CreatePrincipal(ctx context.Context, p storage.Principal, role string, identities []storage.ExternalIdentity, at time.Time, by storage.Attribution) error {
 	fail := func(err error) error {

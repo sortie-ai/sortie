@@ -15,8 +15,11 @@ import (
 	"time"
 
 	"github.com/sortie-ai/sortie/internal/storage"
+	"github.com/sortie-ai/sortie/internal/storage/sqlite"
 	"github.com/sortie-ai/sortie/internal/waittest"
 )
+
+const unknownToken = "sortie_sa_0123456789abcdef0123456789abcdef01234567dce7f282"
 
 type stubStates struct {
 	state storage.AuthState
@@ -33,6 +36,14 @@ func (stubStates) GetAuthSession(context.Context, [sha256.Size]byte, time.Time) 
 
 func (stubStates) ListRoleBindings(context.Context, string) ([]storage.RoleBinding, error) {
 	return nil, nil
+}
+
+func (stubStates) GetAPIToken(context.Context, [sha256.Size]byte, time.Time) (storage.APIToken, bool, error) {
+	return storage.APIToken{}, false, nil
+}
+
+func (stubStates) TouchAPIToken(context.Context, string, time.Time, time.Time) error {
+	return nil
 }
 
 func (stubStates) TouchAuthSession(context.Context, [sha256.Size]byte, time.Time, time.Time) error {
@@ -59,11 +70,46 @@ func (s *countingStates) ListRoleBindings(ctx context.Context, principalID strin
 	return s.stubStates.ListRoleBindings(ctx, principalID)
 }
 
+func (s *countingStates) GetAPIToken(ctx context.Context, hash [sha256.Size]byte, now time.Time) (storage.APIToken, bool, error) {
+	s.reads++
+	return s.stubStates.GetAPIToken(ctx, hash, now)
+}
+
 func requestFor(host string) *http.Request {
 	r := httptest.NewRequest(http.MethodGet, "/api/v1/state", nil)
 	r.RemoteAddr = "127.0.0.1:50000"
 	r.Host = host
 	return r
+}
+
+func bearerRequest(host string, tokens ...string) *http.Request {
+	r := requestFor(host)
+	for _, token := range tokens {
+		r.Header.Add("Authorization", "Bearer "+token)
+	}
+	return r
+}
+
+func newServiceToken(t *testing.T, store *sqlite.Store, role, roleCap string) string {
+	t.Helper()
+	ctx := waittest.Context(t)
+	by := storage.Attribution{Actor: "ada-id"}
+	account := storage.Principal{ID: "bot-id", Kind: storage.PrincipalService, Name: "bot"}
+	if err := store.CreatePrincipal(ctx, account, role, nil, accountsEpoch, by); err != nil {
+		t.Fatalf("CreatePrincipal(bot, %q) = %v, want nil", role, err)
+	}
+	value := newAPIToken()
+	token := storage.APIToken{ID: "token-id", PrincipalID: "bot-id", Name: "ci", Prefix: APITokenPrefix, Hash: sha256.Sum256([]byte(value)), RoleCap: roleCap}
+	if err := store.CreateAPIToken(ctx, token, accountsEpoch, by); err != nil {
+		t.Fatalf("CreateAPIToken(cap %q) = %v, want nil", roleCap, err)
+	}
+	return value
+}
+
+type failingTokenUses struct{ *sqlite.Store }
+
+func (failingTokenUses) TouchAPIToken(context.Context, string, time.Time, time.Time) error {
+	return errors.New("database is locked")
 }
 
 func TestAccessAdmits(t *testing.T) {
@@ -218,36 +264,171 @@ func TestChainResolveHostPeer(t *testing.T) {
 func TestChainResolveCredentialAuthenticator(t *testing.T) {
 	t.Parallel()
 
-	holder := Principal{ID: "token-holder", Role: RoleAdmin, Method: "token"}
+	store := newAdminStore(t)
+	valid := newServiceToken(t, store, storage.RoleViewer, "")
+	if err := store.SetAuthMode(waittest.Context(t), storage.AuthModeOff, accountsEpoch, storage.Attribution{Actor: storage.HostPrincipalID}); err != nil {
+		t.Fatalf("SetAuthMode(off) = %v, want nil", err)
+	}
+	chain := NewChain(store, store, Settings{}, slog.New(slog.DiscardHandler))
 
 	tests := []struct {
 		name    string
 		access  Access
 		host    string
-		answer  Principal
-		failure error
+		token   string
+		want    Principal
+		wantErr error
 	}{
-		{"valid credential under an unlisted Host", RequireViewer, "attacker.example", holder, nil},
-		{"invalid credential where anonymous would serve", AllowAnyoneWhileOff, "localhost", Principal{}, ErrCredentialRequired},
+		{"valid token under an unlisted Host", RequireViewer, "attacker.example", valid, Principal{ID: "bot-id", Role: RoleViewer, Method: "api_token"}, nil},
+		{"unknown token where anonymous would serve", AllowAnyoneWhileOff, "localhost", unknownToken, Principal{}, ErrTokenNotValid},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			states := stubStates{state: storage.AuthState{Mode: storage.AuthModeOff}}
-			chain := NewChain(states, states, Settings{}, slog.New(slog.DiscardHandler))
-			standIn := func(*http.Request, Access, storage.AuthState, bool) (Principal, bool, error) {
-				return tt.answer, true, tt.failure
-			}
-			chain.authenticators = append([]authenticator{standIn}, chain.authenticators...)
+			got, _, err := chain.Resolve(bearerRequest(tt.host, tt.token), tt.access, false)
 
-			got, _, err := chain.Resolve(requestFor(tt.host), tt.access, false)
-
-			if got != tt.answer || !errors.Is(err, tt.failure) {
-				t.Errorf("Resolve(Host %q, access %d) = %+v, %v, want %+v, %v", tt.host, tt.access, got, err, tt.answer, tt.failure)
+			if got != tt.want || !errors.Is(err, tt.wantErr) {
+				t.Errorf("Resolve(Host %q, access %d) = %+v, %v, want %+v, %v", tt.host, tt.access, got, err, tt.want, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestChainAPITokenRoleCap(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		role        string
+		roleCap     string
+		adminCookie bool
+		demoted     bool
+		want        Role
+	}{
+		{name: "cap below the role", role: storage.RoleOperator, roleCap: storage.RoleViewer, want: RoleViewer},
+		{name: "cap above the role", role: storage.RoleViewer, roleCap: storage.RoleAdmin, want: RoleViewer},
+		{name: "no cap, then a demotion", role: storage.RoleOperator, demoted: true, want: RoleOperator},
+		{name: "administrator cookie beside the token", role: storage.RoleViewer, adminCookie: true, want: RoleViewer},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := waittest.Context(t)
+			store := newAdminStore(t)
+			r := bearerRequest("localhost:7678", newServiceToken(t, store, tt.role, tt.roleCap))
+			if tt.adminCookie {
+				session := storage.AuthSession{IDHash: sha256.Sum256([]byte("session-id")), PrincipalID: "ada-id", Method: "password", CreatedAt: accountsEpoch, LastUsedAt: accountsEpoch, ExpiresAt: accountsEpoch.Add(time.Hour)}
+				if err := store.CreateAuthSession(ctx, session, libargon2Hash, [sha256.Size]byte{}); err != nil {
+					t.Fatalf("CreateAuthSession(ada) = %v, want nil", err)
+				}
+				r.AddCookie(&http.Cookie{Name: "sortie_session_7678", Value: "session-id"})
+			}
+			chain := NewChain(store, store, Settings{}, slog.New(slog.DiscardHandler))
+			chain.now = func() time.Time { return accountsEpoch }
+			assertRole := func(want Role) {
+				t.Helper()
+				got, _, err := chain.Resolve(r, RequireViewer, false)
+				if wantPrincipal := (Principal{ID: "bot-id", Role: want, Method: "api_token"}); got != wantPrincipal || err != nil {
+					t.Errorf("Resolve(role %q, cap %q) = %+v, %v, want %+v, nil", tt.role, tt.roleCap, got, err, wantPrincipal)
+				}
+			}
+
+			assertRole(tt.want)
+
+			if tt.demoted {
+				binding := storage.RoleBinding{PrincipalID: "bot-id", ScopeID: storage.RootScopeID, Role: storage.RoleViewer}
+				if err := store.SaveRoleBinding(ctx, binding, accountsEpoch, storage.Attribution{Actor: "ada-id"}); err != nil {
+					t.Fatalf("SaveRoleBinding(bot, viewer) = %v, want nil", err)
+				}
+				assertRole(RoleViewer)
+			}
+		})
+	}
+}
+
+func TestChainAPITokenForm(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		tokens []string
+		reads  int
+	}{
+		{"wrong checksum", []string{unknownToken[:len(unknownToken)-1] + "3"}, 0},
+		{"missing character", []string{unknownToken[:len(unknownToken)-1]}, 0},
+		{"two tokens", []string{unknownToken, unknownToken}, 0},
+		{"well-formed unknown token", []string{unknownToken}, 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			for _, route := range []struct {
+				access  Access
+				wantErr error
+				reads   int
+			}{
+				{RequireViewer, ErrTokenNotValid, tt.reads},
+				{AllowAnyone, nil, 0},
+			} {
+				states := &countingStates{}
+				chain := NewChain(states, states, Settings{}, slog.New(slog.DiscardHandler))
+
+				_, _, err := chain.Resolve(bearerRequest("localhost:7678", tt.tokens...), route.access, false)
+
+				if !errors.Is(err, route.wantErr) || states.reads != route.reads {
+					t.Errorf("Resolve(%q, access %d) = %v with %d store reads, want %v with %d", tt.tokens, route.access, err, states.reads, route.wantErr, route.reads)
+				}
+			}
+		})
+	}
+}
+
+func TestChainAPITokenLastUse(t *testing.T) {
+	t.Parallel()
+
+	ctx := waittest.Context(t)
+	store := newAdminStore(t)
+	r := bearerRequest("localhost:7678", newServiceToken(t, store, storage.RoleViewer, ""))
+	chain := NewChain(store, store, Settings{}, slog.New(slog.DiscardHandler))
+	assertUse := func(chain *Chain, access Access, since, wantStored time.Duration) {
+		t.Helper()
+		chain.now = func() time.Time { return accountsEpoch.Add(since) }
+		if _, _, err := chain.Resolve(r, access, false); err != nil {
+			t.Fatalf("Resolve(access %d) at %v = %v, want nil", access, since, err)
+		}
+		tokens, err := store.ListAPITokens(ctx, "bot-id")
+		if err != nil || len(tokens) != 1 {
+			t.Fatalf("ListAPITokens(bot) = %d tokens, %v, want 1, nil", len(tokens), err)
+		}
+		if want := accountsEpoch.Add(wantStored); !tokens[0].LastUsedAt.Equal(want) {
+			t.Errorf("last use after Resolve(access %d) at %v = %v, want %v", access, since, tokens[0].LastUsedAt, want)
+		}
+	}
+
+	assertUse(chain, RequireViewer, 0, 0)
+	assertUse(chain, RequireViewer, 59*time.Second, 0)
+	assertUse(chain, RequireViewer, time.Minute, time.Minute)
+
+	if err := store.SetAuthMode(ctx, storage.AuthModeOff, accountsEpoch, storage.Attribution{Actor: storage.HostPrincipalID}); err != nil {
+		t.Fatalf("SetAuthMode(off) = %v, want nil", err)
+	}
+	assertUse(chain, AllowAnyoneWhileOff, 2*time.Minute, 2*time.Minute)
+
+	failing := NewChain(store, failingTokenUses{store}, Settings{}, slog.New(slog.DiscardHandler))
+	assertUse(failing, RequireViewer, 3*time.Minute, 2*time.Minute)
+
+	if err := store.RevokeAPIToken(ctx, "bot-id", "token-id", accountsEpoch.Add(4*time.Minute), storage.Attribution{Actor: "ada-id"}); err != nil {
+		t.Fatalf("RevokeAPIToken(bot) = %v, want nil", err)
+	}
+	accounts, err := store.ListServiceAccounts(ctx)
+	if want := accountsEpoch.Add(2 * time.Minute); err != nil || len(accounts) != 1 || !accounts[0].LastUsedAt.Equal(want) {
+		t.Errorf("ListServiceAccounts() after the revocation = %+v, %v, want one account last used at %v", accounts, err, want)
 	}
 }
 

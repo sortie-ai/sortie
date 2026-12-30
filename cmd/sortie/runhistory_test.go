@@ -40,6 +40,14 @@ func (legacyStates) ListRoleBindings(context.Context, string) ([]storage.RoleBin
 	return nil, nil
 }
 
+func (legacyStates) GetAPIToken(context.Context, [sha256.Size]byte, time.Time) (storage.APIToken, bool, error) {
+	return storage.APIToken{}, false, nil
+}
+
+func (legacyStates) TouchAPIToken(context.Context, string, time.Time, time.Time) error {
+	return nil
+}
+
 func (legacyStates) TouchAuthSession(context.Context, [sha256.Size]byte, time.Time, time.Time) error {
 	return nil
 }

@@ -46,12 +46,55 @@ type linkResponse struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
+type createServiceAccountRequest struct {
+	Name string `json:"name"`
+	Role string `json:"role"`
+}
+
+type serviceAccountResponse struct {
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	Role       *string    `json:"role"` // null when the account holds none
+	Disabled   bool       `json:"disabled"`
+	LastUsedAt *time.Time `json:"last_used_at"` // null until the first use
+}
+
+type serviceAccountsResponse struct {
+	ServiceAccounts []serviceAccountResponse `json:"service_accounts"`
+}
+
+type issueAPITokenRequest struct {
+	Name      string  `json:"name"`
+	Role      *string `json:"role,omitempty"`
+	ExpiresAt *string `json:"expires_at,omitempty"`
+}
+
+type apiTokenResponse struct {
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	Role       *string    `json:"role"`         // the cap, null without one
+	ExpiresAt  *time.Time `json:"expires_at"`   // null without one
+	LastUsedAt *time.Time `json:"last_used_at"` // null until the first use
+	RevokedAt  *time.Time `json:"revoked_at"`   // null while it is not revoked
+}
+
+type apiTokensResponse struct {
+	Tokens []apiTokenResponse `json:"tokens"`
+}
+
+type issuedAPITokenResponse struct {
+	apiTokenResponse
+	Token string `json:"token"`
+}
+
 type identityAnswer struct {
 	cause   error
 	status  int
 	code    string
 	message string
 }
+
+const principalNameMessage = "A name has 1 to 254 characters from A-Z, a-z, 0-9, and ._@+-, starts with a letter or a digit, and is not host, network, sortie, or system."
 
 // auth.ErrSessionNotStarted comes first, because an error that wraps it wraps
 // its cause too.
@@ -96,7 +139,7 @@ var identityAnswers = []identityAnswer{
 		cause:   auth.ErrUserName,
 		status:  http.StatusBadRequest,
 		code:    "invalid_user_name",
-		message: "A name has 1 to 254 characters from A-Z, a-z, 0-9, and ._@+-, starts with a letter or a digit, and is not host, network, sortie, or system.",
+		message: principalNameMessage,
 	},
 	{
 		cause:   auth.ErrUserNameTaken,
@@ -126,7 +169,7 @@ var identityAnswers = []identityAnswer{
 		cause:   auth.ErrLastAdministrator,
 		status:  http.StatusConflict,
 		code:    "last_administrator",
-		message: "This is the only administrator. Make another user an administrator first.",
+		message: "This is the only administrator. Make another user or service account an administrator first.",
 	},
 	{
 		cause:   auth.ErrSetupRequired,
@@ -138,7 +181,7 @@ var identityAnswers = []identityAnswer{
 		cause:   auth.ErrSetupComplete,
 		status:  http.StatusConflict,
 		code:    "setup_complete",
-		message: "An administrator exists. For one who cannot sign in, sortie admin user reset NAME prints a link.",
+		message: "An administrator exists. For one who cannot sign in, sortie admin user reset NAME prints a link. When only a service account is an administrator, sortie admin user create --role admin NAME adds a person, and sortie admin user invite NAME prints the link.",
 	},
 	{
 		cause:   auth.ErrSetupTokenForm,
@@ -157,6 +200,48 @@ var identityAnswers = []identityAnswer{
 		status:  http.StatusConflict,
 		code:    "declared_administrator",
 		message: "The access declaration makes a service account an administrator. Remove that binding and restart Sortie first.",
+	},
+	{
+		cause:   auth.ErrServiceAccountName,
+		status:  http.StatusBadRequest,
+		code:    "invalid_service_account_name",
+		message: principalNameMessage,
+	},
+	{
+		cause:   auth.ErrServiceAccountNameTaken,
+		status:  http.StatusConflict,
+		code:    "service_account_name_taken",
+		message: "A service account has this name. Letter case does not distinguish names, and a disabled service account keeps its name.",
+	},
+	{
+		cause:   auth.ErrServiceAccountNotFound,
+		status:  http.StatusNotFound,
+		code:    "service_account_not_found",
+		message: "No service account has this identifier.",
+	},
+	{
+		cause:   auth.ErrServiceAccountDisabled,
+		status:  http.StatusConflict,
+		code:    "service_account_disabled",
+		message: "The service account is disabled.",
+	},
+	{
+		cause:   auth.ErrTokenName,
+		status:  http.StatusBadRequest,
+		code:    "invalid_token_name",
+		message: "A token needs a name. It has 1 to 254 characters from A-Z, a-z, 0-9, and ._@+-, starts with a letter or a digit, and is not host, network, sortie, or system.",
+	},
+	{
+		cause:   auth.ErrTokenExpiry,
+		status:  http.StatusBadRequest,
+		code:    "invalid_expiry",
+		message: "The expiry of a token is a time in the future, written like 2027-06-30T00:00:00Z.",
+	},
+	{
+		cause:   auth.ErrTokenNotFound,
+		status:  http.StatusNotFound,
+		code:    "token_not_found",
+		message: "This service account has no token with this identifier.",
 	},
 }
 
@@ -284,14 +369,28 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 }
 
 func newUserResponse(user auth.User) userResponse {
-	resp := userResponse{ID: user.ID, Name: user.Name, Disabled: user.Disabled}
-	if role := user.Role.String(); role != "" {
-		resp.Role = &role
+	return userResponse{ID: user.ID, Name: user.Name, Role: optionalRole(user.Role), Disabled: user.Disabled}
+}
+
+func optionalRole(role auth.Role) *string {
+	if name := role.String(); name != "" {
+		return &name
 	}
-	return resp
+	return nil
+}
+
+func optionalTime(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	return new(t.UTC())
 }
 
 func (s *Server) routeUserRole(w http.ResponseWriter, r *http.Request) {
+	s.serveRoleChange(w, r, s.accounts.ChangeRole)
+}
+
+func (s *Server) serveRoleChange(w http.ResponseWriter, r *http.Request, change func(context.Context, auth.Principal, string, string) error) {
 	if r.Method != http.MethodPost {
 		s.methodNotAllowed(w, r, http.MethodPost)
 		return
@@ -302,7 +401,7 @@ func (s *Server) routeUserRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	principal, _ := auth.PrincipalFrom(r.Context())
-	if err := s.accounts.ChangeRole(r.Context(), principal, r.PathValue("id"), body.Role); err != nil {
+	if err := change(r.Context(), principal, r.PathValue("id"), body.Role); err != nil {
 		s.identityError(w, r, err)
 		return
 	}
@@ -333,17 +432,137 @@ func (s *Server) serveLink(w http.ResponseWriter, r *http.Request, issue func(co
 }
 
 func (s *Server) routeUserDisable(w http.ResponseWriter, r *http.Request) {
+	s.serveDisable(w, r, s.accounts.DisableUser)
+}
+
+func (s *Server) serveDisable(w http.ResponseWriter, r *http.Request, disable func(context.Context, auth.Principal, string) error) {
 	if r.Method != http.MethodPost {
 		s.methodNotAllowed(w, r, http.MethodPost)
 		return
 	}
 	start := time.Now()
 	principal, _ := auth.PrincipalFrom(r.Context())
-	if err := s.accounts.DisableUser(r.Context(), principal, r.PathValue("id")); err != nil {
+	if err := disable(r.Context(), principal, r.PathValue("id")); err != nil {
 		s.identityError(w, r, err)
 		return
 	}
 	s.writeNoContent(w, r, start)
+}
+
+func (s *Server) routeServiceAccounts(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		s.handleListServiceAccounts(w, r)
+	case http.MethodPost:
+		s.handleCreateServiceAccount(w, r)
+	default:
+		s.methodNotAllowed(w, r, http.MethodGet, http.MethodPost)
+	}
+}
+
+func (s *Server) handleListServiceAccounts(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	accounts, err := s.accounts.ServiceAccounts(r.Context())
+	if err != nil {
+		s.identityError(w, r, err)
+		return
+	}
+	resp := serviceAccountsResponse{ServiceAccounts: make([]serviceAccountResponse, 0, len(accounts))}
+	for _, account := range accounts {
+		resp.ServiceAccounts = append(resp.ServiceAccounts, newServiceAccountResponse(account))
+	}
+	s.writeServed(w, r, start, http.StatusOK, resp)
+}
+
+func (s *Server) handleCreateServiceAccount(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	var body createServiceAccountRequest
+	if !s.readBody(w, r, &body) {
+		return
+	}
+	principal, _ := auth.PrincipalFrom(r.Context())
+	account, err := s.accounts.CreateServiceAccount(r.Context(), principal, body.Name, body.Role)
+	if err != nil {
+		s.identityError(w, r, err)
+		return
+	}
+	s.writeServed(w, r, start, http.StatusCreated, newServiceAccountResponse(account))
+}
+
+func newServiceAccountResponse(account auth.ServiceAccount) serviceAccountResponse {
+	return serviceAccountResponse{
+		ID:         account.ID,
+		Name:       account.Name,
+		Role:       optionalRole(account.Role),
+		Disabled:   account.Disabled,
+		LastUsedAt: optionalTime(account.LastUsedAt),
+	}
+}
+
+func (s *Server) routeServiceAccountRole(w http.ResponseWriter, r *http.Request) {
+	s.serveRoleChange(w, r, s.accounts.ChangeServiceAccountRole)
+}
+
+func (s *Server) routeServiceAccountDisable(w http.ResponseWriter, r *http.Request) {
+	s.serveDisable(w, r, s.accounts.DisableServiceAccount)
+}
+
+func (s *Server) routeAPITokens(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		s.handleListAPITokens(w, r)
+	case http.MethodPost:
+		s.handleIssueAPIToken(w, r)
+	default:
+		s.methodNotAllowed(w, r, http.MethodGet, http.MethodPost)
+	}
+}
+
+func (s *Server) handleListAPITokens(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	tokens, err := s.accounts.APITokens(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.identityError(w, r, err)
+		return
+	}
+	resp := apiTokensResponse{Tokens: make([]apiTokenResponse, 0, len(tokens))}
+	for _, token := range tokens {
+		resp.Tokens = append(resp.Tokens, newAPITokenResponse(token))
+	}
+	s.writeServed(w, r, start, http.StatusOK, resp)
+}
+
+func (s *Server) handleIssueAPIToken(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	var body issueAPITokenRequest
+	if !s.readBody(w, r, &body) {
+		return
+	}
+	principal, _ := auth.PrincipalFrom(r.Context())
+	issued, plaintext, err := s.accounts.IssueAPIToken(r.Context(), principal, r.PathValue("id"), auth.APITokenRequest(body))
+	if err != nil {
+		s.identityError(w, r, err)
+		return
+	}
+	s.writeServed(w, r, start, http.StatusCreated,
+		issuedAPITokenResponse{apiTokenResponse: newAPITokenResponse(issued), Token: plaintext})
+}
+
+func newAPITokenResponse(token auth.APIToken) apiTokenResponse {
+	return apiTokenResponse{
+		ID:         token.ID,
+		Name:       token.Name,
+		Role:       optionalRole(token.RoleCap),
+		ExpiresAt:  optionalTime(token.ExpiresAt),
+		LastUsedAt: optionalTime(token.LastUsedAt),
+		RevokedAt:  optionalTime(token.RevokedAt),
+	}
+}
+
+func (s *Server) routeAPITokenRevoke(w http.ResponseWriter, r *http.Request) {
+	s.serveDisable(w, r, func(ctx context.Context, by auth.Principal, accountID string) error {
+		return s.accounts.RevokeAPIToken(ctx, by, accountID, r.PathValue("token_id"))
+	})
 }
 
 func (s *Server) writeServed(w http.ResponseWriter, r *http.Request, start time.Time, status int, body any) {

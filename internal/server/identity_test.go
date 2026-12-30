@@ -18,8 +18,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/sortie-ai/sortie/internal/auth"
 	"github.com/sortie-ai/sortie/internal/orchestrator"
+	"github.com/sortie-ai/sortie/internal/redact"
 	"github.com/sortie-ai/sortie/internal/storage"
 	"github.com/sortie-ai/sortie/internal/storage/sqlite"
 )
@@ -38,11 +41,15 @@ var identityHostRoutes = []string{"POST /host/setup-link", "POST /host/authentic
 var identityUserRoutes = []string{
 	"GET /api/v1/users", "POST /api/v1/users", "POST /api/v1/users/x/role",
 	"POST /api/v1/users/x/invite", "POST /api/v1/users/x/reset", "POST /api/v1/users/x/disable",
+	"GET /api/v1/service-accounts", "POST /api/v1/service-accounts", "POST /api/v1/service-accounts/x/role",
+	"POST /api/v1/service-accounts/x/disable", "GET /api/v1/service-accounts/x/tokens",
+	"POST /api/v1/service-accounts/x/tokens", "POST /api/v1/service-accounts/x/tokens/y/revoke",
 }
 
 type identityFixture struct {
 	path    string
 	store   *sqlite.Store
+	server  *Server
 	handler http.Handler
 }
 
@@ -63,13 +70,14 @@ func identityNewStore(t *testing.T, logger *slog.Logger) identityFixture {
 	}
 	t.Cleanup(func() { _ = reads.Close() })
 	srv := New(Params{
-		Auth:       auth.NewChain(reads, store, auth.Settings{}, logger),
-		Accounts:   auth.NewAccounts(reads, store, auth.AccountSettings{}),
-		SnapshotFn: fixedSnapshot(orchestrator.RuntimeSnapshotResult{}),
-		RefreshFn:  acceptingRefresh(),
-		Logger:     logger,
+		Auth:            auth.NewChain(reads, store, auth.Settings{}, logger),
+		Accounts:        auth.NewAccounts(reads, store, auth.AccountSettings{}),
+		SnapshotFn:      fixedSnapshot(orchestrator.RuntimeSnapshotResult{}),
+		RefreshFn:       acceptingRefresh(),
+		Logger:          logger,
+		MetricsRegistry: prometheus.NewRegistry(),
 	})
-	return identityFixture{path: path, store: store, handler: srv.Handler()}
+	return identityFixture{path: path, store: store, server: srv, handler: srv.Handler()}
 }
 
 func identitySeeded(t *testing.T, logger *slog.Logger) identityFixture {
@@ -219,6 +227,39 @@ func (f identityFixture) createUser(t *testing.T, admin *http.Cookie, name strin
 	var created userResponse
 	identityMust(t, json.Unmarshal(rec.Body.Bytes(), &created))
 	return created.ID
+}
+
+func identityBearerRequest(t *testing.T, route, token string) *http.Request {
+	t.Helper()
+	r := identityRequest(t, route, "")
+	r.Header.Set("Authorization", "Bearer "+token)
+	return r
+}
+
+func (f identityFixture) bearer(t *testing.T, route, token string, status int, code string) {
+	t.Helper()
+	f.expect(t, identityBearerRequest(t, route, token), status, code)
+}
+
+func (f identityFixture) serviceAccount(t *testing.T, admin *http.Cookie, name string) string {
+	t.Helper()
+	body := identityBody("name", name, "role", "viewer")
+	rec := f.call(t, "POST /api/v1/service-accounts", body, http.StatusCreated, "", admin)
+	var created serviceAccountResponse
+	identityMust(t, json.Unmarshal(rec.Body.Bytes(), &created))
+	return created.ID
+}
+
+func identityTokens(accountID string) string {
+	return "/api/v1/service-accounts/" + accountID + "/tokens"
+}
+
+func (f identityFixture) issueToken(t *testing.T, admin *http.Cookie, accountID string) issuedAPITokenResponse {
+	t.Helper()
+	rec := f.call(t, "POST "+identityTokens(accountID), identityBody("name", "ci"), http.StatusCreated, "", admin)
+	var issued issuedAPITokenResponse
+	identityMust(t, json.Unmarshal(rec.Body.Bytes(), &issued))
+	return issued
 }
 
 func TestIdentitySignIn(t *testing.T) {
@@ -433,7 +474,108 @@ func TestIdentityRouteAccess(t *testing.T) {
 	if got := rec.Header().Get("Allow"); got != "GET, POST" {
 		t.Errorf("DELETE /api/v1/users Allow = %q, want %q", got, "GET, POST")
 	}
-	f.call(t, "GET /api/v1/state?"+identityCookieKey+"="+admin.Value, "", http.StatusUnauthorized, "authentication_required")
+	token := f.issueToken(t, admin, f.serviceAccount(t, admin, "ci")).Token
+	inQuery := "GET /api/v1/state?" + identityCookieKey + "=" + admin.Value + "&access_token=" + token
+	f.call(t, inQuery, "", http.StatusUnauthorized, "authentication_required")
+	f.bearer(t, "GET /api/v1/state", token, http.StatusOK, "")
+}
+
+func TestIdentityViewerToken(t *testing.T) {
+	t.Parallel()
+
+	f := identitySeeded(t, slog.New(slog.DiscardHandler))
+	admin := f.session(t, "admin", identityAdminID, "password", time.Now())
+	token := f.issueToken(t, admin, f.serviceAccount(t, admin, "reader")).Token
+	// The event stream returns only once the feed is closed.
+	f.server.changes.close()
+	f.bearer(t, "GET /metrics", token, http.StatusOK, "")
+
+	open := []string{"/api/v1/auth/sign-in", "/api/v1/auth/exchange", "/api/v1/auth/sign-out"}
+	for _, row := range apiRoutes {
+		path := pathWildcard.ReplaceAllString(row.pattern[strings.Index(row.pattern, "/"):], "x")
+		if slices.Contains(open, path) {
+			continue
+		}
+		route := row.method + " " + path
+		switch {
+		case row.method != http.MethodGet,
+			strings.HasPrefix(path, "/api/v1/users"), strings.HasPrefix(path, "/api/v1/service-accounts"):
+			f.bearer(t, route, token, http.StatusForbidden, "insufficient_role")
+		case path == "/api/v1/state":
+			f.bearer(t, route, token, http.StatusOK, "")
+		default:
+			got := serveRequest(f.handler, identityBearerRequest(t, route, token)).Code
+			if got == http.StatusUnauthorized || got == http.StatusForbidden {
+				t.Errorf("%s with a viewer token = %d, want neither 401 nor 403", route, got)
+			}
+		}
+	}
+}
+
+func TestIdentityTokenEnds(t *testing.T) {
+	t.Parallel()
+
+	f := identitySeeded(t, slog.New(slog.DiscardHandler))
+	admin := f.session(t, "admin", identityAdminID, "password", time.Now())
+	account := f.serviceAccount(t, admin, "ci")
+	revoked, disabled := f.issueToken(t, admin, account), f.issueToken(t, admin, account)
+	const state = "GET /api/v1/state"
+
+	f.bearer(t, state, revoked.Token, http.StatusOK, "")
+	f.call(t, "POST "+identityTokens(account)+"/"+revoked.ID+"/revoke", "", http.StatusNoContent, "", admin)
+	f.bearer(t, state, revoked.Token, http.StatusUnauthorized, "authentication_required")
+
+	f.bearer(t, state, disabled.Token, http.StatusOK, "")
+	f.call(t, "POST /api/v1/service-accounts/"+account+"/disable", "", http.StatusNoContent, "", admin)
+	f.bearer(t, state, disabled.Token, http.StatusUnauthorized, "authentication_required")
+}
+
+func TestIdentityTokenKindAndRevocation(t *testing.T) {
+	t.Parallel()
+
+	f := identitySeeded(t, slog.New(slog.DiscardHandler))
+	admin := f.session(t, "admin", identityAdminID, "password", time.Now())
+
+	f.user(t, "vera")
+	user := "/api/v1/service-accounts/id-vera"
+	for _, tt := range []struct{ route, body string }{
+		{"POST " + user + "/role", identityBody("role", "viewer")},
+		{"POST " + user + "/disable", ""},
+		{"GET " + user + "/tokens", ""},
+		{"POST " + user + "/tokens", identityBody("name", "ci")},
+		{"POST " + user + "/tokens/x/revoke", ""},
+	} {
+		f.call(t, tt.route, tt.body, http.StatusNotFound, "service_account_not_found", admin)
+	}
+
+	first, second := f.serviceAccount(t, admin, "first"), f.serviceAccount(t, admin, "second")
+	other := f.issueToken(t, admin, second)
+	for _, id := range []string{"unknown", other.ID} {
+		f.call(t, "POST "+identityTokens(first)+"/"+id+"/revoke", "", http.StatusNotFound, "token_not_found", admin)
+	}
+	f.bearer(t, "GET /api/v1/state", other.Token, http.StatusOK, "")
+}
+
+func TestIdentityTokenBodies(t *testing.T) {
+	t.Parallel()
+
+	f := identitySeeded(t, slog.New(slog.DiscardHandler))
+	admin := f.session(t, "admin", identityAdminID, "password", time.Now())
+	tokens := identityTokens(f.serviceAccount(t, admin, "ci"))
+
+	for _, tt := range []struct{ body, code string }{
+		{identityBody("name", "ci", "role", ""), "invalid_role"},
+		{identityBody("name", "ci", "expires_at", ""), "invalid_expiry"},
+		{identityBody("name", "ci", "expires_at", "2000-01-01T00:00:00Z"), "invalid_expiry"},
+		{identityBody("name", "ci", "expires_at", "9999-12-31T23:59:59-01:00"), "invalid_expiry"},
+		{`{"name":"ci","role":null}`, "invalid_body"},
+	} {
+		f.call(t, "POST "+tokens, tt.body, http.StatusBadRequest, tt.code, admin)
+	}
+	rec := f.call(t, "GET "+tokens, "", http.StatusOK, "", admin)
+	if got := strings.TrimSpace(rec.Body.String()); got != `{"tokens":[]}` {
+		t.Errorf("GET %s after refused requests = %q, want no token", tokens, got)
+	}
 }
 
 type identityLog struct {
@@ -472,6 +614,10 @@ func TestIdentitySecrets(t *testing.T) {
 	reset := f.link(t, admin, id, "reset")
 	f.call(t, "POST /api/v1/auth/sign-out", "", http.StatusNoContent, "", signedIn)
 	f.call(t, "POST /api/v1/users/"+id+"/disable", "", http.StatusNoContent, "", admin)
+	account := f.serviceAccount(t, admin, "scraper")
+	issued := f.issueToken(t, admin, account)
+	f.bearer(t, "GET /api/v1/state", issued.Token, http.StatusOK, "")
+	f.call(t, "POST "+identityTokens(account)+"/"+issued.ID+"/revoke", "", http.StatusNoContent, "", admin)
 
 	files, err := filepath.Glob(f.path + "*")
 	identityMust(t, err)
@@ -483,11 +629,12 @@ func TestIdentitySecrets(t *testing.T) {
 	}
 	logged := logs.String()
 	storeSearched := bytes.Contains(stored, []byte("grace.hopper"))
-	logsSearched := strings.Contains(logged, "request served") && strings.Contains(logged, "invalid_body")
+	logsSearched := strings.Contains(logged, "request served") && strings.Contains(logged, "invalid_body") &&
+		strings.Contains(logged, "auth_method=api_token")
 	if !storeSearched || !logsSearched {
 		t.Fatalf("the searched database files or logs miss the flow: %s", logged)
 	}
-	for _, secret := range []string{identityPassword, chosen, wrong, "fourteen chars", admin.Value, exchanged.Value, signedIn.Value, invite, reset} {
+	for _, secret := range []string{identityPassword, chosen, wrong, "fourteen chars", admin.Value, exchanged.Value, signedIn.Value, invite, reset, issued.Token} {
 		if strings.Contains(logged, secret) {
 			t.Errorf("log holds the secret %q", secret)
 		}
@@ -522,8 +669,11 @@ func TestIdentityAudit(t *testing.T) {
 			var action, actor, principal, object, detail string
 			identityMust(t, rows.Scan(&last, &action, &actor, &principal, &object, &detail))
 			event := action + " by " + actor + " on " + principal
-			if action == storage.AuditPrincipalCreated {
+			switch action {
+			case storage.AuditPrincipalCreated:
 				event += " " + object + " " + detail
+			case storage.AuditAPITokenCreated, storage.AuditAPITokenRevoked:
+				event += " " + object
 			}
 			events = append(events, event)
 		}
@@ -563,4 +713,45 @@ func TestIdentityAudit(t *testing.T) {
 	wantEvents("disable", byAdmin("principal_disabled", id))
 	f.call(t, user+"/disable", "", http.StatusNoContent, "", admin)
 	wantEvents("repeated disable")
+
+	account := f.serviceAccount(t, admin, "ci")
+	wantEvents("create account", byAdmin("principal_created", account)+" root viewer")
+	f.call(t, "POST /api/v1/service-accounts/"+account+"/role", identityBody("role", "operator"), http.StatusNoContent, "", admin)
+	wantEvents("account role change", byAdmin("role_binding_saved", account))
+	issued := f.issueToken(t, admin, account)
+	wantEvents("issue", byAdmin("api_token_created", account)+" "+issued.ID)
+	f.bearer(t, "GET /api/v1/state", issued.Token, http.StatusOK, "")
+	wantEvents("token use")
+	revoke := "POST " + identityTokens(account) + "/" + issued.ID + "/revoke"
+	f.call(t, revoke, "", http.StatusNoContent, "", admin)
+	wantEvents("revoke", byAdmin("api_token_revoked", account)+" "+issued.ID)
+	f.call(t, revoke, "", http.StatusNoContent, "", admin)
+	wantEvents("repeated revoke")
+	f.call(t, "POST /api/v1/service-accounts/"+account+"/disable", "", http.StatusNoContent, "", admin)
+	wantEvents("disable account", byAdmin("principal_disabled", account))
+}
+
+func TestIdentityTokenInPathIsMasked(t *testing.T) {
+	t.Parallel()
+
+	logs := &identityLog{}
+	handler := slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug, ReplaceAttr: redact.ReplaceAttr})
+	f := identitySeeded(t, slog.New(handler))
+	admin := f.session(t, "admin", identityAdminID, "password", time.Now())
+	account := f.serviceAccount(t, admin, "ci")
+	token := f.issueToken(t, admin, account).Token
+	short := token[:len(token)-1]
+	tokens := identityTokens(account) + "/"
+	masked := "path=" + tokens + redact.Marker + "/revoke"
+
+	for _, value := range []string{token, short} {
+		before := strings.Count(logs.String(), masked)
+		f.call(t, "POST "+tokens+value+"/revoke", "", http.StatusNotFound, "token_not_found", admin)
+		if strings.Count(logs.String(), masked) == before {
+			t.Errorf("revoke with a token of %d characters in the path logged no %q: %s", len(value), masked, logs)
+		}
+	}
+	if logged := logs.String(); strings.Contains(logged, short) {
+		t.Errorf("log holds the token: %s", logged)
+	}
 }

@@ -110,8 +110,8 @@ func TestIdentityAccessEnds(t *testing.T) {
 	assertSessionFound(t, s, "signed-out", now, false)
 	assertTokenFound(t, s, "expired", now, false)
 	assertTokenFound(t, s, "revoked", now, false)
-	if err := s.RevokeAPIToken(ctx, admin, "live", now, by); err != nil {
-		t.Errorf("RevokeAPIToken(another owner, live) = %v, want nil", err)
+	if err := s.RevokeAPIToken(ctx, admin, "live", now, by); !errors.Is(err, storage.ErrUnknownToken) {
+		t.Errorf("RevokeAPIToken(another owner, live) = %v, want %v", err, storage.ErrUnknownToken)
 	}
 	if got := assertTokenFound(t, s, "live", now, true); got.PrincipalID != user || got.RoleCap != storage.RoleViewer {
 		t.Errorf("GetAPIToken(live) = owner %q cap %q, want owner %q cap %q", got.PrincipalID, got.RoleCap, user, storage.RoleViewer)

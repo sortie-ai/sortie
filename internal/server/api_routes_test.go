@@ -120,15 +120,18 @@ const (
 	tagActions = "Operator actions"
 	tagSignIn  = "Sign-in"
 	tagUsers   = "Users"
+	tagService = "Service accounts"
 	tagHealth  = "Health probes"
 )
 
 // apiTags lists the groups in the order a viewer shows them.
-var apiTags = []string{tagState, tagRuns, tagUsage, tagActions, tagSignIn, tagUsers, tagHealth}
+var apiTags = []string{tagState, tagRuns, tagUsage, tagActions, tagSignIn, tagUsers, tagService, tagHealth}
 
 const linkTerms = "The link works once, expires after 24 hours, and replaces the unused link of that user. Sortie does not send it. `409` means that the user is disabled. " +
 	"`link` starts with the scheme and host of `server.public_url`. Without that setting it is a path on the address people use to reach Sortie. " +
 	"`{id}` is the `id` of a user from `GET /api/v1/users`."
+
+const serviceAccountID = "`{id}` is the `id` of an account from `GET /api/v1/service-accounts`."
 
 var apiRoutes = []apiRoute{
 	{
@@ -385,6 +388,87 @@ var apiRoutes = []apiRoute{
 		responses: slices.Concat(
 			jsonResponses(nil, http.StatusNoContent),
 			errorResponses(http.StatusNotFound, http.StatusConflict),
+		),
+	},
+	{
+		pattern:     "/api/v1/service-accounts",
+		tag:         tagService,
+		summary:     "List service accounts",
+		description: "Returns every service account, disabled ones included, ordered by name without regard to letter case. `role` is `null` for an account that holds none. `last_used_at` is the latest use of any of its tokens, and `null` until the first use.",
+		method:      http.MethodGet,
+		responses:   jsonResponses(reflect.TypeFor[serviceAccountsResponse](), http.StatusOK),
+	},
+	{
+		pattern:     "/api/v1/service-accounts",
+		tag:         tagService,
+		summary:     "Create a service account",
+		description: "Creates an account with a role for a script, a CI job, or a tool. Issue a token to let it use the API. A name has 1 to 254 characters from `A-Z`, `a-z`, `0-9`, and `._@+-`, starts with a letter or a digit, and is not `host`, `network`, `sortie`, or `system`. `409` means that the name is taken: letter case does not distinguish names, and a disabled service account keeps its name. It also means that `role` is `admin` while no administrator exists yet, which only a setup link changes.",
+		method:      http.MethodPost,
+		requestBody: reflect.TypeFor[createServiceAccountRequest](),
+		responses: slices.Concat(
+			jsonResponses(reflect.TypeFor[serviceAccountResponse](), http.StatusCreated),
+			errorResponses(http.StatusBadRequest, http.StatusConflict),
+		),
+	},
+	{
+		pattern:     "/api/v1/service-accounts/{id}/role",
+		tag:         tagService,
+		summary:     "Change a service account's role",
+		description: "Gives the account the role named in `role`, which applies to its tokens from their next request. `409` means that the account is disabled, that the change would leave no administrator, or that `role` is `admin` while no administrator exists yet. " + serviceAccountID,
+		method:      http.MethodPost,
+		requestBody: reflect.TypeFor[changeRoleRequest](),
+		responses: slices.Concat(
+			jsonResponses(nil, http.StatusNoContent),
+			errorResponses(http.StatusBadRequest, http.StatusNotFound, http.StatusConflict),
+		),
+	},
+	{
+		pattern:     "/api/v1/service-accounts/{id}/disable",
+		tag:         tagService,
+		summary:     "Disable a service account",
+		description: "Disables the account for good, so none of its tokens works anymore. Disabling a disabled account changes nothing. `409` means that the account is the only administrator. " + serviceAccountID,
+		method:      http.MethodPost,
+		responses: slices.Concat(
+			jsonResponses(nil, http.StatusNoContent),
+			errorResponses(http.StatusNotFound, http.StatusConflict),
+		),
+	},
+	{
+		pattern:     "/api/v1/service-accounts/{id}/tokens",
+		tag:         tagService,
+		summary:     "List API tokens",
+		description: "Returns every token of the account, revoked and expired ones included, ordered by name without regard to letter case. It never returns a token itself. `role` is the most the token may do, `null` without such a limit. " + serviceAccountID,
+		method:      http.MethodGet,
+		responses: slices.Concat(
+			jsonResponses(reflect.TypeFor[apiTokensResponse](), http.StatusOK),
+			errorResponses(http.StatusNotFound),
+		),
+	},
+	{
+		pattern: "/api/v1/service-accounts/{id}/tokens",
+		tag:     tagService,
+		summary: "Issue an API token",
+		description: "Issues a token for the account. `token` in the answer is served only this once, so store it now. `name` is required and follows the rule for account names, and two tokens may share one. " +
+			"With `role`, the token gets the lower of that role and the role of the account. Without `role`, it gets the role of the account. " +
+			"`expires_at` is an RFC 3339 time in the future, such as `2027-06-30T00:00:00Z`. Without it, the token does not expire. " +
+			"An empty string is refused, so leave out a member you do not need. `409` means that the account is disabled. " + serviceAccountID,
+		method:      http.MethodPost,
+		requestBody: reflect.TypeFor[issueAPITokenRequest](),
+		responses: slices.Concat(
+			jsonResponses(reflect.TypeFor[issuedAPITokenResponse](), http.StatusCreated),
+			errorResponses(http.StatusBadRequest, http.StatusNotFound, http.StatusConflict),
+		),
+	},
+	{
+		pattern: "/api/v1/service-accounts/{id}/tokens/{token_id}/revoke",
+		tag:     tagService,
+		summary: "Revoke an API token",
+		description: "Revokes the token, which is refused from its next request on. Revoking a revoked token changes nothing. " + serviceAccountID +
+			" `{token_id}` is the `id` of a token from `GET /api/v1/service-accounts/{id}/tokens`, never the token itself, because a proxy in front of Sortie may keep the path of a request.",
+		method: http.MethodPost,
+		responses: slices.Concat(
+			jsonResponses(nil, http.StatusNoContent),
+			errorResponses(http.StatusNotFound),
 		),
 	},
 	{

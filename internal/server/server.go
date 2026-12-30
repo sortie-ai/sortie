@@ -356,9 +356,10 @@ type Params struct {
 	// Auth resolves the caller of every request. Required.
 	Auth *auth.Chain
 
-	// Accounts carries out sign-in, user administration, and setup. When nil,
-	// the routes under /api/v1/auth/, /api/v1/users, and /host/ are not
-	// registered.
+	// Accounts carries out sign-in, the administration of users, service
+	// accounts, and API tokens, and setup. When nil, the routes under
+	// /api/v1/auth/, /api/v1/users, /api/v1/service-accounts, and /host/ are
+	// not registered.
 	Accounts *auth.Accounts
 
 	// SnapshotFn returns the current runtime state. Called on each
@@ -646,6 +647,11 @@ func (s *Server) handleIdentityRoutes() {
 	s.handle("/api/v1/users/{id}/invite", auth.RequireAdmin, s.routeUserInvite)
 	s.handle("/api/v1/users/{id}/reset", auth.RequireAdmin, s.routeUserReset)
 	s.handle("/api/v1/users/{id}/disable", auth.RequireAdmin, s.routeUserDisable)
+	s.handle("/api/v1/service-accounts", auth.RequireAdmin, s.routeServiceAccounts)
+	s.handle("/api/v1/service-accounts/{id}/role", auth.RequireAdmin, s.routeServiceAccountRole)
+	s.handle("/api/v1/service-accounts/{id}/disable", auth.RequireAdmin, s.routeServiceAccountDisable)
+	s.handle("/api/v1/service-accounts/{id}/tokens", auth.RequireAdmin, s.routeAPITokens)
+	s.handle("/api/v1/service-accounts/{id}/tokens/{token_id}/revoke", auth.RequireAdmin, s.routeAPITokenRevoke)
 	s.handle("/host/setup-link", auth.RequireHost, s.routeSetupLink)
 	s.handle("/host/authentication/on", auth.RequireHost, s.routeAuthenticationOn)
 	s.handle("/host/authentication/off", auth.RequireHost, s.routeAuthenticationOff)

@@ -7,9 +7,10 @@ import (
 )
 
 // ReplaceAttr is a [slog.HandlerOptions.ReplaceAttr] hook that masks
-// every registered secret value in an attribute's text, leaving the
+// every registered secret value, and all text in the form of a token
+// registered by [AddTokenPrefix], in an attribute's text, leaving the
 // built-in "time", "level", and "source" keys untouched. A record
-// holding no registered value is returned byte-identical.
+// holding neither is returned byte-identical.
 func ReplaceAttr(_ []string, a slog.Attr) slog.Attr {
 	switch a.Key {
 	case slog.TimeKey, slog.LevelKey, slog.SourceKey:
@@ -21,7 +22,7 @@ func ReplaceAttr(_ []string, a slog.Attr) slog.Attr {
 		return a
 	}
 
-	masked := Mask(text)
+	masked := maskTokenForms(Mask(text))
 	if masked == text {
 		return a
 	}

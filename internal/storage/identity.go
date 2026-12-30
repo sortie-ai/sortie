@@ -88,6 +88,14 @@ type User struct {
 	Role string
 }
 
+// ServiceAccount is a service account, the role it holds on [RootScopeID],
+// empty for none, and the latest use of any of its tokens.
+type ServiceAccount struct {
+	Principal
+	Role       string
+	LastUsedAt time.Time // zero until the first use
+}
+
 // ExternalIdentity is a subject an identity provider or a trusted proxy
 // vouches for. Both parts are required and compared exactly.
 type ExternalIdentity struct {
@@ -160,6 +168,10 @@ type IdentityStore interface {
 	// ListUsers returns every principal of kind PrincipalUser in name order. A
 	// disabled user is included with the role it holds.
 	ListUsers(ctx context.Context) ([]User, error)
+	// ListServiceAccounts returns every principal of kind PrincipalService in
+	// name order. A disabled account is included with the role it holds. Its
+	// last use counts revoked and expired tokens too.
+	ListServiceAccounts(ctx context.Context) ([]ServiceAccount, error)
 	// GetPrincipal also returns a disabled principal.
 	GetPrincipal(ctx context.Context, id string) (Principal, bool, error)
 	// GetLinkedPrincipal also returns a disabled principal, so a disabled
