@@ -45,7 +45,7 @@ docker exec sortie sortie admin token create --name scrape prometheus
 
 Sortie shows the token only once. The client sends it as `Authorization: Bearer <token>`. Give each script a service account of its own, with the role `operator` if the script changes state.
 
-A client on this machine that uses `localhost:7678` can send its token over plain HTTP. A token sent from another container needs HTTPS, either from `server.tls` or from a proxy that is listed in `server.trusted_proxies` and sends `X-Forwarded-Proto: https`. Without it, Sortie answers `403` with the error code `insecure_transport`. A scrape that `server.metrics_anonymous` serves is the exception, because Sortie does not read its token. On a network that you trust, you can instead set `server.allow_insecure_transport: true` in `WORKFLOW.md` and restart the container.
+A client on this machine that uses `localhost:7678` can send its token over plain HTTP. A token sent from another container needs HTTPS, either from `server.tls` or from a proxy that is listed in `server.trusted_proxies` and sends `X-Forwarded-Proto: https`. Without it, Sortie answers `403` with the error code `insecure_transport`. A scrape that `server.metrics_anonymous` serves is not refused, but it needs no token either. Remove the token from the scraper configuration, because anyone on the network path can read a token sent over plain HTTP. On a network that you trust, you can instead set `server.allow_insecure_transport: true` in `WORKFLOW.md` and restart the container.
 
 With `server.tls` set, the port speaks HTTPS alone, and the health check built into these images marks the container unhealthy. Replace it with this option of `docker run`:
 

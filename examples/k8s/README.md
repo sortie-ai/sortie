@@ -80,7 +80,7 @@ kubectl exec deploy/sortie -- sortie admin token create --name scrape prometheus
 
 Sortie shows the token only once. The client sends it as `Authorization: Bearer <token>`. Give each script a service account of its own, with the role `operator` if the script changes state.
 
-A token sent to the Service name needs HTTPS, either from `server.tls` or from a proxy that is listed in `server.trusted_proxies` and sends `X-Forwarded-Proto: https`. Without it, Sortie answers `403` with the error code `insecure_transport`. A scrape that `server.metrics_anonymous` serves is the exception, because Sortie does not read its token. On a network that you trust, you can instead set `server.allow_insecure_transport: true` in the `server` block and restart the Deployment. A client that reaches Sortie as `localhost`, such as through `kubectl port-forward`, can send its token over plain HTTP.
+A token sent to the Service name needs HTTPS, either from `server.tls` or from a proxy that is listed in `server.trusted_proxies` and sends `X-Forwarded-Proto: https`. Without it, Sortie answers `403` with the error code `insecure_transport`. A scrape that `server.metrics_anonymous` serves is not refused, but it needs no token either. Remove the token from the scraper configuration, because anyone on the network path can read a token sent over plain HTTP. On a network that you trust, you can instead set `server.allow_insecure_transport: true` in the `server` block and restart the Deployment. A client that reaches Sortie as `localhost`, such as through `kubectl port-forward`, can send its token over plain HTTP.
 
 ## Manifest files
 
