@@ -142,6 +142,7 @@ var (
 // Accounts signs people in and administers users, service accounts, and their
 // API tokens. It is safe for concurrent use.
 type Accounts struct {
+	chain    *Chain
 	reads    AccountStore
 	writes   AccountStore
 	settings AccountSettings
@@ -150,12 +151,14 @@ type Accounts struct {
 }
 
 // NewAccounts returns the identity operations over reads, which must see every
-// committed write, and writes.
-func NewAccounts(reads, writes AccountStore, settings AccountSettings) *Accounts {
+// committed write, and writes. chain is the one that resolves the callers, and
+// a nil one is a programming error.
+func NewAccounts(chain *Chain, reads, writes AccountStore, settings AccountSettings) *Accounts {
 	if settings.Logger == nil {
 		settings.Logger = slog.Default()
 	}
 	return &Accounts{
+		chain:    chain,
 		reads:    reads,
 		writes:   writes,
 		settings: settings,
@@ -322,6 +325,7 @@ func checkExchangeName(name string, isSetup bool) error {
 
 func (a *Accounts) createFirstAdministrator(ctx context.Context, tokenHash [sha256.Size]byte, name, passwordHash string) (userID string, err error) {
 	admin := storage.Principal{ID: rand.Text(), Kind: storage.PrincipalUser, Name: name}
+	a.chain.forgetStartState()
 	if err := a.writes.ExchangeSetupToken(ctx, tokenHash, admin, passwordHash, a.now()); err != nil {
 		return "", err
 	}

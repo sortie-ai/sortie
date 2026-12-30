@@ -280,6 +280,14 @@ func resolveServerAuth(section map[string]any) (auth.Settings, error) {
 		settings.AllowInsecureTransport = allow
 	}
 
+	if raw := section["metrics_anonymous"]; raw != nil {
+		anonymous, ok := raw.(bool)
+		if !ok {
+			return auth.Settings{}, &config.ConfigError{Field: "server.metrics_anonymous", Message: fmt.Sprintf("expected boolean, got %T", raw)}
+		}
+		settings.MetricsAnonymous = anonymous
+	}
+
 	if raw := section["allowed_hosts"]; raw != nil {
 		entries, ok := raw.([]any)
 		if !ok {

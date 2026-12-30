@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,9 +37,11 @@ type stubStates struct {
 	reads    int
 	token    storage.APIToken
 	bindings []storage.RoleBinding
+	calls    atomic.Int64
 }
 
 func (s *stubStates) GetAuthState(context.Context) (storage.AuthState, error) {
+	s.calls.Add(1)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reads++
@@ -46,22 +49,31 @@ func (s *stubStates) GetAuthState(context.Context) (storage.AuthState, error) {
 }
 
 func (s *stubStates) GetAuthSession(context.Context, [sha256.Size]byte, time.Time) (storage.AuthSession, bool, error) {
+	s.calls.Add(1)
 	return storage.AuthSession{}, false, nil
 }
 
 func (s *stubStates) ListRoleBindings(context.Context, string) ([]storage.RoleBinding, error) {
+	s.calls.Add(1)
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.bindings, nil
 }
 
 func (s *stubStates) GetAPIToken(context.Context, [sha256.Size]byte, time.Time) (storage.APIToken, bool, error) {
+	s.calls.Add(1)
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.token, s.token.ID != "", nil
 }
 
 func (s *stubStates) TouchAPIToken(context.Context, string, time.Time, time.Time) error {
+	s.calls.Add(1)
 	return nil
 }
 
 func (s *stubStates) TouchAuthSession(context.Context, [sha256.Size]byte, time.Time, time.Time) error {
+	s.calls.Add(1)
 	return nil
 }
 

@@ -55,7 +55,8 @@ const apiDescription = "Read and control a running Sortie orchestrator. The API 
 	"The exceptions are the routes under `/api/v1/users` and `/api/v1/service-accounts`, which need the `admin` role, and sign-out, which needs a credential with any role or none.\n" +
 	"- `401` means that the request needs a credential, that its API token is not valid, or that a sign-in or a link was refused.\n" +
 	"- `403` means that the caller may not make the request: its role is too low, the host name is not allowed without a credential, " +
-	"a page on another origin sent the request, or the request carried a credential and Sortie could not tell that it was sent over HTTPS. " +
+	"a page on another origin sent the request, a state-changing request with the session cookie had neither a `Sec-Fetch-Site` nor an `Origin` header, " +
+	"or the request carried a credential and Sortie could not tell that it was sent over HTTPS. " +
 	"The error `code` says which.\n\n" +
 	"## Errors\n\n" +
 	"A failed request returns an `error` object with a machine-readable `code` and a human-readable `message`, " +
@@ -74,6 +75,8 @@ const sessionCookieDescription = "The cookie that sign-in and the link exchange 
 	"Over HTTPS the name starts with `__Host-` and the cookie is `Secure`. Over plain HTTP the name has no prefix and the cookie is not `Secure`, " +
 	"which Sortie accepts only for `localhost`, a loopback IP address, or with `server.allow_insecure_transport: true`. " +
 	"HTTPS means TLS to Sortie, but what a proxy listed in `server.trusted_proxies` reports about the scheme of its client counts first.\n\n" +
+	"A state-changing request with the cookie needs a `Sec-Fetch-Site` or an `Origin` header, except sign-in and the link exchange. " +
+	"Without both, Sortie refuses it with the `code` `origin_required`.\n\n" +
 	"A session ends 12 hours after the last request that extended it (up to 5 minutes sooner), 7 days after it starts, " +
 	"on sign-out, or when its user is disabled or sets a new password. " +
 	"A request with the header `" + automaticHeader + "` does not extend it, and neither does `GET /api/v1/events`."
@@ -555,6 +558,9 @@ func withGateRefusals(route apiRoute, access auth.Access) ([]apiResponse, error)
 		i := slices.IndexFunc(responses, func(r apiResponse) bool { return r.status == http.StatusForbidden })
 		responses[i].description = cmp.Or(responses[i].description, http.StatusText(http.StatusForbidden)+".") +
 			" With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+		if access != auth.AllowAnyone && route.method != http.MethodGet {
+			responses[i].description += " With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
+		}
 	}
 	return responses, nil
 }

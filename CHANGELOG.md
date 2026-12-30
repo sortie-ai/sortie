@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - A script can now set up a new installation by choosing the code for the first administrator account in `SORTIE_SETUP_TOKEN`. ([#1504](https://github.com/sortie-ai/sortie/issues/1504))
 - Scripts, CI jobs, and tools such as Prometheus can now use Sortie with an API token of their own, which an administrator issues for a service account through `sortie admin` or the API, can limit to a role, and can revoke at any time. ([#1505](https://github.com/sortie-ai/sortie/issues/1505))
 - Sign-in and API tokens work from other computers over HTTPS, which Sortie can serve itself with the certificate in `server.tls` or get from a proxy you list in `server.trusted_proxies`. ([#1506](https://github.com/sortie-ai/sortie/issues/1506))
+- You can now require sign-in for Sortie and still let monitoring tools such as Prometheus collect its metrics without an API token, by setting `server.metrics_anonymous: true`. ([#1507](https://github.com/sortie-ai/sortie/issues/1507))
 
 ### Changed
 

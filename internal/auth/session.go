@@ -18,7 +18,6 @@ const (
 	// A session ends up to this much early and never late, and costs at most
 	// one synced write in each such interval.
 	touchInterval = 5 * time.Minute
-	touchTimeout  = time.Second
 )
 
 var errStaleSession = errors.New("session cookie is stale")
@@ -124,10 +123,26 @@ func (c *Chain) session(r *http.Request, access Access, _ storage.AuthState, ext
 		return Principal{}, true, errStaleSession
 	}
 
+	// The browser sends the cookie by itself, and [http.CrossOriginProtection]
+	// lets a request pass when neither header says where it comes from.
+	if access != AllowAnyone && lacksOrigin(r) {
+		return Principal{}, true, ErrOriginRequired
+	}
+
 	if extends {
 		c.touch(r.Context(), idHash, session)
 	}
 	return Principal{ID: session.PrincipalID, Role: role, Method: session.Method}, true, nil
+}
+
+// lacksOrigin reports a request that may change state and names no origin.
+func lacksOrigin(r *http.Request) bool {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return false
+	default:
+		return r.Header.Get("Sec-Fetch-Site") == "" && r.Header.Get("Origin") == ""
+	}
 }
 
 // liveSession treats a session of an unknown method as dead, because such a
@@ -161,9 +176,7 @@ func (c *Chain) touch(ctx context.Context, idHash [sha256.Size]byte, session sto
 	if now.Sub(session.LastUsedAt) < touchInterval {
 		return
 	}
-	writeCtx, cancel := context.WithTimeout(ctx, touchTimeout)
-	defer cancel()
-	if err := c.uses.TouchAuthSession(writeCtx, idHash, now, now.Add(-touchInterval)); err != nil {
+	if err := c.uses.TouchAuthSession(ctx, idHash, now, now.Add(-touchInterval)); err != nil {
 		c.logger.WarnContext(ctx, "failed to record session use",
 			slog.String("principal_id", session.PrincipalID),
 			slog.String("auth_method", session.Method),

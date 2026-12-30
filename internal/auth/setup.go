@@ -99,6 +99,10 @@ func (a *Accounts) SetupLink(ctx context.Context, by Principal, chosen, baseURL 
 // stored already is a success. It returns ErrSetupRequired,
 // ErrDeclaredAdministrator, or a store error.
 func (a *Accounts) SetMode(ctx context.Context, by Principal, mode string) error {
+	// A write that reports an error may still have committed.
+	if mode != storage.AuthModeOff {
+		a.chain.forgetStartState()
+	}
 	if err := a.writes.SetAuthMode(ctx, mode, a.now(), attributionOf(by)); err != nil {
 		return fmt.Errorf("switch mode: %w", err)
 	}

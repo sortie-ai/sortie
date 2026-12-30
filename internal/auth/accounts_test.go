@@ -74,7 +74,7 @@ func TestAccountsBackoff(t *testing.T) {
 				}
 			}
 			now := accountsEpoch
-			accounts := NewAccounts(store, store, AccountSettings{})
+			accounts := NewAccounts(NewChain(store, store, Settings{}, nil), store, store, AccountSettings{})
 			accounts.now = func() time.Time { return now }
 
 			if _, err := accounts.SignIn(ctx, "ada", "not the password of ada", ""); !errors.Is(err, ErrSignInRefused) {
@@ -102,7 +102,7 @@ func TestAccountsHashingSlots(t *testing.T) {
 	t.Parallel()
 
 	store := newAdminStore(t)
-	accounts := NewAccounts(store, store, AccountSettings{})
+	accounts := NewAccounts(NewChain(store, store, Settings{}, nil), store, store, AccountSettings{})
 	for range cap(accounts.slots) {
 		accounts.slots <- struct{}{}
 	}

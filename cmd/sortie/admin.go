@@ -322,7 +322,7 @@ func (c *adminCall) useStore(ctx context.Context, file string, settings auth.Set
 	}
 
 	chain := auth.NewChain(store, store, settings, logger)
-	accounts := auth.NewAccounts(store, store, accountSettings)
+	accounts := auth.NewAccounts(chain, store, store, accountSettings)
 	c.api = &adminAPI{client: &http.Client{Transport: handlerTransport{server.HostHandler(chain, accounts, logger)}}}
 	c.assumedAddress = c.baseURL == "" && settings.PublicURL == ""
 	return closeStore, nil

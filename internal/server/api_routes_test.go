@@ -278,7 +278,7 @@ var apiRoutes = []apiRoute{
 		pattern:     "/api/v1/events",
 		tag:         tagState,
 		summary:     "Change signals and agent events",
-		description: "Streams a signal each time something the API serves changes, so a client can refetch what it shows instead of polling, and streams the agent events of each run named with `run`. The server-sent events stream stays open until the client disconnects or the server shuts down. A change signal carries no data.",
+		description: "Streams a signal each time something the API serves changes, so a client can refetch what it shows instead of polling, and streams the agent events of each run named with `run`. The server-sent events stream stays open until the client disconnects, the server shuts down, the caller loses access, or Sortie cannot check that access. The stream does not say why it ended. When access has ended, the next request gets `401` or `403`, and when Sortie could not check, it gets `503`. A change signal carries no data.",
 		method:      http.MethodGet,
 		query:       []string{"run"},
 		headers:     []string{"Last-Event-ID"},

@@ -71,7 +71,7 @@ kubectl apply -f examples/k8s/configmap.yaml
 kubectl rollout restart deployment/sortie
 ```
 
-After setup, a script and a Prometheus scrape each need an API token. Once authentication is on, only a token lets the scrape in. These commands create a service account named `prometheus` with the role `viewer`, then print a token for it:
+After setup, a script needs an API token. A Prometheus scrape needs one too, unless `server.metrics_anonymous: true` serves it without one. That works for a scrape that reaches Sortie by an IP address, `localhost`, or a name from `server.allowed_hosts` or `server.public_url`. These commands create a service account named `prometheus` with the role `viewer`, then print a token for it:
 
 ```sh
 kubectl exec deploy/sortie -- sortie admin service-account create --role viewer prometheus /home/sortie/config/WORKFLOW.md
@@ -80,7 +80,7 @@ kubectl exec deploy/sortie -- sortie admin token create --name scrape prometheus
 
 Sortie shows the token only once. The client sends it as `Authorization: Bearer <token>`. Give each script a service account of its own, with the role `operator` if the script changes state.
 
-A token sent to the Service name needs HTTPS, either from `server.tls` or from a proxy that is listed in `server.trusted_proxies` and sends `X-Forwarded-Proto: https`. Without it, Sortie answers `403` with the error code `insecure_transport`. On a network that you trust, you can instead set `server.allow_insecure_transport: true` in the `server` block and restart the Deployment. A client that reaches Sortie as `localhost`, such as through `kubectl port-forward`, can send its token over plain HTTP.
+A token sent to the Service name needs HTTPS, either from `server.tls` or from a proxy that is listed in `server.trusted_proxies` and sends `X-Forwarded-Proto: https`. Without it, Sortie answers `403` with the error code `insecure_transport`. A scrape that `server.metrics_anonymous` serves is not refused, but it needs no token either. Remove the token from the scraper configuration, because anyone on the network path can read a token sent over plain HTTP. On a network that you trust, you can instead set `server.allow_insecure_transport: true` in the `server` block and restart the Deployment. A client that reaches Sortie as `localhost`, such as through `kubectl port-forward`, can send its token over plain HTTP.
 
 ## Manifest files
 

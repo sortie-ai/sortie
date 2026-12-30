@@ -268,6 +268,8 @@ func (s *Server) identityError(w http.ResponseWriter, r *http.Request, err error
 			slog.String("path", r.URL.Path),
 			slog.Any("error", err),
 		)
+		// The write may have committed.
+		s.wakeStreams(r)
 	}
 	if errors.Is(answer.cause, auth.ErrHashingBusy) {
 		w.Header().Set("Retry-After", "5")
@@ -565,12 +567,23 @@ func (s *Server) routeAPITokenRevoke(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// wakeStreams makes every open stream check its caller again after a request
+// that may have changed what a caller is allowed. It runs before the answer is
+// written, so that a slow client cannot delay it.
+func (s *Server) wakeStreams(r *http.Request) {
+	if r.Method != http.MethodGet {
+		s.changes.accessChanged()
+	}
+}
+
 func (s *Server) writeServed(w http.ResponseWriter, r *http.Request, start time.Time, status int, body any) {
+	s.wakeStreams(r)
 	writeJSON(w, s.requestLogger(r), status, body)
 	s.logServed(r, start, status)
 }
 
 func (s *Server) writeNoContent(w http.ResponseWriter, r *http.Request, start time.Time) {
+	s.wakeStreams(r)
 	w.WriteHeader(http.StatusNoContent)
 	s.logServed(r, start, http.StatusNoContent)
 }
