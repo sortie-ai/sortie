@@ -5,6 +5,7 @@
 ```text
 function start_service(once_mode):
   configure_logging()
+  chosen_setup_token = take_from_own_environment("SORTIE_SETUP_TOKEN")   // no hook or agent inherits it
   start_observability_outputs()
   start_workflow_watch(on_change=reload_and_reapply_workflow)
 
@@ -13,8 +14,14 @@ function start_service(once_mode):
     log_validation_error(validation)
     fail_startup(validation)
 
+  database_file = resolve_database_file(create_if_missing=true)
+  if acquire_store_guard(database_file) is refused:       // before anything reads or migrates the store (Section 19.4)
+    fail_startup(refusal)
+  remove_setup_file_of_an_earlier_start()                 // a failure is a warning; startup continues
+
   open_or_create_sqlite_db()
   run_schema_migrations()
+  host_socket = listen_on_host_socket()                   // early, so a command that connects now waits; null on Windows, and after a failure, which is a warning
   load_rate_layers()                                     // token_rates, the operator table, the last good fetched table beside the database, the embedded table
   price_unrecorded_runs_once()                           // rows written before costs were recorded, under the rates in force now; a failure is logged, startup continues, and the next start retries
   start_price_table_fetch_unless_disabled(refresh_every=24h)  // on unless price_table.fetch is false; a failure never blocks startup
@@ -38,6 +45,16 @@ function start_service(once_mode):
 
   startup_terminal_workspace_cleanup()
 
+  http_listener = bind_http_port()                        // none for port 0 or a taken default port; a taken port that the operator chose fails startup
+  setup_link = null
+  if http_listener != null or host_socket != null:
+    build_authenticator_chain_and_accounts()
+  if http_listener != null:
+    warn_if_exposed_without_credentials()
+    setup_link = start_setup(chosen_setup_token)          // Section 15.8: null once an administrator exists or on a store with the marker; an error fails startup
+  else if chosen_setup_token is set:
+    log_warn("SORTIE_SETUP_TOKEN has no effect without an HTTP port")
+
   // Null without --once. Owned by the event loop, like state.
   once = null
   if once_mode:
@@ -45,9 +62,17 @@ function start_service(once_mode):
     if cfg.agent.max_sessions == 0 and cfg.agent.max_tokens == 0 and cfg.agent.max_cost_usd == 0:
       log_warn("--once keeps starting sessions for an issue until it leaves the active states because agent.max_sessions, agent.max_tokens, and agent.max_cost_usd are all 0; set one of them to cap the run")
 
+  if http_listener != null or host_socket != null:
+    serve_each_listener()
+  if setup_link != null and standard_error_is_a_terminal():
+    print_to_standard_error(setup_link)                   // never through the logger
+
   schedule_tick(delay_ms=0)
 
   event_loop(state, once)
+  shut_down_server()                                      // closes both listeners and removes the socket file
+  close_store()
+  release_store_guard()                                   // after the store is closed
   return once_result(once)                               // the exit status is decided from it (Section 8.1)
 
 function event_loop(state, once):

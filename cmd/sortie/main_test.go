@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sortie-ai/sortie/internal/hostaccess"
 	"github.com/sortie-ai/sortie/internal/orchestrator"
 	"github.com/sortie-ai/sortie/internal/storage"
 	"github.com/sortie-ai/sortie/internal/storage/sqlite"
@@ -2103,5 +2105,427 @@ Do {{ .issue.title }}.
 				t.Errorf("run(--once) result file = %s, want an issues entry %v", raw, want)
 			}
 		})
+	}
+}
+
+func setupTerminal(t *testing.T) {
+	t.Helper()
+	original := isTerminal
+	isTerminal = func(io.Writer) bool { return true }
+	t.Cleanup(func() { isTerminal = original })
+}
+
+func setupFileOf(t *testing.T, dbPath string) string {
+	t.Helper()
+	file, err := sqlite.ResolveFile(dbPath, false)
+	if err != nil {
+		t.Fatalf("ResolveFile(%q): %v", dbPath, err)
+	}
+	return hostaccess.DirFor(file).SetupFilePath()
+}
+
+func setupReadToken(t *testing.T, dbPath string) string {
+	t.Helper()
+	content, err := os.ReadFile(setupFileOf(t, dbPath))
+	if err != nil {
+		t.Fatalf("read the setup file: %v", err)
+	}
+	token, ok := strings.CutSuffix(string(content), "\n")
+	if !ok || token == "" {
+		t.Fatalf("setup file = %q, want a token and a newline", content)
+	}
+	return token
+}
+
+func setupDB(t *testing.T, dbPath string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("sqlite", dbPath+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatalf("sql.Open(%q): %v", dbPath, err)
+	}
+	t.Cleanup(func() { db.Close() }) //nolint:errcheck // test teardown
+	return db
+}
+
+func setupExec(t *testing.T, db *sql.DB, query string, args ...any) {
+	t.Helper()
+	if _, err := db.ExecContext(waittest.Context(t), query, args...); err != nil {
+		t.Fatalf("exec %q: %v", query, err)
+	}
+}
+
+func setupString(t *testing.T, db *sql.DB, query string) string {
+	t.Helper()
+	var got string
+	if err := db.QueryRowContext(waittest.Context(t), query).Scan(&got); err != nil {
+		t.Fatalf("query %q: %v", query, err)
+	}
+	return got
+}
+
+func setupIdentityRecords(t *testing.T, db *sql.DB) string {
+	t.Helper()
+	return setupString(t, db, `SELECT
+		COALESCE((SELECT group_concat(token_hash || ' ' || purpose || ' ' || expires_at || ' ' || used_at, ';')
+			FROM (SELECT * FROM single_use_tokens ORDER BY token_hash)), '')
+		|| ' | ' ||
+		COALESCE((SELECT group_concat(id || ' ' || action, ';') FROM (SELECT * FROM audit_events ORDER BY id)), '')`)
+}
+
+func setupMarkerStore(t *testing.T, dbPath string) {
+	t.Helper()
+	store, err := sqlite.Open(waittest.Context(t), dbPath)
+	if err != nil {
+		t.Fatalf("sqlite.Open(%q): %v", dbPath, err)
+	}
+	defer store.Close() //nolint:errcheck // test setup
+	if err := store.Migrate(waittest.Context(t)); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	setupExec(t, setupDB(t, dbPath), `UPDATE auth_state SET legacy_trust = 1`)
+}
+
+func setupServe(t *testing.T, wfPath string, port int, stderr *lockedBuf, ready string) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(waittest.Context(t))
+	done := make(chan struct{})
+	var code int
+	go func() {
+		defer close(done)
+		code = run(ctx, []string{"--port", strconv.Itoa(port), wfPath}, io.Discard, stderr)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		waittest.Receive(t, done, "run() return")
+		if code != 0 {
+			t.Errorf("run(%q) = %d, want 0; stderr:\n%s", wfPath, code, stderr.String())
+		}
+	})
+	waitForLog(t, stderr, ready, done)
+}
+
+func setupStatus(t *testing.T, method string, port int, path, body string) int {
+	t.Helper()
+	url := "http://127.0.0.1:" + strconv.Itoa(port) + path
+	request, err := http.NewRequestWithContext(waittest.Context(t), method, url, strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("NewRequest(%s %s): %v", method, url, err)
+	}
+	if body != "" {
+		request.Header.Set("Content-Type", "application/json")
+	}
+	client := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, url, err)
+	}
+	response.Body.Close() //nolint:errcheck // only the status is read
+	return response.StatusCode
+}
+
+func TestRunSetupKeepsTheTokenSecret(t *testing.T) {
+	const setupRecord = "no administrator exists; put the token from the setup file"
+
+	t.Run("standard error is no terminal", func(t *testing.T) {
+		wfPath := setupRunDir(t)
+		dbPath := filepath.Join(filepath.Dir(wfPath), ".sortie.db")
+		t.Setenv(setupTokenEnv, "")
+
+		var stdout, stderr lockedBuf
+		code := runUntilStarted(t, []string{"--log-level", "debug", "--port", strconv.Itoa(freePort(t)), wfPath}, &stdout, &stderr)
+
+		if code != 0 {
+			t.Fatalf("run() = %d, want 0; stderr:\n%s", code, stderr.String())
+		}
+		token := setupReadToken(t, dbPath)
+		if !strings.Contains(stderr.String(), setupRecord) {
+			t.Fatalf("stderr = %s, want the record %q", stderr.String(), setupRecord)
+		}
+		if strings.Contains(stderr.String(), token) || strings.Contains(stdout.String(), token) {
+			t.Errorf("run() output holds the setup token %q; stdout:\n%s\nstderr:\n%s", token, stdout.String(), stderr.String())
+		}
+		if runtime.GOOS == "windows" {
+			return
+		}
+		setupFile := setupFileOf(t, dbPath)
+		for path, want := range map[string]os.FileMode{filepath.Dir(setupFile): 0o700, setupFile: 0o600} {
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Fatalf("Stat(%q): %v", path, err)
+			}
+			if got := info.Mode().Perm(); got != want {
+				t.Errorf("mode of %q = %o, want %o", path, got, want)
+			}
+		}
+		if got := filepath.Base(filepath.Dir(setupFile)); got != ".sortie" {
+			t.Errorf("directory of the setup file = %q, want %q", got, ".sortie")
+		}
+	})
+
+	t.Run("standard error is a terminal", func(t *testing.T) {
+		wfPath := setupRunDir(t)
+		dbPath := filepath.Join(filepath.Dir(wfPath), ".sortie.db")
+		t.Setenv(setupTokenEnv, "")
+		setupTerminal(t)
+		port := strconv.Itoa(freePort(t))
+
+		var stdout, stderr lockedBuf
+		code := runUntilStarted(t, []string{"--log-level", "debug", "--port", port, wfPath}, &stdout, &stderr)
+
+		if code != 0 {
+			t.Fatalf("run() = %d, want 0; stderr:\n%s", code, stderr.String())
+		}
+		token := setupReadToken(t, dbPath)
+		printed := "\nNo administrator exists. Create one with this link. It works once, and the next start replaces it.\n" +
+			"http://127.0.0.1:" + port + "/ui/setup#" + token + "\n"
+		if !strings.Contains(stderr.String(), printed) {
+			t.Errorf("stderr = %s, want it to hold %q", stderr.String(), printed)
+		}
+		if got := strings.Count(stderr.String()+stdout.String(), token); got != 1 {
+			t.Errorf("run() output holds the setup token %d times, want 1; stderr:\n%s", got, stderr.String())
+		}
+	})
+}
+
+func TestIsTerminalDeniesWhatIsNoTerminal(t *testing.T) {
+	t.Parallel()
+
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe(): %v", err)
+	}
+	t.Cleanup(func() {
+		read.Close()  //nolint:errcheck // test teardown
+		write.Close() //nolint:errcheck // test teardown
+	})
+	regular, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	if err != nil {
+		t.Fatalf("os.Create: %v", err)
+	}
+	t.Cleanup(func() { regular.Close() }) //nolint:errcheck // test teardown
+	null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatalf("open %s: %v", os.DevNull, err)
+	}
+	t.Cleanup(func() { null.Close() }) //nolint:errcheck // test teardown
+
+	for name, file := range map[string]*os.File{"pipe": write, "regular file": regular, os.DevNull: null} {
+		if isTerminal(file) {
+			t.Errorf("isTerminal(%s) = true, want false", name)
+		}
+	}
+}
+
+func TestRunSetupChosenToken(t *testing.T) {
+	shortestAccepted := "Aa0-._+/=" + strings.Repeat("k", 23)
+
+	t.Run("accepted", func(t *testing.T) {
+		wfPath := setupRunDir(t)
+		dbPath := filepath.Join(filepath.Dir(wfPath), ".sortie.db")
+		t.Setenv(setupTokenEnv, shortestAccepted)
+		setupTerminal(t)
+		port := strconv.Itoa(freePort(t))
+
+		var stderr lockedBuf
+		code := runUntilStarted(t, []string{"--port", port, wfPath}, io.Discard, &stderr, func() {
+			if value, present := os.LookupEnv(setupTokenEnv); present {
+				t.Errorf("%s = %q once the start is done, want it unset", setupTokenEnv, value)
+			}
+		})
+
+		if code != 0 {
+			t.Fatalf("run() = %d, want 0; stderr:\n%s", code, stderr.String())
+		}
+		if got := setupReadToken(t, dbPath); got != shortestAccepted {
+			t.Errorf("token in the setup file = %q, want %q", got, shortestAccepted)
+		}
+		printed := " It works once.\nhttp://127.0.0.1:" + port + "/ui/setup#" + shortestAccepted + "\n"
+		if !strings.Contains(stderr.String(), printed) {
+			t.Errorf("stderr = %s, want it to hold %q", stderr.String(), printed)
+		}
+	})
+
+	t.Run("one character too short", func(t *testing.T) {
+		wfPath := setupRunDir(t)
+		short := shortestAccepted[:31]
+		t.Setenv(setupTokenEnv, short)
+
+		var stdout, stderr lockedBuf
+		code := runUntilStarted(t, []string{"--port", strconv.Itoa(freePort(t)), wfPath}, &stdout, &stderr)
+
+		if code != 1 {
+			t.Errorf("run() = %d, want 1; stderr:\n%s", code, stderr.String())
+		}
+		if strings.Contains(stdout.String()+stderr.String(), short) {
+			t.Errorf("run() output holds the refused value %q; stderr:\n%s", short, stderr.String())
+		}
+	})
+}
+
+func TestRunSetupOnTwoStoresInOneDirectory(t *testing.T) {
+	wfPath := setupRunDir(t)
+	dir := filepath.Dir(wfPath)
+	t.Setenv(setupTokenEnv, "")
+	coordinators := []struct {
+		db     string
+		port   int
+		stderr lockedBuf
+	}{{db: "first.db"}, {db: "second.db"}}
+
+	for i := range coordinators {
+		c := &coordinators[i]
+		workflow := bytes.Replace(minimalWorkflow(), []byte("---\n"), []byte("---\ndb_path: "+c.db+"\n"), 1)
+		path := filepath.Join(dir, c.db+".md")
+		if err := os.WriteFile(path, workflow, 0o644); err != nil {
+			t.Fatalf("WriteFile(%q): %v", path, err)
+		}
+		c.port = freePort(t)
+		setupServe(t, path, c.port, &c.stderr, "no administrator exists")
+	}
+
+	for i := range coordinators {
+		c := &coordinators[i]
+		token := setupReadToken(t, filepath.Join(dir, c.db))
+		body := fmt.Sprintf(`{"token":%q,"name":"root","password":"correct horse battery staple"}`, token)
+
+		got := setupStatus(t, http.MethodPost, c.port, "/api/v1/auth/exchange", body)
+
+		if got != http.StatusNoContent {
+			t.Errorf("exchange at the port of %s = %d, want %d", c.db, got, http.StatusNoContent)
+		}
+	}
+}
+
+func TestRunServesWithoutCredential(t *testing.T) {
+	tests := []struct {
+		name          string
+		workflowKeys  string
+		marker        bool
+		wantSetupFile bool
+	}{
+		{name: "store with the legacy-trust marker", marker: true},
+		{name: "new store with trust_network", workflowKeys: "server:\n  trust_network: true\n", wantSetupFile: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			wfPath := setupRunDir(t)
+			dbPath := filepath.Join(filepath.Dir(wfPath), ".sortie.db")
+			t.Setenv(setupTokenEnv, "")
+			workflow := bytes.Replace(minimalWorkflow(), []byte("---\n"), []byte("---\n"+tt.workflowKeys), 1)
+			if err := os.WriteFile(wfPath, workflow, 0o644); err != nil {
+				t.Fatalf("WriteFile(%q): %v", wfPath, err)
+			}
+			if tt.marker {
+				setupMarkerStore(t, dbPath)
+			}
+			port := freePort(t)
+			var stderr lockedBuf
+			setupServe(t, wfPath, port, &stderr, "http server listening")
+
+			got := setupStatus(t, http.MethodGet, port, "/api/v1/state", "")
+
+			if got != http.StatusOK {
+				t.Errorf("GET /api/v1/state without a credential = %d, want %d", got, http.StatusOK)
+			}
+			_, err := os.Stat(setupFileOf(t, dbPath))
+			if written := err == nil; written != tt.wantSetupFile {
+				t.Errorf("setup file written = %t (stat: %v), want %t", written, err, tt.wantSetupFile)
+			}
+		})
+	}
+}
+
+func TestRunSetupLinkBesideAStartWithoutAPort(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no host socket")
+	}
+	// The path of a host socket is limited to about 100 bytes, which
+	// t.TempDir exceeds.
+	dir, err := os.MkdirTemp("", "s")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) }) //nolint:errcheck // test teardown
+	t.Chdir(dir)
+	writeIssuesFixture(t, dir)
+	wfPath := writeWorkflowFile(t, dir)
+	dbPath := filepath.Join(dir, ".sortie.db")
+	t.Setenv(setupTokenEnv, "")
+
+	var earlier lockedBuf
+	if code := runUntilStarted(t, []string{"--port", strconv.Itoa(freePort(t)), wfPath}, io.Discard, &earlier); code != 0 {
+		t.Fatalf("earlier run() = %d, want 0; stderr:\n%s", code, earlier.String())
+	}
+	setupFile := setupFileOf(t, dbPath)
+	if _, err := os.Stat(setupFile); err != nil {
+		t.Fatalf("setup file of the earlier start: %v", err)
+	}
+
+	// A failure to listen means that another process holds the port, which
+	// takes it just as well.
+	if taken, err := net.Listen("tcp", "127.0.0.1:7678"); err == nil {
+		t.Cleanup(func() { taken.Close() }) //nolint:errcheck // test teardown
+	}
+
+	const baseURL = "https://sortie.example.com"
+	spent := strings.Repeat("s", 32)
+	unspent := strings.Repeat("u", 32)
+	setupLink := func(chosen string) (code int, stdout, stderr string) {
+		t.Setenv(setupTokenEnv, chosen)
+		var out, errOut bytes.Buffer
+		code = runAdmin(waittest.Context(t), []string{"setup-link", "--base-url", baseURL, wfPath}, &out, &errOut)
+		return code, out.String(), errOut.String()
+	}
+
+	var beside lockedBuf
+	code := runUntilStarted(t, []string{wfPath}, io.Discard, &beside, func() {
+		if _, err := os.Stat(setupFile); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("Stat(%q) = %v after a start without a port, want not exist", setupFile, err)
+		}
+		db := setupDB(t, dbPath)
+		spentHash := sha256.Sum256([]byte(spent))
+		setupExec(t, db, `INSERT INTO single_use_tokens (token_hash, purpose, principal_id, expires_at, used_at)
+			VALUES (?, 'setup', '', '', '2026-01-01T00:00:00.000000Z')`, fmt.Sprintf("%x", spentHash))
+		before := setupIdentityRecords(t, db)
+
+		for name, chosen := range map[string]string{"no value": "", "spent value": spent} {
+			code, stdout, stderr := setupLink(chosen)
+			if code != 1 || stdout != "" || !strings.Contains(stderr, "Sortie serves no HTTP port") {
+				t.Errorf("setup-link on a new store with %s = %d, stdout %q, stderr %q, want 1 and the refusal for a missing port", name, code, stdout, stderr)
+			}
+		}
+		if after := setupIdentityRecords(t, db); after != before {
+			t.Errorf("tokens and audit trail after refused commands = %q, want %q", after, before)
+		}
+
+		code, stdout, stderr := setupLink(unspent)
+		if want := baseURL + "/ui/setup#" + unspent + "\n"; code != 0 || stdout != want {
+			t.Errorf("setup-link with an unspent value = %d, stdout %q, stderr %q, want 0 and %q", code, stdout, stderr, want)
+		}
+
+		setupExec(t, db, `UPDATE auth_state SET legacy_trust = 1`)
+		// The stored form drops what is finer than a microsecond.
+		requested := time.Now().Truncate(time.Microsecond)
+		code, stdout, stderr = setupLink("")
+		if code != 0 || !strings.HasPrefix(stdout, baseURL+"/ui/setup#") {
+			t.Fatalf("setup-link on a store with the marker = %d, stdout %q, stderr %q, want 0 and a link", code, stdout, stderr)
+		}
+		storedTime := func(query string) time.Time {
+			at, err := time.Parse(time.RFC3339Nano, setupString(t, db, query))
+			if err != nil {
+				t.Fatalf("parse the time of %q: %v", query, err)
+			}
+			return at
+		}
+		expires := storedTime(`SELECT expires_at FROM single_use_tokens WHERE used_at = ''`)
+		recorded := storedTime(`SELECT at FROM audit_events ORDER BY id DESC LIMIT 1`)
+		if earliest, latest := requested.Add(24*time.Hour), recorded.Add(24*time.Hour); expires.Before(earliest) || expires.After(latest) {
+			t.Errorf("expiry of the setup token on a store with the marker = %v, want between %v and %v", expires, earliest, latest)
+		}
+	})
+
+	if code != 0 {
+		t.Fatalf("run() = %d, want 0; stderr:\n%s", code, beside.String())
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/sortie-ai/sortie/internal/auth"
@@ -166,11 +167,22 @@ func resolveServerHost(hostFlag string, hostFlagSet bool, serverSection map[stri
 	return hostStr, nil
 }
 
+func listenerURL(host string, port int) string {
+	if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
+		host = "localhost"
+	}
+	return "http://" + net.JoinHostPort(host, strconv.Itoa(port))
+}
+
 // resolveServerAuth reads the authentication keys of the server extension
 // section, where a null value reads as absent. A wrong value returns a
 // *[config.ConfigError] on its key.
 func resolveServerAuth(section map[string]any) (auth.Settings, error) {
 	var settings auth.Settings
+
+	if section["data_dir"] != nil {
+		return auth.Settings{}, &config.ConfigError{Field: "server.data_dir", Message: "belongs to the process-level configuration and is not accepted in a workflow file"}
+	}
 
 	if raw := section["trust_network"]; raw != nil {
 		trust, ok := raw.(bool)

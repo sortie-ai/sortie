@@ -14,7 +14,10 @@ Run it with the credential the table lists for that agent in place of `<CREDENTI
 
 ```sh
 docker run --rm --init \
+    --name sortie \
     -e <CREDENTIAL> \
+    -e SORTIE_DB_PATH=/home/sortie/data/.sortie.db \
+    -v sortie-data:/home/sortie/data \
     -v "$(pwd)/workspaces:/home/sortie/workspaces" \
     -v "$(pwd)/WORKFLOW.md:/home/sortie/WORKFLOW.md:ro" \
     -p 127.0.0.1:7678:7678 \
@@ -23,9 +26,15 @@ docker run --rm --init \
 
 ## Access to the API
 
-A new store answers a client that sends no credential with `401` on every route except the health probes, the dashboard page, `/metrics`, and the sign-in and link exchange routes (`POST /api/v1/auth/sign-in` and `POST /api/v1/auth/exchange`), until setup is complete. To serve such clients without setup, set `server.trust_network: true` in `WORKFLOW.md`. Everyone who reaches the published port is then served with the `operator` role, which includes every action on the dashboard and the API.
+A new store answers a client that sends no credential with `401` on every route except the health probes, the dashboard page, `/metrics`, and the sign-in and link exchange routes (`POST /api/v1/auth/sign-in` and `POST /api/v1/auth/exchange`), until setup is complete.
 
-Sortie keeps setup in its store. The command above mounts no volume for the store, so every new container starts as a new installation. To keep the store, mount a volume and point `db_path` or `SORTIE_DB_PATH` at a file in it.
+Sortie keeps setup in its store, which the command above puts on the `sortie-data` volume, so a later container on that volume stays set up. While no administrator exists, run this from a second terminal to print a one-time link that creates the first one and turns authentication on:
+
+```sh
+docker exec sortie sortie admin setup-link
+```
+
+The other remedy is to serve such clients without setup: set `server.trust_network: true` in `WORKFLOW.md`. Everyone who reaches the published port is then served with the `operator` role, which includes every action on the dashboard and the API.
 
 ## Available examples
 

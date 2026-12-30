@@ -20,7 +20,7 @@ func (s *Store) ReplaceSingleUseToken(ctx context.Context, token storage.SingleU
 	setup := token.Purpose == storage.PurposeSetup
 	owner, expiresAt := token.PrincipalID, token.ExpiresAt
 	if setup {
-		owner, expiresAt = "", time.Time{}
+		owner = ""
 	}
 
 	if at.IsZero() {
@@ -118,19 +118,23 @@ func (s *Store) ExchangeSetupToken(ctx context.Context, hash [sha256.Size]byte, 
 		return fmt.Errorf("exchange setup token for principal %q: %w", admin.ID, storage.ErrTokenSpent)
 	}
 
-	update, err := tx.ExecContext(ctx,
+	var expiresAt string
+	err = tx.QueryRowContext(ctx,
 		`UPDATE single_use_tokens SET used_at = ?
-		WHERE token_hash = ? AND purpose = ? AND used_at = ''`,
-		identityTime(at), hex.EncodeToString(hash[:]), storage.PurposeSetup)
-	if err != nil {
-		return fmt.Errorf("spend setup token for principal %q: %w", admin.ID, err)
-	}
-	spent, err := update.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("spend setup token for principal %q: %w", admin.ID, err)
-	}
-	if spent == 0 {
+		WHERE token_hash = ? AND purpose = ? AND used_at = '' AND (expires_at = '' OR expires_at > ?)
+		RETURNING expires_at`,
+		identityTime(at), hex.EncodeToString(hash[:]), storage.PurposeSetup, identityTime(at),
+	).Scan(&expiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("exchange setup token for principal %q: %w", admin.ID, storage.ErrTokenSpent)
+	}
+	if err != nil {
+		return fmt.Errorf("spend setup token for principal %q: %w", admin.ID, err)
+	}
+	// The expiry condition compares text, which damaged text sorting after the
+	// given time would pass.
+	if _, err := parseIdentityTime(expiresAt); err != nil {
+		return fmt.Errorf("exchange setup token for principal %q: %w", admin.ID, err)
 	}
 
 	taken, err := principalNameTaken(ctx, tx, storage.PrincipalUser, nameKey)
@@ -183,13 +187,16 @@ func (s *Store) GetSingleUseToken(ctx context.Context, hash [sha256.Size]byte, n
 	token := storage.SingleUseToken{Hash: hash}
 	var expiresAt string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT single_use_tokens.purpose, single_use_tokens.principal_id, single_use_tokens.expires_at
+		`SELECT purpose, principal_id, expires_at
 		FROM single_use_tokens
-		JOIN principals ON principals.id = single_use_tokens.principal_id
-		WHERE single_use_tokens.token_hash = ? AND single_use_tokens.purpose IN (?, ?)
-			AND single_use_tokens.used_at = '' AND single_use_tokens.expires_at > ?
-			AND principals.disabled_at = ''`,
-		hex.EncodeToString(hash[:]), storage.PurposeInvite, storage.PurposeReset, identityTime(now),
+		WHERE token_hash = ? AND used_at = '' AND (
+			(purpose = ? AND (expires_at = '' OR expires_at > ?) AND NOT `+administratorExists+`)
+			OR (purpose IN (?, ?) AND expires_at > ?
+				AND EXISTS (SELECT 1 FROM principals
+					WHERE principals.id = single_use_tokens.principal_id AND principals.disabled_at = '')))`,
+		hex.EncodeToString(hash[:]),
+		storage.PurposeSetup, identityTime(now), storage.RootScopeID, storage.RoleAdmin,
+		storage.PurposeInvite, storage.PurposeReset, identityTime(now),
 	).Scan(&token.Purpose, &token.PrincipalID, &expiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return storage.SingleUseToken{}, false, nil

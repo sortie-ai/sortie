@@ -132,7 +132,7 @@
           "Sign-in"
         ],
         "summary": "Set a password with a link",
-        "description": "Spends an invite or reset link, sets the password of its user, ends that user's earlier sessions, and starts a new one. `token` is the part of the link after `#`. A password has 15 to 256 characters. `401` means that the link was used, was replaced, or has expired. After `400` or `503` the link still works. After `500` with the code `session_not_started` the password is set, so sign in with it.",
+        "description": "Spends a setup, invite, or reset link, sets the password of its user, ends that user's earlier sessions, and starts a new one. A setup link creates the first administrator and turns authentication on, so it needs `name`, the name of that administrator. An invite or a reset link refuses `name` with `400`. `token` is the part of the link after `#`. A password has 15 to 256 characters. `401` means that the link was used, was replaced, or has expired. `409` means that the name is taken. After `400`, `409`, or `503` the link still works. After `500` with the code `session_not_started` the password is set, so sign in with it.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -176,6 +176,16 @@
               }
             },
             "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
           },
           "413": {
             "content": {
@@ -1545,7 +1555,7 @@
           "Users"
         ],
         "summary": "Create a user",
-        "description": "Creates a user with a role and no password. Issue an invite link to let the person set one. A name has 1 to 254 characters from `A-Z`, `a-z`, `0-9`, and `._@+-`, starts with a letter or a digit, and is not `host`, `network`, `sortie`, or `system`. `409` means that the name is taken: letter case does not distinguish names, and a disabled user keeps its name.",
+        "description": "Creates a user with a role and no password. Issue an invite link to let the person set one. A name has 1 to 254 characters from `A-Z`, `a-z`, `0-9`, and `._@+-`, starts with a letter or a digit, and is not `host`, `network`, `sortie`, or `system`. `409` means that the name is taken: letter case does not distinguish names, and a disabled user keeps its name. It also means that `role` is `admin` while no administrator exists yet, which only a setup link changes.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -1914,7 +1924,7 @@
           "Users"
         ],
         "summary": "Change a user's role",
-        "description": "Gives the user the role named in `role`, which applies from the user's next request. `409` means that the user is disabled, or that the change would leave no administrator. `{id}` is the `id` of a user from `GET /api/v1/users`.",
+        "description": "Gives the user the role named in `role`, which applies from the user's next request. `409` means that the user is disabled, that the change would leave no administrator, or that `role` is `admin` while no administrator exists yet. `{id}` is the `id` of a user from `GET /api/v1/users`.",
         "parameters": [
           {
             "in": "path",
@@ -3132,6 +3142,9 @@
       },
       "ExchangeRequest": {
         "properties": {
+          "name": {
+            "type": "string"
+          },
           "password": {
             "type": "string"
           },

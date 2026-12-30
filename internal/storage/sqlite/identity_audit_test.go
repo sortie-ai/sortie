@@ -195,6 +195,17 @@ func TestIdentityAuditTrail(t *testing.T) {
 		return func(at time.Time) error { return s.DisablePrincipal(ctx, id, at, byAdmin) }
 	}
 
+	setMode := func(mode string) func(time.Time) error {
+		return func(at time.Time) error { return s.SetAuthMode(ctx, mode, at, host) }
+	}
+	modeChanged := func(mode string) *storage.AuditEvent {
+		return auditWant(storage.HostPrincipalID, storage.AuditAuthModeChanged, "", "", mode)
+	}
+	declareAdmin := func(at time.Time) error {
+		binding := storage.RoleBinding{PrincipalID: "p-three", ScopeID: storage.RootScopeID, Role: storage.RoleAdmin, Declared: true}
+		return s.SaveRoleBinding(ctx, binding, at, byAdmin)
+	}
+
 	boundForParty := auditWant(adminID, storage.AuditRoleBindingSaved, userID, storage.RootScopeID, storage.RoleOperator)
 	boundForParty.OnBehalfOf = "party-7"
 
@@ -211,6 +222,9 @@ func TestIdentityAuditTrail(t *testing.T) {
 		{name: "create with a bad name", call: create("p-bad", storage.PrincipalUser, "Zqx bad name", nil, host), wantErr: storage.ErrPrincipalName},
 		{name: "bind admin before setup", call: bind(serviceID, storage.RootScopeID, storage.RoleAdmin, host), wantErr: storage.ErrSetupRequired},
 		{name: "create admin before setup", call: createWithRole("p-early", "Zqx-Early", storage.RoleAdmin, host), wantErr: storage.ErrSetupRequired},
+		{name: "turn authentication on before setup", call: setMode(storage.AuthModeOn), wantErr: storage.ErrSetupRequired},
+		{name: "turn authentication off while off", call: setMode(storage.AuthModeOff)},
+		{name: "set an unknown mode", call: setMode("paused"), wantAnyErr: true},
 		{name: "store first setup token without actor", call: offer(storage.PurposeSetup, "", "setup-1", storage.Attribution{}), silentChange: true},
 		{name: "store setup token by host", call: offer(storage.PurposeSetup, "", "setup-2", host),
 			want: auditWant(storage.HostPrincipalID, storage.AuditSingleUseTokenIssued, "", "", storage.PurposeSetup)},
@@ -223,6 +237,17 @@ func TestIdentityAuditTrail(t *testing.T) {
 			want: auditWant(adminID, storage.AuditPrincipalCreated, userID, "", "")},
 		{name: "create user with a role", call: createWithRole("p-three", "Zqx-Viewer", storage.RoleViewer, byAdmin),
 			want: auditWant(adminID, storage.AuditPrincipalCreated, "p-three", storage.RootScopeID, storage.RoleViewer)},
+		{name: "turn authentication off", call: setMode(storage.AuthModeOff), want: modeChanged(storage.AuthModeOff)},
+		{name: "turn authentication off again", call: setMode(storage.AuthModeOff)},
+		{name: "turn authentication on", call: setMode(storage.AuthModeOn), want: modeChanged(storage.AuthModeOn)},
+		{name: "declare an administrator", call: declareAdmin,
+			want: auditWant(adminID, storage.AuditRoleBindingSaved, "p-three", storage.RootScopeID, storage.RoleAdmin)},
+		{name: "turn authentication off over a declared administrator", call: setMode(storage.AuthModeOff), wantErr: storage.ErrDeclaredAdministrator},
+		{name: "disable the declared administrator", call: disable("p-three"),
+			want: auditWant(adminID, storage.AuditPrincipalDisabled, "p-three", "", "")},
+		{name: "turn authentication off past a disabled declared administrator", call: setMode(storage.AuthModeOff),
+			want: modeChanged(storage.AuthModeOff)},
+		{name: "turn authentication on again", call: setMode(storage.AuthModeOn), want: modeChanged(storage.AuthModeOn)},
 		{name: "create with a linked identity", call: create("p-twin", storage.PrincipalUser, "Zqx-Twin", identity, byAdmin), wantErr: storage.ErrIdentityLinked},
 		{name: "create with a taken name", call: create("p-twin", storage.PrincipalUser, strings.ToUpper(userName), nil, byAdmin), wantErr: storage.ErrNameTaken},
 		{name: "create without actor", call: create("p-anon", storage.PrincipalUser, "Zqx-Anon", nil, storage.Attribution{}), wantAnyErr: true},
@@ -271,6 +296,13 @@ func TestIdentityAuditTrail(t *testing.T) {
 			want: auditWant(adminID, storage.AuditPrincipalDisabled, userID, "", "")},
 		{name: "disable again", call: disable(userID)},
 		{name: "disable an unknown principal", call: disable("p-none"), wantErr: storage.ErrUnknownPrincipal},
+		{name: "turn authentication on while on without an administrator", silentChange: true,
+			call: func(at time.Time) error {
+				if _, err := s.db.ExecContext(ctx, `UPDATE principals SET disabled_at = ?`, identityTime(at)); err != nil {
+					return err
+				}
+				return setMode(storage.AuthModeOn)(at)
+			}},
 	}
 
 	var errorTexts []string

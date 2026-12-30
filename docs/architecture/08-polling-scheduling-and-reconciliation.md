@@ -398,7 +398,7 @@ Part J: Merge completion reconciliation (when `reactions.merge_completion` is co
 
 When Sortie starts:
 
-1. Enumerate workspace directories on disk.
+1. Enumerate workspace directories on disk, leaving out a directory named `.sortie`, which holds Sortie's own files.
 2. Map directory names back to issue identifiers.
 3. Query the tracker for the states of those specific issues.
 4. For each issue in a terminal state, remove the corresponding workspace directory.
@@ -445,7 +445,7 @@ sweep_workspaces(state, config):
 
 Rules that govern the pass:
 
-- The candidate set for a pass is every workspace key the listing returned. A key is excluded from evaluation before any tracker call when it belongs to a running entry, a scheduled retry, or a pending reaction entry whose kind pins its workspace. Exclusion precedence is running, then retry, then reaction, so a key present in more than one source is attributed to exactly one reason and the pass's outcome counters partition the candidate set (Section 13.1).
+- The candidate set for a pass is every workspace key the listing returned. The listing leaves out a directory named `.sortie`, which holds Sortie's own files, as the startup cleanup of Section 8.6 does. A key is excluded from evaluation before any tracker call when it belongs to a running entry, a scheduled retry, or a pending reaction entry whose kind pins its workspace. Exclusion precedence is running, then retry, then reaction, so a key present in more than one source is attributed to exactly one reason and the pass's outcome counters partition the candidate set (Section 13.1).
 - A pending reaction entry pins its workspace only when its kind carries an expiry. A kind that polls an external fact indefinitely (§11F and §11G) does not pin, because pinning it would hold a workspace on disk for as long as that unbounded poll runs. A kind the orchestrator does not recognize pins, the non-destructive default.
 - The terminal gate removes every evaluated key the tracker reports in a terminal state. A key whose state the tracker does not report on is not removed by this gate.
 - The age bound then evaluates whatever the terminal gate left, under the rules in Section 9.1. A failed tracker read leaves every evaluated key unclassified, so all of them reach the age bound rather than being skipped.

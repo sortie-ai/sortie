@@ -35,6 +35,8 @@ func TestSanitizeKey(t *testing.T) {
 		{"empty input", "", "", true, "sanitize"},
 		{"result is dot", ".", "", true, "sanitize"},
 		{"result is dotdot", "..", "", true, "sanitize"},
+		{"result is reserved", ".sortie", "", true, "sanitize"},
+		{"result is reserved in another letter case", ".Sortie", "", true, "sanitize"},
 	}
 
 	for _, tt := range tests {
@@ -584,8 +586,7 @@ func TestListWorkspaceKeys(t *testing.T) {
 		t.Parallel()
 		root := t.TempDir()
 
-		// Create two directories and one regular file.
-		for _, dir := range []string{"PROJ-1", "PROJ-2"} {
+		for _, dir := range []string{"PROJ-1", "PROJ-2", ".sortie"} {
 			if err := os.Mkdir(filepath.Join(root, dir), 0o750); err != nil {
 				t.Fatalf("setup mkdir %s: %v", dir, err)
 			}

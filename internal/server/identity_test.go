@@ -33,6 +33,8 @@ const (
 	identityHash      = "$argon2id$v=19$m=19456,t=2,p=1$c2l4dGVlbiBieXRlIHNsdA$k81ovk8fkH1PorA/36zCkEKia28tQyMQYijfaS5RQy4"
 )
 
+var identityHostRoutes = []string{"POST /host/setup-link", "POST /host/authentication/on", "POST /host/authentication/off"}
+
 var identityUserRoutes = []string{
 	"GET /api/v1/users", "POST /api/v1/users", "POST /api/v1/users/x/role",
 	"POST /api/v1/users/x/invite", "POST /api/v1/users/x/reset", "POST /api/v1/users/x/disable",
@@ -62,7 +64,7 @@ func identityNewStore(t *testing.T, logger *slog.Logger) identityFixture {
 	t.Cleanup(func() { _ = reads.Close() })
 	srv := New(Params{
 		Auth:       auth.NewChain(reads, store, auth.Settings{}, logger),
-		Accounts:   auth.NewAccounts(reads, store, ""),
+		Accounts:   auth.NewAccounts(reads, store, auth.AccountSettings{}),
 		SnapshotFn: fixedSnapshot(orchestrator.RuntimeSnapshotResult{}),
 		RefreshFn:  acceptingRefresh(),
 		Logger:     logger,
@@ -161,6 +163,18 @@ func (f identityFixture) call(t *testing.T, route, body string, status int, code
 func (f identityFixture) exchange(t *testing.T, token, password string, status int, code string) *httptest.ResponseRecorder {
 	t.Helper()
 	return f.call(t, "POST /api/v1/auth/exchange", identityBody("token", token, "password", password), status, code)
+}
+
+func (f identityFixture) refuseHostRoutes(t *testing.T, status int, code string, cookies ...*http.Cookie) {
+	t.Helper()
+	for _, route := range identityHostRoutes {
+		r := identityRequest(t, route, "", cookies...)
+		r.RemoteAddr = remotePeer
+		r.Header.Set("X-Forwarded-For", "127.0.0.1")
+		r.Header.Set("X-Forwarded-Host", "localhost")
+		r.Header.Set("Forwarded", "for=127.0.0.1;host=localhost")
+		f.expect(t, r, status, code)
+	}
 }
 
 func identityCookie(t *testing.T, rec *httptest.ResponseRecorder) *http.Cookie {
@@ -318,6 +332,8 @@ func TestIdentityLinks(t *testing.T) {
 
 	f.user(t, "ivy")
 	token := f.link(t, admin, "id-ivy", "invite")
+	named := identityBody("token", token, "name", "ivy", "password", identityPassword)
+	f.call(t, "POST /api/v1/auth/exchange", named, http.StatusBadRequest, "invalid_body")
 	f.exchange(t, token, "fourteen chars", http.StatusBadRequest, "invalid_password_length")
 	session := identityCookie(t, f.exchange(t, token, identityPassword, http.StatusNoContent, ""))
 	f.call(t, "GET /api/v1/state", "", http.StatusOK, "", session)
@@ -328,11 +344,20 @@ func TestIdentityLinks(t *testing.T) {
 
 	fresh := identityNewStore(t, slog.New(slog.DiscardHandler))
 	fresh.token(t, storage.PurposeSetup, "setup-token", "", time.Time{})
-	fresh.exchange(t, "setup-token", identityPassword, http.StatusUnauthorized, "link_not_valid")
-	owner := storage.Principal{ID: identityAdminID, Name: identityAdminName}
-	if err := fresh.store.ExchangeSetupToken(t.Context(), sha256.Sum256([]byte("setup-token")), owner, identityHash, time.Now()); err != nil {
-		t.Errorf("ExchangeSetupToken after the refused exchange = %v, want nil", err)
+	fresh.user(t, "dora")
+	identityMust(t, fresh.store.DisablePrincipal(t.Context(), "id-dora", time.Now(), storage.Attribution{Actor: identityAdminID}))
+	setUp := func(name string, status int, code string) *httptest.ResponseRecorder {
+		t.Helper()
+		body := identityBody("token", "setup-token", "name", name, "password", identityPassword)
+		return fresh.call(t, "POST /api/v1/auth/exchange", body, status, code)
 	}
+	fresh.call(t, "GET /api/v1/state", "", http.StatusUnauthorized, "authentication_required")
+	setUp("not a name", http.StatusBadRequest, "invalid_user_name")
+	setUp("dora", http.StatusConflict, "user_name_taken")
+	owner := identityCookie(t, setUp("grace", http.StatusNoContent, ""))
+	fresh.call(t, "GET /api/v1/state", "", http.StatusOK, "", owner)
+	fresh.call(t, "GET /api/v1/state", "", http.StatusUnauthorized, "authentication_required")
+	setUp("grace", http.StatusUnauthorized, "link_not_valid")
 }
 
 func TestIdentityRoles(t *testing.T) {
@@ -382,6 +407,7 @@ func TestIdentityRouteAccess(t *testing.T) {
 	}
 	fresh.call(t, "POST /api/v1/auth/sign-in", identityBody("name", "nobody", "password", identityPassword), http.StatusUnauthorized, "sign_in_refused")
 	fresh.exchange(t, "unknown", identityPassword, http.StatusUnauthorized, "link_not_valid")
+	fresh.refuseHostRoutes(t, http.StatusUnauthorized, "authentication_required")
 
 	legacy := identityNewStore(t, quiet)
 	db, err := sql.Open("sqlite", legacy.path)
@@ -393,9 +419,11 @@ func TestIdentityRouteAccess(t *testing.T) {
 		legacy.call(t, route, "", http.StatusForbidden, "insufficient_role")
 	}
 	legacy.call(t, "POST /api/v1/auth/sign-out", "", http.StatusUnauthorized, "authentication_required")
+	legacy.refuseHostRoutes(t, http.StatusForbidden, "insufficient_role")
 
 	f := identitySeeded(t, quiet)
 	admin := f.session(t, "admin", identityAdminID, "password", time.Now())
+	f.refuseHostRoutes(t, http.StatusForbidden, "insufficient_role", admin)
 	f.user(t, "vic")
 	viewer := f.session(t, "viewer", "id-vic", "password", time.Now())
 	for _, route := range append([]string{"DELETE /api/v1/users"}, identityUserRoutes...) {

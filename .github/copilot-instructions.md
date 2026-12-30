@@ -8,6 +8,7 @@
 cmd/sortie -> internal/* (wiring only)
 server -> domain, orchestrator, config, auth, logging, redact, registry, sentence, runstats, pricing, server/ui
 auth -> storage
+hostaccess -> workspacekit
 orchestrator -> domain, config, storage, workspace, workspacekit, registry, prompt, workflow, logging, redact, pricing, adapter-family packages that register no kind (scm/scmcore, agent/procutil); kind packages only via registry
 workflow -> config, prompt
 workspace -> domain, config, storage, agent/procutil, workspacekit

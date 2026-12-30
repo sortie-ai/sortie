@@ -7,6 +7,7 @@ Usage:
 Commands:
   validate                  Validate a workflow file without running it
   stats                     Summarize past runs: outcomes, duration, and cost
+  admin                     Set up sign-in, manage users, and recover access
   mcp-server                Start the MCP stdio server for agent-to-orchestrator communication
 
 Flags:

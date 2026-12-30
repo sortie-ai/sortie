@@ -9,16 +9,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - On GitLab and GitHub, prompt templates can use the new `outdated` key of a review comment to see that its line numbers are from an earlier version of the file. ([#1731](https://github.com/sortie-ai/sortie/issues/1731))
-- The new `server.trust_network`, `server.allowed_hosts`, and `server.public_url` settings choose whether clients without a credential are served and which host names Sortie answers to. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
+- New settings control who can use Sortie without signing in: `server.trust_network` allows it, and `server.allowed_hosts` and `server.public_url` list the names under which it works. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
 - People can now sign in with a user name and a password, and an administrator can use the API to add users, set their role, disable them, and give each one a single-use link for setting their own password. ([#1757](https://github.com/sortie-ai/sortie/issues/1757))
+- On a new installation, Sortie now shows a one-time link for creating the first administrator account, or saves a code for it in a file when it runs as a service. ([#1504](https://github.com/sortie-ai/sortie/issues/1504))
+- The new `sortie admin` command manages users, turns sign-in on or off, and gets you back in when you have lost access, from the machine that runs Sortie. ([#1504](https://github.com/sortie-ai/sortie/issues/1504))
+- A script can now set up a new installation by choosing the code for the first administrator account in `SORTIE_SETUP_TOKEN`. ([#1504](https://github.com/sortie-ai/sortie/issues/1504))
 
 ### Changed
 
-- A new installation, including a container without a volume for its store, now answers API requests without a credential with `401`, even from the same machine, until setup is complete or you set `server.trust_network: true`. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
-- On a new installation, a client or Prometheus that Sortie serves without a credential now gets `403` under a DNS name other than `localhost` until you add that name to `server.allowed_hosts`, and an existing installation does the same once you set that list. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
-- An existing installation that is reachable beyond loopback now warns at every start that it serves clients without a credential. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
+- A new installation now has to be set up with an administrator account before people or scripts can use it, unless you set `server.trust_network: true` to leave it open. A container without a volume for its database counts as new at every start. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
+- When people or tools such as Prometheus open a new installation without signing in, under a name such as `sortie.example.com`, they now get a `403` error until you add that name to `server.allowed_hosts`. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
+- An existing installation that other computers can reach now warns at every start that anyone who reaches it can use it without signing in. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
 - `Retry now` and `Check now` on the dashboard, and the same requests through the API, now fail with an error when Sortie cannot write to its database, instead of going ahead with no record of the request. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
-- On Linux and macOS, a new database file is now readable only by the account that runs Sortie, and an existing one that every local account can read is reported with a warning at every start. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
+- On Linux and macOS, only the account that runs Sortie can now read a new database file, and Sortie warns at start when other accounts can read an existing one. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
+- Two copies of Sortie can no longer run on the same database, which used to lose run history and start the same issue twice. Give each project its own database with `db_path`, and stop the old version before you start the new one. ([#1504](https://github.com/sortie-ai/sortie/issues/1504))
 
 ### Removed
 

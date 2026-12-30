@@ -1,8 +1,10 @@
 package sqlite
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -54,6 +56,34 @@ func (s *Store) Migrate(ctx context.Context) error {
 		if err := s.applyMigrations(ctx, m); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// ErrNewerSchema reports a store with a migration that this binary does not
+// know.
+var ErrNewerSchema = errors.New("the database was written by a newer release")
+
+// CheckSchema returns nil only when the store has applied exactly the
+// migrations this binary carries, and [ErrNewerSchema] when it has others. It
+// writes nothing.
+func (s *Store) CheckSchema(ctx context.Context) error {
+	applied, err := s.appliedVersions(ctx)
+	if err != nil {
+		return fmt.Errorf("check schema: %w", err)
+	}
+	missing := 0
+	for _, m := range migrations {
+		if _, ok := applied[m.Version]; !ok {
+			missing = cmp.Or(missing, m.Version)
+		}
+		delete(applied, m.Version)
+	}
+	if len(applied) > 0 {
+		return fmt.Errorf("check schema: %w", ErrNewerSchema)
+	}
+	if missing != 0 {
+		return fmt.Errorf("check schema: database lacks migration %d", missing)
 	}
 	return nil
 }

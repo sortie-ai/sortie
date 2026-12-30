@@ -45,6 +45,8 @@ var (
 	ErrSetupComplete     = errors.New("setup is complete")
 	ErrLastAdministrator = errors.New("no administrator would remain")
 	ErrTokenSpent        = errors.New("token is not usable")
+
+	ErrDeclaredAdministrator = errors.New("a declaration makes a principal an administrator")
 )
 
 // Attribution names the caller of an operation.
@@ -59,6 +61,8 @@ type AuthState struct {
 	LegacyTrust    bool              // an earlier release created the store
 	AccessRevision int64             // 0 until an access declaration is applied
 	AccessDigest   [sha256.Size]byte // of the resolved declaration at AccessRevision
+
+	HasAdministrator bool // an enabled principal holds RoleAdmin on RootScopeID
 }
 
 // Principal is a user or a service account.
@@ -174,4 +178,10 @@ type IdentityStore interface {
 	DeleteRoleBinding(ctx context.Context, principalID, scopeID string, at time.Time, by Attribution) error
 	// ListRoleBindings returns nothing for a disabled principal.
 	ListRoleBindings(ctx context.Context, principalID string) ([]RoleBinding, error)
+	// SetAuthMode stores mode, one of the AuthMode constants. The mode that is
+	// stored already succeeds and changes nothing, with or without an
+	// administrator. It returns ErrSetupRequired for AuthModeOn while no
+	// administrator exists, and ErrDeclaredAdministrator for AuthModeOff while
+	// a declared binding makes an enabled principal an administrator.
+	SetAuthMode(ctx context.Context, mode string, at time.Time, by Attribution) error
 }

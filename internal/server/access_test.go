@@ -6,11 +6,13 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -18,6 +20,7 @@ import (
 	"github.com/sortie-ai/sortie/internal/auth"
 	"github.com/sortie-ai/sortie/internal/orchestrator"
 	"github.com/sortie-ai/sortie/internal/storage"
+	"github.com/sortie-ai/sortie/internal/waittest"
 )
 
 const (
@@ -117,9 +120,52 @@ func TestGateFreshStoreRefusesEveryRoute(t *testing.T) {
 		assertGate(t, srv, loopbackHost, peer, slices.Concat(anyoneRoutes, []string{"GET /metrics"}), http.StatusUnauthorized, "authentication_required")
 	}
 	body := serveRequest(srv.Handler(), routeRequest(t, srv, "/api/v1/state", loopbackHost, loopbackPeer)).Body.String()
-	for _, remedy := range []string{"Complete setup", "server.trust_network: true"} {
+	for _, remedy := range []string{"Complete setup", "sortie admin setup-link", "server.trust_network: true"} {
 		if !strings.Contains(body, remedy) {
 			t.Errorf("GET /api/v1/state = %q, want the remedy %q", body, remedy)
+		}
+	}
+
+	administered := gateServer(&stubStates{state: storage.AuthState{Mode: storage.AuthModeOff, HasAdministrator: true}}, auth.Settings{})
+	rec := serveRequest(administered.Handler(), routeRequest(t, administered, "/api/v1/state", loopbackHost, loopbackPeer))
+	if got := rec.Body.String(); rec.Code != http.StatusUnauthorized || strings.Contains(strings.ToLower(got), "setup") {
+		t.Errorf("GET /api/v1/state with an administrator = %d %q, want 401 that does not mention setup", rec.Code, got)
+	}
+}
+
+func TestGateOnlyHostListenerServesHost(t *testing.T) {
+	t.Parallel()
+
+	srv := gateServer(freshStates(), auth.Settings{})
+	srv.handle("/host-only", auth.RequireHost, func(http.ResponseWriter, *http.Request) {})
+	var serving sync.WaitGroup
+	t.Cleanup(serving.Wait)
+	t.Cleanup(func() { _ = srv.httpServer.Close() })
+
+	for _, tt := range []struct {
+		name  string
+		serve func(net.Listener) error
+		want  int
+	}{
+		{"ServeHost", srv.ServeHost, http.StatusOK},
+		{"Serve", srv.Serve, http.StatusUnauthorized},
+	} {
+		ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("Listen: %v", err)
+		}
+		serving.Go(func() { _ = tt.serve(ln) })
+		r, err := http.NewRequestWithContext(waittest.Context(t), http.MethodGet, "http://"+ln.Addr().String()+"/host-only", nil)
+		if err != nil {
+			t.Fatalf("NewRequestWithContext: %v", err)
+		}
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatalf("GET /host-only over %s: %v", tt.name, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != tt.want {
+			t.Errorf("GET /host-only over %s = %d, want %d", tt.name, resp.StatusCode, tt.want)
 		}
 	}
 }

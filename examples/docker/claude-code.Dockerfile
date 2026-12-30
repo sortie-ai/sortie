@@ -18,6 +18,9 @@ COPY --from=sortie /usr/bin/sortie /usr/bin/sortie
 USER sortie
 WORKDIR /home/sortie
 
+# A new named volume takes the owner of the directory it is mounted on, else root.
+RUN mkdir /home/sortie/data
+
 # Wins over workspace.root, so workspaces land on the mounted volume.
 ENV SORTIE_WORKSPACE_ROOT=/home/sortie/workspaces
 

@@ -1,6 +1,6 @@
 //go:build unix
 
-package workspace
+package workspacekit
 
 import (
 	"errors"
@@ -8,12 +8,11 @@ import (
 	"syscall"
 )
 
-// tryLockFile takes an exclusive lock on f without waiting and reports
-// whether it got it. Callers open the lock file afresh for every
-// reservation: a flock lock belongs to the open file description, so
-// goroutines of one process exclude each other only when they hold separate
-// descriptions.
-func tryLockFile(f *os.File) (locked bool, err error) {
+// TryLock takes an exclusive lock on f without waiting and reports whether it
+// got it. A lock belongs to the open file description, so callers exclude each
+// other only when each opens the file itself. An exclusive lock over NFS needs
+// f opened for writing.
+func TryLock(f *os.File) (locked bool, err error) {
 	fd := descriptor(f)
 	for {
 		err = syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
@@ -31,9 +30,9 @@ func tryLockFile(f *os.File) (locked bool, err error) {
 	}
 }
 
-// unlockFile drops the lock on f. Closing the file drops it on every
-// platform, so a failure here changes nothing.
-func unlockFile(f *os.File) {
+// Unlock drops the lock that [TryLock] took on f. It reports nothing, because
+// closing f drops the lock too.
+func Unlock(f *os.File) {
 	_ = syscall.Flock(descriptor(f), syscall.LOCK_UN) //nolint:errcheck // closing the file releases the lock regardless
 }
 

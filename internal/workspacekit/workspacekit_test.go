@@ -831,3 +831,38 @@ func TestOpenPlainFile(t *testing.T) {
 		})
 	}
 }
+
+func TestReplaceFileWithAdjustsBeforeTheRename(t *testing.T) {
+	t.Parallel()
+
+	dir, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatalf("OpenRoot: %v", err)
+	}
+	defer dir.Close() //nolint:errcheck // test cleanup
+	if err := ReplaceFile(dir, "f.txt", []byte("old")); err != nil {
+		t.Fatalf("ReplaceFile(old) = %v, want nil", err)
+	}
+
+	refused := errors.New("refused")
+	var before string
+	adjust := func(f *os.File) error {
+		current, err := dir.ReadFile("f.txt")
+		if err != nil {
+			return err
+		}
+		before = string(current)
+		return refused
+	}
+	if err := ReplaceFileWith(dir, "f.txt", []byte("new"), adjust); !errors.Is(err, refused) {
+		t.Errorf("ReplaceFileWith(refusing adjust) = %v, want %v", err, refused)
+	}
+
+	after, err := dir.ReadFile("f.txt")
+	if err != nil || before != "old" || string(after) != "old" {
+		t.Errorf("f.txt = %q during adjust and %q, %v after its refusal, want %q both times", before, after, err, "old")
+	}
+	if names := listNames(t, dir.Name()); len(names) != 1 {
+		t.Errorf("directory holds %v, want f.txt alone", names)
+	}
+}

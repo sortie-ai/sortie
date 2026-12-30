@@ -51,10 +51,19 @@ func (r Role) String() string {
 type Principal struct {
 	ID     string // as the audit trail and the log name the caller; empty for an anonymous one
 	Role   Role
-	Method string // "password", "network_trust", or "anonymous"
+	Method string // "host", "password", "network_trust", or "anonymous"
 }
 
 type principalKey struct{}
+
+type hostPeerKey struct{}
+
+// WithHostPeer returns a copy of ctx that a [Chain] resolves to the host
+// principal without a credential. Only a server that has established that its
+// caller controls the host may mark a request with it.
+func WithHostPeer(ctx context.Context) context.Context {
+	return context.WithValue(ctx, hostPeerKey{}, true)
+}
 
 // WithPrincipal returns a copy of ctx that carries p.
 func WithPrincipal(ctx context.Context, p Principal) context.Context {
@@ -80,6 +89,7 @@ const (
 	RequireViewer
 	RequireOperator
 	RequireAdmin
+	RequireHost // the host principal alone, whatever role another holds
 )
 
 // Admits reports whether p may use a route of this access.
@@ -95,6 +105,8 @@ func (a Access) Admits(p Principal) bool {
 		return p.Role >= RoleOperator
 	case RequireAdmin:
 		return p.Role >= RoleAdmin
+	case RequireHost:
+		return p.ID == storage.HostPrincipalID
 	default:
 		return false
 	}

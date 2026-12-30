@@ -1,5 +1,5 @@
 # Sortie Deployment - single-replica with Recreate strategy.
-# SQLite requires exclusive filesystem access; do not increase replicas.
+# A second replica on one store refuses to start, so do not increase replicas.
 #
 # The default image assumes you have built an agent-specific image using one
 # of the Dockerfiles in examples/docker/. The base distroless image
