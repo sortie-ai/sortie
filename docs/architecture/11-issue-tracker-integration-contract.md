@@ -315,7 +315,7 @@ The GitHub adapter targets the REST API (plus the search endpoint) at `tracker.e
 **Normalization specifics.** Beyond the shared rules in Section 11.3:
 
 - `id` and `identifier` are both the repository-scoped issue number as a string; GitHub's global issue id is never read.
-- `priority` is always null, because GitHub issues carry no priority field.
+- `priority` is always null, because the adapter does not read the GitHub Priority issue field.
 - `blocked_by` is not read on the candidate path: every candidate is marked `blockers_unresolved` by default, and the shared resolution layer reads the issue dependencies route (`/issues/{number}/dependencies/blocked_by`), the GitHub form of the inverse `blocks` relation described in Section 11.3, per candidate after the cheaper eligibility gates pass. A candidate whose payload carries a dependency summary proving it has no dependencies at all clears the flag without a read. The by-ID read (`fetch_issue_by_id`) still reads the same route directly and clears the flag.
 - `parent` comes from the issue's parent route; a missing parent (HTTP 404) normalizes to nil rather than an error.
 - `assignee` is the first entry of the issue's assignee list.

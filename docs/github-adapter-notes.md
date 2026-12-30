@@ -24,13 +24,13 @@ One consequence: the pull request payload under the current pin carries no merge
 
 ## Where GitHub's model does not match ours
 
-**No workflow states.** A GitHub issue is open or closed. The adapter derives workflow state from repository labels and couples that to the native flag: a terminal target closes the issue, an active target on a closed issue reopens it. An open issue with no state label is in no state and is never dispatched: labeling an issue is how an operator hands it to Sortie. A closed issue reads terminal whatever its labels, as the terminal label it carries or else as the first configured terminal state, so a workflow names at least one terminal state. This is the same convention the Gitea adapter uses, deliberately, so operator configuration is uniform across the open/closed trackers.
+**Workflow state comes from labels, not from issue statuses.** GitHub has issue statuses, in public preview, and the adapter does not read or write them. It derives workflow state from repository labels and couples that to the native open or closed flag: a terminal target closes the issue, an active target on a closed issue reopens it. An open issue with no state label is in no state and is never dispatched: labeling an issue is how an operator hands it to Sortie. A closed issue reads terminal whatever its labels, as the terminal label it carries or else as the first configured terminal state, so a workflow names at least one terminal state. This is the same convention the Gitea adapter uses, deliberately, so operator configuration is uniform across the open/closed trackers.
 
 **The adapter creates no labels.** The repository is expected to carry the state labels before Sortie starts. Creating them would need broader permissions and would write into a namespace the repository's own conventions own. This is the opposite of the Gitea adapter's choice, and the difference is not arbitrary: GitHub's label-add route fails loudly on a name it will not accept, so an operator sees the failure. Gitea's does not, which is why that adapter creates on demand instead.
 
-**No priority field.** Priority labels reach the domain through the label list like any other label; the numeric priority field stays unset, which the domain reads as "no numeric priority".
+**The Priority issue field is not read.** GitHub offers Priority as an issue field, and the adapter ignores it. Priority labels reach the domain through the label list like any other label; the numeric priority field stays unset, which the domain reads as "no numeric priority".
 
-**Issue types exist but only for organizations.** Personal repositories, and organizations that have not configured them, return nothing, and the field normalizes to empty. Do not build anything that assumes it is populated.
+**The issue type is optional.** Organization and personal repositories both support issue types, but an issue nobody has given a type returns `null`, and the field normalizes to empty. Do not build anything that assumes it is populated.
 
 **Issues are addressed by repository-scoped number, not by the global id.** Both the domain ID and the domain identifier are that number; the global id is never read. `DisplayID` is qualified to `owner/repo#N` so a bare number is never ambiguous across repositories, and the qualifier does not overwrite a value already present.
 
