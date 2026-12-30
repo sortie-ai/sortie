@@ -547,7 +547,7 @@ The migration that introduces identity writes the row with `mode` `off`, `access
 | `disabled_at` | TEXT NOT NULL    | When the principal was disabled; empty while it is enabled                 |
 | `declared`    | INTEGER NOT NULL | `1` when an `access` declaration owns the record                           |
 
-A unique index over (`kind`, `name_key`) makes a name unique within a kind, so a user and a service account may share one. The name rule checks the characters of the name as given and only then lowercases it, because lowercasing turns the Kelvin sign into an ASCII `k`. A principal created with external identities is stored with all of them or not at all. No operation deletes a row, so an identifier in an audit event always resolves.
+A unique index over (`kind`, `name_key`) makes a name unique within a kind, so a user and a service account may share one. The name rule checks the characters of the name as given and only then lowercases it, because lowercasing turns the Kelvin sign into an ASCII `k`. A principal is stored with its external identities and, when a role is given, its binding on `root`, all or nothing. No operation deletes a row, so an identifier in an audit event always resolves.
 
 Disabling a principal is one transaction that sets `disabled_at`, deletes the principal's `auth_sessions` rows and unused `single_use_tokens` rows, and sets `revoked_at` on its unrevoked `api_tokens` rows, so a later re-enable revives none of them. Its password and role bindings stay. Disabling a disabled principal keeps the first time. Every credential lookup requires an enabled principal.
 
@@ -560,7 +560,7 @@ Disabling a principal is one transaction that sets `disabled_at`, deletes the pr
 | `role`         | TEXT NOT NULL    | `viewer`, `operator`, or `admin`                  |
 | `declared`     | INTEGER NOT NULL | `1` when an `access` declaration owns the binding |
 
-A unique index over (`principal_id`, `scope_id`) keeps one binding per principal and scope, and saving another replaces it. The table has no primary key. A disabled principal keeps its rows, and a read of its bindings returns none. An administrator is an enabled principal that holds `admin` on `root`. Outside a reconciliation of the `access` declaration, saving or deleting a binding and disabling a principal are refused when they would leave no administrator, and saving a binding is refused when it would create the first one, which takes a setup token, the host socket, or an `access` declaration (Section 15.8). Each check and its write are one operation.
+A unique index over (`principal_id`, `scope_id`) keeps one binding per principal and scope, and saving another replaces it. The table has no primary key. A disabled principal keeps its rows, and a read of its bindings returns none. An administrator is an enabled principal that holds `admin` on `root`. Outside a reconciliation of the `access` declaration, saving or deleting a binding and disabling a principal are refused when they would leave no administrator, and saving a binding, or creating a principal with `admin`, is refused when it would create the first one, which takes a setup token, the host socket, or an `access` declaration (Section 15.8). Each check and its write are one operation.
 
 **`external_identities`**: the identities of an identity provider or a trusted proxy that resolve to a principal
 
@@ -597,16 +597,18 @@ A unique index over `principal_id`, restricted to unused rows, admits one unused
 
 **`auth_sessions`**: the sessions of signed-in operators, not of agents
 
-| Column         | Type          | Notes                                                  |
-| -------------- | ------------- | ------------------------------------------------------ |
-| `id_hash`      | TEXT PK       | SHA-256 of the opaque session identifier               |
-| `principal_id` | TEXT NOT NULL | `principals.id`                                        |
-| `method`       | TEXT NOT NULL | How the operator signed in                             |
-| `created_at`   | TEXT NOT NULL | When the session started                               |
-| `last_used_at` | TEXT NOT NULL | Last use, to which the caller applies the idle timeout |
-| `expires_at`   | TEXT NOT NULL | Absolute expiry                                        |
+| Column         | Type          | Notes                                                                |
+| -------------- | ------------- | -------------------------------------------------------------------- |
+| `id_hash`      | TEXT PK       | SHA-256 of the opaque session identifier                             |
+| `principal_id` | TEXT NOT NULL | `principals.id`                                                      |
+| `method`       | TEXT NOT NULL | How the operator signed in; `password` for a sign-in and an exchange |
+| `created_at`   | TEXT NOT NULL | When the session started                                             |
+| `last_used_at` | TEXT NOT NULL | Last use, to which the caller applies the idle timeout               |
+| `expires_at`   | TEXT NOT NULL | Absolute expiry                                                      |
 
 A session is stored only for an enabled principal. A password sign-in, and the sign-in after a token exchange, store it only while the password hash they verified or stored is still the stored one, because the reset that replaces a hash has already ended the other sessions; a sign-in through an external identity has no password to compare. A read returns a session only before `expires_at` and while its principal is enabled. A sign-out deletes the row, as a disable and a reset delete the principal's rows.
+
+Storing a session also deletes, in the same transaction, the session that the new one replaces, which is the one the browser held, and every session whose `expires_at` is not after the new `created_at`. Neither deletion leaves an event of its own. A touch records a use by moving `last_used_at` forward, never backward. It updates and never inserts, so it cannot bring back a session that a disable, a reset, or a sign-out deleted: a touch of an unknown session does nothing. A touch leaves no event. Section 15.8 states which requests touch a session and how often.
 
 **`api_tokens`**: the bearer tokens of users and service accounts
 
@@ -642,7 +644,8 @@ The actions on identity records fill these columns as follows. An empty cell is 
 
 | `action`                                                | `principal_id`                                  | `object_id`                  | `detail`                           |
 | ------------------------------------------------------- | ----------------------------------------------- | ---------------------------- | ---------------------------------- |
-| `principal_created`, `principal_disabled`               | The principal                                   |                              |                                    |
+| `principal_created`                                     | The principal                                   | `root`, or empty without one | The role, or empty                 |
+| `principal_disabled`                                    | The principal                                   |                              |                                    |
 | `role_binding_saved`, `role_binding_deleted`            | The principal it binds                          | The scope                    | The role that was given or removed |
 | `single_use_token_issued`, `single_use_token_exchanged` | The user, or empty when a setup token is issued |                              | The purpose                        |
 | `signed_in`, `signed_out`                               | The principal of the session                    |                              |                                    |
@@ -677,7 +680,7 @@ A store belongs to one deployment and has one writer, the deployment's active co
 
 - **Backend selection.** SQLite is the default store and a production store for one coordinator. PostgreSQL is a store the operator selects for managed backups and recovery, a store not tied to one disk, and a standby coordinator. It does not admit a second writer. The backend and its connection settings belong to the process-level configuration. A deployment with one workflow and no process-level file MAY set them in that workflow's front matter, beside `db_path`. In a deployment with several workflows, a workflow file that sets a process-wide value is refused at load. Connection secrets use `$VAR` indirection (Section 6).
 - **Single-writer guard.** On SQLite the active coordinator holds an exclusive lock on the database file, and a second coordinator refuses to start. On PostgreSQL the active coordinator holds a writer lease, a row whose expiry the database server's clock decides, and renews it. A standby waits until the lease expires and then takes it. Every coordinator write carries the lease generation, so a write from a coordinator that lost its lease fails. A connection-bound advisory lock alone does not satisfy this guard.
-- **Readers.** `sortie stats` and the tool server that serves the session tools open the store as readers on either backend. A reader never takes the writer lock or the lease and never writes. On SQLite it opens the file read-only; on PostgreSQL it connects with read-only access. The coordinator also holds a read-only handle of its own while it serves, through which the HTTP server reads the authentication state on each request that needs it (Section 15.8), so that read does not wait behind a write transaction.
+- **Readers.** `sortie stats` and the tool server that serves the session tools open the store as readers on either backend. A reader never takes the writer lock or the lease and never writes. On SQLite it opens the file read-only; on PostgreSQL it connects with read-only access. The coordinator also holds a read-only handle of its own while it serves. Through it the HTTP server reads the identity records a request needs: the authentication state, sessions, role bindings, principals, passwords with their failure counters, and invite and reset tokens (Section 15.8). Those reads do not wait behind a write transaction, and a read that starts after a commit sees it. The HTTP server writes identity records, the last use of a session included, through the writing handle of the coordinator. Those writes do not pass through the event loop, because they change no orchestrator state.
 - **Scope key.** Every issue-keyed record carries the globally unique workflow identifier (Section 3.4), so two workflows whose trackers number issues identically never share a row. Records also carry the scope they belong to wherever a cap, budget, credential, or role binding is enforced per scope.
 - **Identity.** Identity records live in the store, never in process memory or local files, so a standby coordinator serves them after takeover and a revocation takes effect everywhere at once. A `$VAR` reference reconciled into a hashed store row is not a credential kept in a local file (Section 15.8). Section 19.2 describes the tables. The records are:
   - Principals (`principals`): a row for each user and each service account, with its name, its disabled state, and whether a declaration owns it. The well-known `host` and `network` principals have no row. A name is 1 to 254 characters from `A-Z`, `a-z`, `0-9`, and `._@+-`, starts with a letter or a digit, and is not `host`, `network`, `sortie`, or `system` in any case. The last two are reserved because, beside an action in the audit trail, they would read as Sortie itself. It is unique within its kind without regard to case, and a disabled principal keeps it. A principal's row is never deleted.

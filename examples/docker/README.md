@@ -23,7 +23,7 @@ docker run --rm --init \
 
 ## Access to the API
 
-A new store answers a client that sends no credential with `401` on every route except the health probes, the dashboard page, and `/metrics`, until setup is complete. To serve such clients without setup, set `server.trust_network: true` in `WORKFLOW.md`. Everyone who reaches the published port is then served with the `operator` role, which includes every action on the dashboard and the API.
+A new store answers a client that sends no credential with `401` on every route except the health probes, the dashboard page, `/metrics`, and the sign-in and link exchange routes (`POST /api/v1/auth/sign-in` and `POST /api/v1/auth/exchange`), until setup is complete. To serve such clients without setup, set `server.trust_network: true` in `WORKFLOW.md`. Everyone who reaches the published port is then served with the `operator` role, which includes every action on the dashboard and the API.
 
 Sortie keeps setup in its store. The command above mounts no volume for the store, so every new container starts as a new installation. To keep the store, mount a volume and point `db_path` or `SORTIE_DB_PATH` at a file in it.
 

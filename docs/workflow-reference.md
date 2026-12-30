@@ -2241,7 +2241,7 @@ A reverse proxy in front of Sortie must pass on the `Host` header the browser se
 
 #### Authentication
 
-Sortie identifies the caller of every route except the probes `/livez` and `/readyz`, `/`, the dashboard, the sign-in and exchange routes, and `/metrics` while authentication is off or `server.metrics_anonymous` is `true`. The probes stay anonymous in every mode with unchanged bodies. A caller is a principal that holds a role on the deployment: `viewer` reads every `GET` route, including the change stream and `/metrics`, `operator` also calls every state-changing route, and `admin` also manages users, tokens, and role bindings. A browser signs in with a password and holds a server-side session in a cookie. A machine sends `Authorization: Bearer <token>` on every route, the change stream and `/metrics` included. A credential never goes in a query string.
+Sortie identifies the caller of every route except the probes `/livez` and `/readyz`, `/`, the dashboard, the sign-in and exchange routes, and `/metrics` while authentication is off or `server.metrics_anonymous` is `true`. The probes stay anonymous in every mode with unchanged bodies. A caller is a principal that holds a role on the deployment: `viewer` reads every `GET` route except those that manage users, tokens, and role bindings, the change stream and `/metrics` included; `operator` also calls every state-changing route; and `admin` also manages users, tokens, and role bindings. A browser signs in with a password and holds a server-side session in a cookie. A machine sends `Authorization: Bearer <token>` on every route, the change stream and `/metrics` included. A credential never goes in a query string.
 
 Authentication is off until the first administrator exists, and it stays on afterward. Sortie refuses to remove the last administrator, never turns authentication off through configuration, and turns it off only through the host socket. While it is off:
 
@@ -2252,9 +2252,15 @@ Authentication is off until the first administrator exists, and it stays on afte
 
 Setup creates the first administrator, and authentication turns on in the same step. An administrator is any principal with the `admin` role on the deployment, and a declared service account with `admin` counts. On a new store, Sortie writes a single-use setup token to a file with mode `0600` in the `.sortie/` directory of the data directory, and prints the setup link when it starts in a terminal. On every store the first administrator is created only with a setup token, through the host socket, or by an `access` declaration that binds a service account to `admin`. On any store without an administrator, `sortie admin setup-link` generates a token on demand and prints the setup URL, built from `server.public_url` or `--base-url`. The data directory is `server.data_dir`, which defaults to the directory of the SQLite store. Setting `SORTIE_SETUP_TOKEN` chooses the token. A host socket with mode `0600` in the same `.sortie/` directory lets the `sortie admin` commands set up, enable authentication, and recover while Sortie runs, for the user that runs Sortie. Windows has no host socket, and the commands run with Sortie stopped.
 
-An administrator invites a person with a single-use link. The person sets their own password, which is at least 15 characters. A reset is a new link. API tokens carry a type prefix, show once, are stored hashed, and may expire. A token grants the lesser of its own role cap and the current role of its owner. Service accounts own automation tokens and outlive the people who created them. Disabling a user ends that user's sessions and tokens.
+An administrator invites a person with a single-use link. The person sets their own password with it through [`POST /api/v1/auth/exchange`](#post-apiv1authexchange). A new password has 15 to 256 characters, counted as Unicode code points after NFC normalization. Sortie trims nothing and has no composition rule. A reset is a new link. An invite link and a reset link each work for 24 hours, and a new link replaces the unused one of that user. Using a link sets the password and ends the user's sessions, and issuing one leaves both as they are. A link ends in `/ui/invite#<token>` or `/ui/reset#<token>`. With `server.public_url` set, the scheme and host of that key, port included, come before the path. Without the key the link is the path alone, and you put the address people use in front of it.
 
-A credential is accepted only over a secure transport: a loopback `Host`, native TLS, a peer in `server.trusted_proxies` that reports `https` through `X-Forwarded-Proto` or `Forwarded: proto=https`, or `server.allow_insecure_transport: true`. Otherwise the server answers `403` with the error code `insecure_transport` and never redirects. Sortie cannot see that a proxy rewrote `Host` to a loopback name, so a proxy must pass `Host` on and terminate TLS. A browser session lasts 12 hours idle and 7 days in total.
+A user signs in with a name and a password, and letter case does not distinguish names. Failed sign-ins in a row make the account wait. The first and second failure carry no wait, the third carries 1 second, each further one doubles it up to 256 seconds, and from the twelfth on it is 5 minutes. During a wait Sortie refuses the right password too. A try during a wait is not counted and does not extend it, and failed sign-ins do not disable an account. A successful sign-in clears the count, and so does using a reset link, which works during a wait. Every refused sign-in gets the same `401` with the error code `sign_in_refused`, so the answer does not show whether the account exists or is waiting.
+
+API tokens carry a type prefix, show once, are stored hashed, and may expire. A token grants the lesser of its own role cap and the current role of its owner. Service accounts own automation tokens and outlive the people who created them. Disabling a user ends that user's sessions and tokens.
+
+A credential is accepted only over a secure transport: a loopback `Host`, native TLS, a peer in `server.trusted_proxies` that reports `https` through `X-Forwarded-Proto` or `Forwarded: proto=https`, or `server.allow_insecure_transport: true`. Otherwise the server answers `403` with the error code `insecure_transport` and never redirects. Sortie cannot see that a proxy rewrote `Host` to a loopback name, so a proxy must pass `Host` on and terminate TLS.
+
+A browser session ends 12 hours after its last use and 7 days after it started, whichever comes first. Only the actions of a person extend it. A request that opens `/api/v1/events` or carries the header `Sortie-Automatic`, with any value, does not, and neither does a request for `/`, the dashboard, a health probe, the sign-in or exchange route, or `/metrics` while authentication is off or `server.metrics_anonymous` is `true`. Sortie records a use at most once every 5 minutes, so a session can end up to 5 minutes before the 12 hours are over. A sign-in from a browser that holds a live session ends that session. The response to a request with the cookie of an ended session clears the cookie. Every route that resolves its caller to a principal, as stated under [API Endpoints](#api-endpoints), answers that request `401` with the error code `authentication_required`, also where Sortie serves callers without a credential, and the other paths serve it.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -2262,7 +2268,7 @@ A credential is accepted only over a secure transport: a loopback `Host`, native
 | `server.data_dir` | path | the directory of the SQLite store | Holds the `.sortie/` directory with the setup file and the host socket. With a PostgreSQL store it defaults to the directory of the workflow file or of the process-level configuration file. Process-level configuration only. |
 | `server.allowed_hosts` | list of strings | not set | Host names accepted in the `Host` header besides `localhost`, IP literals, and the host of `server.public_url`, each without scheme, port, or path. An empty list counts as set. A request that would be served without a credential and carries another `Host` answers `403` with the error code `host_not_allowed`, except on the probes, the dashboard, and the sign-in and setup routes. A caller that no rule admits answers `401`, whatever its `Host`. While authentication is off, a store that predates authentication serves and logs a request with another `Host` until this key is set. A Prometheus target addressed by a DNS name needs its name here, or a token. |
 | `server.trusted_proxies` | list of IP addresses or CIDR ranges | empty | Peers whose `X-Forwarded-Proto` and `Forwarded` headers are believed. |
-| `server.public_url` | string (URL) | none | The address people use to reach Sortie. It forms setup and invite links. |
+| `server.public_url` | string (URL) | none | The address people use to reach Sortie. It forms setup, invite, and reset links. Invite and reset links use only its scheme and host, port included. |
 | `server.tls.cert_file`, `server.tls.key_file` | path | none | Serve the listener over TLS. Set both or neither. |
 | `server.allow_insecure_transport` | boolean | `false` | Accepts credentials over plain HTTP from any `Host`. |
 | `server.metrics_anonymous` | boolean | `false` | Keeps `/metrics` anonymous once authentication is on. |
@@ -2290,7 +2296,7 @@ access:
 | ------ | ------------------------ | ------------------------------------------------------------------ |
 | GET    | `/`                      | Redirects to `/ui/` with `302 Found`. |
 | GET    | `/ui/`                   | The dashboard: a client-side application that reads the JSON API and refetches when the change stream signals a change: run-history reads (History, the older runs of an issue page or a session view, and the issue lookup of the command palette) at most once per 5 seconds and Analytics at most once per 30 seconds, with the previous range's report read once after each. Prices reads its route each time it opens and never refetches on a change signal. |
-| GET    | `/livez`                 | Liveness probe. Returns 200 while the process is running and not draining, 503 during graceful shutdown. No I/O. |
+| GET    | `/livez`                 | Liveness probe. Returns 200 while the process is running and not draining, 503 during graceful shutdown. No I/O for a request without a session cookie. |
 | GET    | `/readyz`                | Readiness probe. Returns 200 when database, preflight, and workflow are healthy. Returns 503 with per-check status when any dependency fails. |
 | GET    | `/api/v1/state`          | System-wide runtime snapshot (running sessions, retry queue, pending pull request reactions, parked issues, the eligible issues Sortie holds back from dispatch, one entry per active issue in a stable order, the list of what needs a person, aggregate token/runtime totals, the usage windows each agent kind reported, the effective workflow shape, the health of Sortie's own checks, the Sortie version, and the process start time). Every row of an issue carries a plain English status sentence. |
 | GET    | `/api/v1/runs`           | Run history, newest first, one page at a time, narrowed by issue, dispatch rule, status, stage, completion-time range, and the range in which the issue ended. Every `issue_outcome` carries the sentence of how its issue ended. |
@@ -2305,9 +2311,18 @@ access:
 | POST   | `/api/v1/attention/{id}/acknowledge` | Record that a person has seen an item that needs a person: it leaves the attention count and stays listed with the time it was acknowledged until its cause clears, and a new cause shows as a new item. Changes nothing in the tracker or the pull request. Returns 200 OK, 404 when no current item has the ID, and 409 Conflict during graceful shutdown. Every 200 and 409 response says in one sentence what it did. |
 | POST   | `/api/v1/reactions/{identifier}/{kind}/check` | Make a pending pull request reaction check its pull request on the next poll tick instead of at its scheduled time. The check follows every rule of the reaction, and the request itself starts no agent and changes nothing in the tracker or the pull request. A reaction still waiting after that check keeps the time its next check was due before, so asking early never makes it wait longer. Returns 202 Accepted, 404 when the issue has no pending reaction of that kind, and 409 Conflict during graceful shutdown. Every 202 and 409 response says in one sentence what it did. |
 | GET    | `/api/v1/events`         | Server-sent event stream: one `change` event each time anything the JSON API serves changes, at most one a second, a `heartbeat` event every 15 seconds, and, for each run named with `run`, the run's agent events. A change signal carries no data; a client refetches what it shows. See [`GET /api/v1/events`: change signals and agent events](#get-apiv1events-change-signals-and-agent-events). |
+| POST   | `/api/v1/auth/sign-in`   | Sign in with a name and a password. Returns 204 and sets the session cookie. See [`POST /api/v1/auth/sign-in`](#post-apiv1authsign-in). |
+| POST   | `/api/v1/auth/exchange`  | Set a password with an invite or reset link, and sign in. Returns 204 and sets the session cookie. See [`POST /api/v1/auth/exchange`](#post-apiv1authexchange). |
+| POST   | `/api/v1/auth/sign-out`  | End the session of the caller. Returns 204 and clears the session cookie. See [`POST /api/v1/auth/sign-out`](#post-apiv1authsign-out). |
+| GET    | `/api/v1/users`          | List the users with their roles, disabled users included. Needs `admin`. See [`GET /api/v1/users`](#get-apiv1users). |
+| POST   | `/api/v1/users`          | Add a user with a role. Returns 201. Needs `admin`. See [`POST /api/v1/users`](#post-apiv1users). |
+| POST   | `/api/v1/users/{id}/role` | Change the role of a user. Returns 204. Needs `admin`. See [`POST /api/v1/users/{id}/role`](#post-apiv1usersidrole). |
+| POST   | `/api/v1/users/{id}/invite` | Issue an invite link for a user. Returns 201. Needs `admin`. See [the link routes](#post-apiv1usersidinvite-and-post-apiv1usersidreset). |
+| POST   | `/api/v1/users/{id}/reset` | Issue a reset link for a user. Returns 201. Needs `admin`. See [the link routes](#post-apiv1usersidinvite-and-post-apiv1usersidreset). |
+| POST   | `/api/v1/users/{id}/disable` | Disable a user. Returns 204. Needs `admin`. See [`POST /api/v1/users/{id}/disable`](#post-apiv1usersiddisable). |
 | GET    | `/metrics`               | Prometheus exposition-format scrape endpoint. Present only when `github.com/prometheus/client_golang` metrics are enabled (always co-located with the HTTP server). |
 
-Every route except `/livez`, `/readyz`, `/`, the dashboard document and its assets, the sign-in and exchange routes under `/api/v1/auth/`, and `/metrics` while authentication is off or `server.metrics_anonymous` is `true` resolves its caller to a principal. A `GET` route requires the `viewer` role and a state-changing route requires the `operator` role, except the routes under `/api/v1/auth/`, which act on the caller's own session. A request that cannot be resolved to a principal answers `401`, and a principal without the role answers `403`. See [Authentication](#authentication).
+Every route except `/livez`, `/readyz`, `/`, the dashboard document and its assets, the sign-in and exchange routes under `/api/v1/auth/`, and `/metrics` while authentication is off or `server.metrics_anonymous` is `true` resolves its caller to a principal. A `GET` route requires the `viewer` role and a state-changing route requires the `operator` role, except the routes under `/api/v1/auth/`, which act on the caller's own session, and the routes under `/api/v1/users`, `GET` included, which require the `admin` role. Sign-out admits any caller who presents a credential, one without a role included. A request that cannot be resolved to a principal answers `401`, and a principal without the role answers `403`. See [Authentication](#authentication).
 
 Authentication refuses a request with the errors below, and every `401` carries `WWW-Authenticate: Bearer realm="sortie"`.
 
@@ -2316,9 +2331,17 @@ Authentication refuses a request with the errors below, and every `401` carries 
 | `401` | `authentication_required` | The request presents no valid credential, and no rule serves it without one. The message names the remedy. |
 | `403` | `host_not_allowed` | The request would be served without a credential, and Sortie does not accept its `Host`. See `server.allowed_hosts` under [Authentication](#authentication). |
 | `403` | `insufficient_role` | The principal does not hold the role the route requires. |
-| `503` | `authentication_unavailable` | Sortie cannot read its authentication state, so it does not serve the request. |
+| `503` | `authentication_unavailable` | Sortie cannot read its authentication state, so it does not serve the request, or it cannot use its authentication store for a sign-in, a sign-out, or a user request, which it then does not carry out. |
 
-Authentication comes before every `404` and `405`. A path or a method that no route takes resolves its caller as a `viewer` route does, and a wrong method on an `/api/v1/` route needs the role of that route before it answers `405`. The probes, `/`, and the dashboard document and its assets are served without a read of the authentication state.
+Authentication comes before every `404` and `405`. A path or a method that no route takes resolves its caller as a `viewer` route does, and a wrong method on an `/api/v1/` route needs the role of that route before it answers `405`. The probes, `/`, and the dashboard document and its assets are served without a read of the authentication state, and a request for them without a session cookie reads nothing from the store. With a session cookie, Sortie looks the session up and serves the request also when that lookup fails.
+
+Sign-in, exchange, adding a user, and changing a role take a JSON object with string members. Sortie reads an absent member as an empty string. These routes refuse a body with the errors below. The routes under `/api/v1/auth/` and `/api/v1/users` ignore the query string, so send a password or a token in the body. A route among them that takes no body ignores one that is sent.
+
+| Status | Error code | When |
+| --- | --- | --- |
+| `415` | `unsupported_media_type` | The media type is not `application/json`. Parameters such as `charset` are ignored. |
+| `413` | `body_too_large` | The body is larger than 8 KiB. |
+| `400` | `invalid_body` | The body is not valid UTF-8, is not a single JSON value of the expected shape, holds an unknown member, or has data after the value. |
 
 All responses use `Content-Type: application/json; charset=utf-8` (JSON endpoints), except `GET /api/v1/events`, which uses `text/event-stream`. Error responses use a standard envelope: `{"error": {"code": "...", "message": "..."}}`. A state-changing request that a browser sends from a page on another origin gets `403` with the error code `cross_origin_request_rejected` on every path, health probes included, and this comes before every 404 or 405 stated here for a route. Every GET, HEAD, and OPTIONS request is not affected, and neither is a state-changing request that carries `Sec-Fetch-Site: same-origin` or `none`, or that carries no `Sec-Fetch-Site` header and either no `Origin` header or an `Origin` whose host equals the `Host` header. Any other `Sec-Fetch-Site` value is refused whatever `Origin` says. API endpoints (`/api/v1/*`) return 405 with the JSON error envelope. Health probes (`/livez`, `/readyz`) return the standard HTTP 405 plain-text response. The `/metrics` endpoint returns `text/plain` in Prometheus exposition format. The `/ui/` dashboard returns `text/html` for its document and the content type of each file for its assets.
 
@@ -2326,7 +2349,7 @@ All responses use `Content-Type: application/json; charset=utf-8` (JSON endpoint
 
 Sortie exposes Kubernetes z-pages health endpoints (`/livez` and `/readyz`) for liveness and readiness probes.
 
-**`GET /livez`** — Liveness probe. Returns 200 when the process is alive, 503 during graceful shutdown. No I/O; a single atomic flag check:
+**`GET /livez`** — Liveness probe. Returns 200 when the process is alive, 503 during graceful shutdown. For a request without a session cookie it does no I/O, only a single atomic flag check:
 
 ```json
 {"status": "pass"}
@@ -4887,7 +4910,7 @@ When Sortie cannot save the request, it answers `500` with the error code `check
 
 Streams a signal each time anything the JSON API serves changes, so a client refetches what it shows instead of polling, and streams the agent events of the runs the client names with `run`. The response is a server-sent event stream (`text/event-stream`) that stays open until the client leaves or Sortie shuts down. A change signal carries no data of its own: it names no issue and no agent message, and the stream shows nothing the JSON API does not. A method other than `GET` answers `405`.
 
-> **Important:** The route requires the `viewer` role. A request that authentication cannot resolve to a principal answers `401`, and a resolved principal without the role answers `403`. See [Authentication](#authentication).
+> **Important:** The route requires the `viewer` role. A request that authentication cannot resolve to a principal answers `401`, and a resolved principal without the role answers `403`. See [Authentication](#authentication). Opening the stream does not extend a browser session.
 
 **The `run` parameter.** Repeat `run=<dispatch_id>` or `run=<dispatch_id>:<seq>` once for each run the client shows, up to 16 per connection. The `dispatch_id` is the one the JSON API reports for a running row or a run. Without a `seq` the stream starts with every retained event of the run; with one, it starts after that `seq`. A `seq` above the run's newest `seq` reads as that `seq`. Every other query parameter is ignored. The cursor is a query parameter because `EventSource` cannot set a header on its first connection.
 
@@ -4978,6 +5001,129 @@ The heartbeat carries the revision part of the last change signal on the stream,
 **Browser connection limit.** Over plain HTTP a browser allows six connections per origin across all its tabs, and every open stream holds one. Open one stream per browser and share it across tabs instead of one stream per tab.
 
 **Reverse proxies.** Sortie sends `X-Accel-Buffering: no`, which nginx honors, so the stream is not buffered. Set the proxy's read timeout above 15 seconds; nginx's `proxy_read_timeout` defaults to 60 seconds.
+
+#### `POST /api/v1/auth/sign-in`
+
+Signs a user in with `name` and `password`. No credential is needed.
+
+```bash
+curl -i -c cookies.txt -H 'Content-Type: application/json' \
+  -d '{"name":"ada","password":"<password>"}' \
+  http://127.0.0.1:7678/api/v1/auth/sign-in
+```
+
+A success answers `204 No Content` and sets the session cookie. The cookie is `sortie_session_<port>` for a plain HTTP request whose `Host` is `localhost`, an address in `127.0.0.0/8`, or `::1`. Any other request gets `__Host-sortie_session_<port>` with `Secure`. `<port>` is the port in the `Host` header, and without one it is 443 for the `Secure` cookie and 80 for the other. The cookie has `Path=/`, `HttpOnly`, and `SameSite=Strict`, and carries no expiry, so a browser drops it when it closes.
+
+| Status | Error code | When |
+| --- | --- | --- |
+| `401` | `sign_in_refused` | The name is unknown or malformed, the password is wrong, the user is disabled or has not set a password yet, or the account is waiting after failed sign-ins. |
+| `503` | `sign_in_busy` | Sortie hashes at most 2 passwords at once, and this request did not get its turn within 5 seconds. The response carries `Retry-After: 5`. |
+
+#### `POST /api/v1/auth/exchange`
+
+Sets the password of a user from an invite or reset link and signs the user in. `token` is the part of the link after `#`, and `password` is the new password. No credential is needed. The wait after failed sign-ins does not apply, and a success clears it.
+
+```bash
+curl -i -c cookies.txt -H 'Content-Type: application/json' \
+  -d '{"token":"<token>","password":"<new password>"}' \
+  http://127.0.0.1:7678/api/v1/auth/exchange
+```
+
+A success answers `204 No Content`, ends the earlier sessions of the user, and sets the session cookie described under [`POST /api/v1/auth/sign-in`](#post-apiv1authsign-in). The link does not work again.
+
+| Status | Error code | When |
+| --- | --- | --- |
+| `401` | `link_not_valid` | The link was used, was replaced, has expired, or is unknown. |
+| `400` | `invalid_password_length` | The new password does not have 15 to 256 characters. The link still works. |
+| `503` | `sign_in_busy` | Too many sign-ins and exchanges are running, as under sign-in. The link still works. |
+| `500` | `session_not_started` | The password is set, but Sortie could not start a session. Sign in with the new password. |
+
+#### `POST /api/v1/auth/sign-out`
+
+Ends the session of the cookie on the request and takes no body. A success answers `204 No Content` and clears the cookie. When Sortie cannot end the session, it answers `503` with `authentication_unavailable`, and the session and the cookie stay.
+
+> **Important:** The route admits any caller who presents a credential, one without a role included. A request without one answers `401` with the error code `authentication_required`, also where Sortie serves callers without a credential. See [Authentication](#authentication).
+
+#### `GET /api/v1/users`
+
+Lists the users, ordered by name without regard to letter case. Disabled users stay in the list with the role they hold. Service accounts are not users and are not listed. `role` is `viewer`, `operator`, `admin`, or `null` for a user who holds none. The `id` of a user is what the routes under `/api/v1/users/{id}/` take.
+
+```http
+HTTP/1.1 200 OK
+{"users": [{"id": "Q7KZ2MXBN5TRH6WJD3CVFAYPEL", "name": "ada", "role": "admin", "disabled": false}]}
+```
+
+Because `users` is a route of its own, `GET /api/v1/{identifier}` cannot serve an issue whose identifier is exactly `users`.
+
+> **Important:** The route requires the `admin` role. A request that authentication cannot resolve to a principal answers `401`, and a resolved principal without the role answers `403`. See [Authentication](#authentication).
+
+#### `POST /api/v1/users`
+
+Adds a user with `name` and `role`, both required. `role` is `viewer`, `operator`, or `admin`, in lower case. The user cannot sign in until a password is set with an [invite link](#post-apiv1usersidinvite-and-post-apiv1usersidreset).
+
+```http
+POST /api/v1/users
+Content-Type: application/json
+
+{"name": "ada", "role": "operator"}
+```
+
+```http
+HTTP/1.1 201 Created
+{"id": "Q7KZ2MXBN5TRH6WJD3CVFAYPEL", "name": "ada", "role": "operator", "disabled": false}
+```
+
+| Status | Error code | When |
+| --- | --- | --- |
+| `400` | `invalid_role` | `role` is not one of the roles above. |
+| `400` | `invalid_user_name` | The name does not have 1 to 254 characters from `A-Z`, `a-z`, `0-9`, and `._@+-`, does not start with a letter or a digit, or is `host`, `network`, `sortie`, or `system` in any letter case. |
+| `409` | `user_name_taken` | A user has this name. Letter case does not distinguish names, and a disabled user keeps its name. |
+
+> **Important:** The route requires the `admin` role. A request that authentication cannot resolve to a principal answers `401`, and a resolved principal without the role answers `403`. See [Authentication](#authentication).
+
+#### `POST /api/v1/users/{id}/role`
+
+Changes the role of a user to `role`, which is `viewer`, `operator`, or `admin`. A success answers `204 No Content`, also when the user already holds that role. The new role applies to the user's next request.
+
+| Status | Error code | When |
+| --- | --- | --- |
+| `400` | `invalid_role` | `role` is not one of the roles above. |
+| `404` | `user_not_found` | No user has this identifier. |
+| `409` | `user_disabled` | The user is disabled. |
+| `409` | `last_administrator` | The change would leave no administrator. |
+
+An administrator can change their own role while another administrator exists. A user with the `admin` role counts as an administrator before they set a password, so make sure the other one can sign in before you give up yours.
+
+> **Important:** The route requires the `admin` role. A request that authentication cannot resolve to a principal answers `401`, and a resolved principal without the role answers `403`. See [Authentication](#authentication).
+
+#### `POST /api/v1/users/{id}/invite` and `POST /api/v1/users/{id}/reset`
+
+Both issue a single-use link with which the user sets their own password, and neither takes a body. No route lets an administrator set a password for another person. The link works for 24 hours and replaces the unused link of that user. Issuing it leaves the password and the open sessions as they are.
+
+```http
+HTTP/1.1 201 Created
+{"link": "https://sortie.example.com/ui/invite#<token>", "expires_at": "2026-02-25T20:15:30Z"}
+```
+
+The reset route answers with `/ui/reset#<token>`. Without `server.public_url`, `link` is the path alone, such as `/ui/invite#<token>`. Send the link to the person over a channel you trust: whoever holds it can set the password.
+
+| Status | Error code | When |
+| --- | --- | --- |
+| `404` | `user_not_found` | No user has this identifier. |
+| `409` | `user_disabled` | The user is disabled. |
+
+> **Important:** The route requires the `admin` role. A request that authentication cannot resolve to a principal answers `401`, and a resolved principal without the role answers `403`. See [Authentication](#authentication).
+
+#### `POST /api/v1/users/{id}/disable`
+
+Disables a user and takes no body. The user's sessions end, so the next request with one of them answers `401`, and the user's unused link stops working. A success answers `204 No Content`, also when the user is already disabled.
+
+| Status | Error code | When |
+| --- | --- | --- |
+| `404` | `user_not_found` | No user has this identifier. |
+| `409` | `last_administrator` | The user is the only administrator. Make another user an administrator first. |
+
+> **Important:** The route requires the `admin` role. A request that authentication cannot resolve to a principal answers `401`, and a resolved principal without the role answers `403`. See [Authentication](#authentication).
 
 #### `GET /metrics` — Prometheus Scrape Endpoint
 
@@ -6508,7 +6654,7 @@ A flat reference of every configuration field, for quick lookup. The "Env Overri
 | `server.host`                           | string (IP)      | `127.0.0.1`                  | —                                        | CLI `--host` overrides                                                         |
 | `server.trust_network`                  | boolean          | `false`                      | _(none)_                                 | Serves callers without a credential while authentication is off; restart required      |
 | `server.allowed_hosts`                  | `[string]`       | _(not set)_                  | _(none)_                                 | Extra accepted `Host` names; an empty list counts as set; restart required             |
-| `server.public_url`                     | string (URL)     | _(absent)_                   | _(none)_                                 | Its host joins the accepted `Host` names; restart required                             |
+| `server.public_url`                     | string (URL)     | _(absent)_                   | _(none)_                                 | Its host joins the accepted `Host` names, and its scheme and host start invite and reset links; restart required |
 | `logging.level`                         | string           | `info`                       | —                                        | CLI `--log-level` overrides                                                            |
 | `worker.ssh_hosts`                      | `[string]`       | _(absent)_                   | —                                        | SSH host targets; dynamic reload                                                       |
 | `worker.max_concurrent_agents_per_host` | integer          | _(absent)_                   | —                                        | Per-host cap; dynamic reload                                                           |
