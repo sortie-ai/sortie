@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"database/sql"
+	"errors"
 	"io"
 	"maps"
 	"net/http"
@@ -288,5 +289,27 @@ func TestAdminAuthOffWithSortieStopped(t *testing.T) {
 	}
 	if mode, events := state(); mode != wantMode || events != wantEvents {
 		t.Errorf("after auth off on %s: mode %q with %d events, want %q with %d", runtime.GOOS, mode, events, wantMode, wantEvents)
+	}
+}
+
+type fullDisk struct{}
+
+func (fullDisk) Write([]byte) (int, error) { return 0, errors.New("no space left on device") }
+
+func TestAdminReportsLostOutput(t *testing.T) {
+	wfPath := setupRunDir(t)
+	stoppedStore(t, filepath.Join(filepath.Dir(wfPath), ".sortie.db"), true)
+	if code, _, stderr := stoppedRunAdmin(t, "service-account", "create", "--role", "viewer", "ci", wfPath); code != 0 {
+		t.Fatalf("service-account create = %d, want 0; stderr: %s", code, stderr)
+	}
+
+	for _, args := range [][]string{
+		{"token", "create", "--name", "deploy", "ci", wfPath},
+		{"setup-link", "--base-url", "http://localhost:7678", wfPath},
+	} {
+		var stderr bytes.Buffer
+		if code := runAdmin(waittest.Context(t), args, fullDisk{}, &stderr); code != 1 {
+			t.Errorf("runAdmin(%q) with a full disk = %d, want 1; stderr: %s", args, code, &stderr)
+		}
 	}
 }

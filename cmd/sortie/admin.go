@@ -491,8 +491,13 @@ func (c *adminCall) unanswered(ctx context.Context, method string, cause error) 
 	return refusef("%s. The change may have happened or may still happen, and repeating the command is safe.", reason)
 }
 
-func (c *adminCall) print(format string, args ...any) {
-	fmt.Fprintf(c.stdout, format+"\n", args...) //nolint:errcheck // stdout write failure is unrecoverable
+// print fails for a script that captures the output, so that lost output does
+// not pass for success.
+func (c *adminCall) print(format string, args ...any) error {
+	if _, err := fmt.Fprintf(c.stdout, format+"\n", args...); err != nil {
+		return refusef("the command succeeded, but its output could not be written: %s.", err)
+	}
+	return nil
 }
 
 func (c *adminCall) note(format string, args ...any) {
@@ -505,8 +510,10 @@ type adminLink struct {
 }
 
 // The link stands alone on standard output, so that a script can capture it.
-func (c *adminCall) printLink(link string, lifetime ...string) {
-	c.print("%s", link)
+func (c *adminCall) printLink(link string, lifetime ...string) error {
+	if err := c.print("%s", link); err != nil {
+		return err
+	}
 	for _, sentence := range lifetime {
 		c.note("%s", sentence)
 	}
@@ -514,6 +521,7 @@ func (c *adminCall) printLink(link string, lifetime ...string) {
 	if strings.HasPrefix(link, "/") {
 		c.note("This is a path alone. Put the address people use to reach Sortie in front of it, or set server.public_url.")
 	}
+	return nil
 }
 
 func worksUntil(expiresAt time.Time) string {
@@ -542,7 +550,9 @@ func adminSetupLink(ctx context.Context, c *adminCall) error {
 			lifetime = append(lifetime, "A start that reads the same "+setupTokenEnv+" keeps this link.")
 		}
 	}
-	c.printLink(issued.Link, lifetime...)
+	if err := c.printLink(issued.Link, lifetime...); err != nil {
+		return err
+	}
 
 	c.note("It replaces the setup link before it.")
 	if chosen != "" && token != chosen {
@@ -558,15 +568,16 @@ func adminAuthOn(ctx context.Context, c *adminCall) error {
 	if err := c.send(ctx, http.MethodPost, "/host/authentication/on", nil, nil); err != nil {
 		return err
 	}
-	c.print("Authentication is on.")
-	return nil
+	return c.print("Authentication is on.")
 }
 
 func adminAuthOff(ctx context.Context, c *adminCall) error {
 	if err := c.send(ctx, http.MethodPost, "/host/authentication/off", nil, nil); err != nil {
 		return err
 	}
-	c.print("Authentication is off.")
+	if err := c.print("Authentication is off."); err != nil {
+		return err
+	}
 	c.note("Callers without a credential are now served only if the database is older than authentication, or with server.trust_network: true.")
 	return nil
 }
@@ -692,8 +703,7 @@ func adminAccountCreate(ctx context.Context, c *adminCall, kind adminKind) error
 	if err := c.send(ctx, http.MethodPost, kind.path, request, &created); err != nil {
 		return err
 	}
-	c.print("%s has the role %s.", created.Name, c.role)
-	return nil
+	return c.print("%s has the role %s.", created.Name, c.role)
 }
 
 func adminAccountSetRole(ctx context.Context, c *adminCall, kind adminKind) error {
@@ -701,8 +711,7 @@ func adminAccountSetRole(ctx context.Context, c *adminCall, kind adminKind) erro
 	if err != nil {
 		return err
 	}
-	c.print("%s has the role %s.", account.Name, c.role)
-	return nil
+	return c.print("%s has the role %s.", account.Name, c.role)
 }
 
 func adminAccountDisable(ctx context.Context, c *adminCall, kind adminKind) error {
@@ -710,8 +719,7 @@ func adminAccountDisable(ctx context.Context, c *adminCall, kind adminKind) erro
 	if err != nil {
 		return err
 	}
-	c.print("%s is disabled.", account.Name)
-	return nil
+	return c.print("%s is disabled.", account.Name)
 }
 
 type adminToken struct {
@@ -768,7 +776,9 @@ func adminTokenCreate(ctx context.Context, c *adminCall) error {
 	if _, err := c.sendForAccount(ctx, serviceAccounts, "tokens", request, &issued); err != nil {
 		return err
 	}
-	c.print("%s", issued.Token)
+	if _, err := fmt.Fprintln(c.stdout, issued.Token); err != nil {
+		return refusef("the token was issued, but it could not be written: %s. Its ID is %s. Revoke it, then issue another one.", err, issued.ID)
+	}
 	c.note("The token has the ID %s.", issued.ID)
 	c.note("Sortie does not show it again.")
 	if issued.ExpiresAt != nil {
@@ -782,8 +792,7 @@ func adminTokenRevoke(ctx context.Context, c *adminCall) error {
 	if _, err := c.sendForAccount(ctx, serviceAccounts, action, nil, nil); err != nil {
 		return err
 	}
-	c.print("The token %s is revoked.", c.tokenID)
-	return nil
+	return c.print("The token %s is revoked.", c.tokenID)
 }
 
 func adminUserInvite(ctx context.Context, c *adminCall) error {
@@ -799,6 +808,5 @@ func (c *adminCall) issueUserLink(ctx context.Context, action string) error {
 	if _, err := c.sendForAccount(ctx, userAccounts, action, nil, &issued); err != nil {
 		return err
 	}
-	c.printLink(issued.Link, worksUntil(*issued.ExpiresAt))
-	return nil
+	return c.printLink(issued.Link, worksUntil(*issued.ExpiresAt))
 }
