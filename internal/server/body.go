@@ -14,8 +14,9 @@ import (
 // longest user name.
 const maxBodyBytes = 8 << 10
 
-// readBody decodes the JSON body of r into dst, which points to a struct. When
-// it refuses the body, it has written the answer and returns false.
+// readBody decodes the JSON body of r into dst, which points to a
+// struct of strings. When it refuses the body, it has written the answer and
+// returns false.
 func (s *Server) readBody(w http.ResponseWriter, r *http.Request, dst any) (ok bool) {
 	// Parameters are ignored, so their errors are too: a type that does not
 	// parse comes back empty.
@@ -40,7 +41,8 @@ func (s *Server) readBody(w http.ResponseWriter, r *http.Request, dst any) (ok b
 	return true
 }
 
-// decodeOneValue reports whether body is one JSON value that dst takes whole.
+// decodeOneValue reports whether body is one JSON object of strings that dst
+// takes whole.
 // The decoder's error stays here, because it quotes an unknown member name, and
 // a client that swaps a name and a value puts the password there.
 func decodeOneValue(body []byte, dst any) bool {
@@ -48,11 +50,17 @@ func decodeOneValue(body []byte, dst any) bool {
 	if !utf8.Valid(body) {
 		return false
 	}
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(dst) != nil {
+	// Decoded into dst alone, a null would pass as an empty string.
+	var members map[string]*string
+	if json.Unmarshal(body, &members) != nil || members == nil {
 		return false
 	}
-	_, err := decoder.Token()
-	return errors.Is(err, io.EOF)
+	for _, value := range members {
+		if value == nil {
+			return false
+		}
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(dst) == nil
 }

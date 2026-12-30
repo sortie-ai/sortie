@@ -295,6 +295,21 @@ func TestIdentitySignIn(t *testing.T) {
 	}
 }
 
+func TestIdentityBodyRefused(t *testing.T) {
+	t.Parallel()
+
+	f := identitySeeded(t, slog.New(slog.DiscardHandler))
+	for _, body := range []string{
+		`null`,
+		`{"name":"ada.lovelace","password":null}`,
+		`{"name":"ada.lovelace","password":1}`,
+		`{"name":"ada.lovelace","password":"x"} {}`,
+		`{"name":"ada.lovelace","password":"x","role":"admin"}`,
+	} {
+		f.call(t, "POST /api/v1/auth/sign-in", body, http.StatusBadRequest, "invalid_body")
+	}
+}
+
 func TestIdentityLinks(t *testing.T) {
 	t.Parallel()
 
