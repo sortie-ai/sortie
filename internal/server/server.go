@@ -698,6 +698,7 @@ func HostHandler(chain *auth.Chain, accounts *auth.Accounts, logger *slog.Logger
 		chain:    chain,
 		accounts: accounts,
 		logger:   logger,
+		changes:  newChangeFeed(),
 	}
 	s.handleIdentityRoutes()
 	handler := s.guarded()

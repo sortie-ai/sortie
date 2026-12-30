@@ -359,6 +359,9 @@ func listeningAttrs(addr net.Addr, isTLS bool, settings auth.Settings) []any {
 	if settings.AllowInsecureTransport {
 		attrs = append(attrs, slog.Bool("allow_insecure_transport", true))
 	}
+	if settings.MetricsAnonymous {
+		attrs = append(attrs, slog.Bool("metrics_anonymous", true))
+	}
 	return attrs
 }
 
@@ -1008,7 +1011,7 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
 		chain = auth.NewChain(states, store, br.serverAuth, br.logger)
 		// Deferred after states.Close, so that no lookup meets a closed handle.
 		defer chain.Close()
-		accounts = auth.NewAccounts(states, store, settings)
+		accounts = auth.NewAccounts(chain, states, store, settings)
 	}
 
 	// Without a port nobody could open a setup link, so no token is made.
@@ -1016,6 +1019,10 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
 	switch {
 	case serverEnabled:
 		if err := chain.WarnAtStart(startCtx, ln.Addr()); err != nil {
+			br.logger.Error("failed to read authentication state", slog.Any("error", err))
+			return 1
+		}
+		if err := chain.KeepStartState(startCtx); err != nil {
 			br.logger.Error("failed to read authentication state", slog.Any("error", err))
 			return 1
 		}

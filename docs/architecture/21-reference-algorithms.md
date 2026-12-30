@@ -54,6 +54,7 @@ function start_service(once_mode):
     build_authenticator_chain_and_accounts()
   if http_listener != null:
     warn_if_exposed_without_credentials()
+    keep_authentication_state_while_off()                 // Section 15.8: SQLite alone; a failed read fails startup
     setup_link = start_setup(chosen_setup_token)          // Section 15.8: null once an administrator exists or on a store with the marker; an error fails startup
   else if chosen_setup_token is set:
     log_warn("SORTIE_SETUP_TOKEN has no effect without an HTTP port")

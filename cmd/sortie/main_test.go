@@ -2603,3 +2603,83 @@ func TestRunServesHTTPS(t *testing.T) {
 		t.Errorf("run() stderr does not contain %q:\n%s", want, stderr.String())
 	}
 }
+
+func TestRunStartState(t *testing.T) {
+	tests := []struct {
+		name         string
+		workflowKeys string
+		wantMetrics  int
+		wantCode     string
+		wantAttr     string
+	}{
+		{name: "metrics decided by the start state", wantMetrics: http.StatusServiceUnavailable, wantCode: "authentication_unavailable"},
+		{name: "metrics served by the opt-out", workflowKeys: "server:\n  metrics_anonymous: true\n", wantMetrics: http.StatusOK, wantAttr: "true"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			wfPath := setupRunDir(t)
+			dbPath := filepath.Join(filepath.Dir(wfPath), ".sortie.db")
+			t.Setenv(setupTokenEnv, "")
+			workflow := bytes.Replace(minimalWorkflow(), []byte("---\n"), []byte("---\n"+tt.workflowKeys), 1)
+			if err := os.WriteFile(wfPath, workflow, 0o644); err != nil {
+				t.Fatalf("WriteFile(%q) = %v, want nil", wfPath, err)
+			}
+			setupMarkerStore(t, dbPath)
+			store, err := sqlite.Open(waittest.Context(t), dbPath)
+			if err != nil {
+				t.Fatalf("sqlite.Open(%q) = %v, want nil", dbPath, err)
+			}
+			token := strings.Repeat("s", 32)
+			setup := storage.SingleUseToken{Hash: sha256.Sum256([]byte(token)), Purpose: storage.PurposeSetup, ExpiresAt: time.Now().Add(time.Hour)}
+			if err := errors.Join(store.ReplaceSingleUseToken(waittest.Context(t), setup, time.Now(), storage.Attribution{}), store.Close()); err != nil {
+				t.Fatalf("seeding the setup token = %v, want nil", err)
+			}
+			port := strconv.Itoa(freePort(t))
+
+			expect := func(method, path, body string, wantStatus int, wantCode string) {
+				req, err := http.NewRequestWithContext(waittest.Context(t), method, "http://127.0.0.1:"+port+path, strings.NewReader(body))
+				if err != nil {
+					t.Fatalf("NewRequest(%s %s) = %v, want nil", method, path, err)
+				}
+				req.Header.Set("Content-Type", "application/json")
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatalf("%s %s = %v, want nil", method, path, err)
+				}
+				defer resp.Body.Close() //nolint:errcheck // test teardown
+				var answer struct {
+					Error struct {
+						Code string `json:"code"`
+					} `json:"error"`
+				}
+				if resp.StatusCode != http.StatusOK {
+					err = json.NewDecoder(resp.Body).Decode(&answer)
+				}
+				if err != nil || resp.StatusCode != wantStatus || answer.Error.Code != wantCode {
+					t.Errorf("%s %s = %d %q, %v, want %d %q", method, path, resp.StatusCode, answer.Error.Code, err, wantStatus, wantCode)
+				}
+			}
+			useWithoutState := func() {
+				setupExec(t, setupDB(t, dbPath), `DROP TABLE auth_state`)
+				expect(http.MethodGet, "/metrics", "", http.StatusOK, "")
+				expect(http.MethodGet, "/api/v1/state", "", http.StatusOK, "")
+				expect(http.MethodPost, "/api/v1/auth/exchange", `{"token":"`+token+`","name":"root","password":"correct horse battery staple"}`,
+					http.StatusServiceUnavailable, "authentication_unavailable")
+				expect(http.MethodGet, "/metrics", "", tt.wantMetrics, tt.wantCode)
+				expect(http.MethodGet, "/api/v1/state", "", http.StatusServiceUnavailable, "authentication_unavailable")
+			}
+
+			var stderr lockedBuf
+			if code := runUntilStarted(t, []string{"--port", port, wfPath}, io.Discard, &stderr, useWithoutState); code != 0 {
+				t.Fatalf("run() = %d, want 0; stderr:\n%s", code, stderr.String())
+			}
+
+			_, record, listening := strings.Cut(stderr.String(), `msg="http server listening"`)
+			record, _, _ = strings.Cut(record, "\n")
+			if _, got, _ := strings.Cut(record, "metrics_anonymous="); !listening || got != tt.wantAttr {
+				t.Errorf("metrics_anonymous of the start record = %q (record found %t), want %q; stderr:\n%s", got, listening, tt.wantAttr, stderr.String())
+			}
+		})
+	}
+}

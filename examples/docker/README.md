@@ -36,7 +36,7 @@ docker exec sortie sortie admin setup-link
 
 The other remedy is to serve such clients without setup: set `server.trust_network: true` in `WORKFLOW.md`. Everyone who reaches the published port is then served with the `operator` role, which includes every action on the dashboard and the API.
 
-After setup, a script and a Prometheus scrape each need an API token. These commands create a service account named `prometheus` with the role `viewer`, then print a token for it:
+After setup, a script needs an API token. A Prometheus scrape needs one too, unless `server.metrics_anonymous: true` serves it without one. That works for a scrape that reaches Sortie by an IP address, `localhost`, or a name from `server.allowed_hosts` or `server.public_url`. These commands create a service account named `prometheus` with the role `viewer`, then print a token for it:
 
 ```sh
 docker exec sortie sortie admin service-account create --role viewer prometheus
@@ -45,7 +45,7 @@ docker exec sortie sortie admin token create --name scrape prometheus
 
 Sortie shows the token only once. The client sends it as `Authorization: Bearer <token>`. Give each script a service account of its own, with the role `operator` if the script changes state.
 
-A client on this machine that uses `localhost:7678` can send its token over plain HTTP. A token sent from another container needs HTTPS, either from `server.tls` or from a proxy that is listed in `server.trusted_proxies` and sends `X-Forwarded-Proto: https`. Without it, Sortie answers `403` with the error code `insecure_transport`. On a network that you trust, you can instead set `server.allow_insecure_transport: true` in `WORKFLOW.md` and restart the container.
+A client on this machine that uses `localhost:7678` can send its token over plain HTTP. A token sent from another container needs HTTPS, either from `server.tls` or from a proxy that is listed in `server.trusted_proxies` and sends `X-Forwarded-Proto: https`. Without it, Sortie answers `403` with the error code `insecure_transport`. A scrape that `server.metrics_anonymous` serves is the exception, because Sortie does not read its token. On a network that you trust, you can instead set `server.allow_insecure_transport: true` in `WORKFLOW.md` and restart the container.
 
 With `server.tls` set, the port speaks HTTPS alone, and the health check built into these images marks the container unhealthy. Replace it with this option of `docker run`:
 

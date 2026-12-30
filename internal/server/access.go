@@ -73,33 +73,56 @@ func (s *Server) gate(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
-func (s *Server) refuseUnresolved(w http.ResponseWriter, r *http.Request, err error) {
+// refusal is the answer to a caller that Sortie turns away.
+type refusal struct {
+	status  int
+	code    string
+	message string
+}
+
+// refusalOf returns the answer to an error of [auth.Chain.Resolve] that
+// refuses the caller, and false for any other error, such as a failed read.
+func refusalOf(err error) (answer refusal, refused bool) {
 	switch {
 	case errors.Is(err, auth.ErrHostNotAllowed):
-		s.refuse(w, r, http.StatusForbidden, "host_not_allowed",
-			"Sortie does not serve this Host without a credential. Add the host name to server.allowed_hosts.")
+		return refusal{http.StatusForbidden, "host_not_allowed",
+			"Sortie does not serve this Host without a credential. Add the host name to server.allowed_hosts."}, true
 	case errors.Is(err, auth.ErrSetupIncomplete):
-		s.refuse(w, r, http.StatusUnauthorized, "authentication_required",
-			"Sortie serves this caller only the dashboard page, the health probes, the metrics, sign-in, and the link exchange until setup is complete. Complete setup on the host with the link that sortie admin setup-link prints, or on Windows with the setup token in the setup file, and give each client a credential, or set server.trust_network: true to serve callers without one. Setup is kept in the store, so a container needs a volume for it.")
+		return refusal{http.StatusUnauthorized, "authentication_required",
+			"Sortie serves this caller only the dashboard page, the health probes, the metrics, sign-in, and the link exchange until setup is complete. Complete setup on the host with the link that sortie admin setup-link prints, or on Windows with the setup token in the setup file, and give each client a credential, or set server.trust_network: true to serve callers without one. Setup is kept in the store, so a container needs a volume for it."}, true
 	case errors.Is(err, auth.ErrNetworkNotTrusted):
-		s.refuse(w, r, http.StatusUnauthorized, "authentication_required",
-			"This request needs a valid credential, because this store does not serve callers without one. Sign in on the dashboard, send an API token in the Authorization header as a bearer token, or set server.trust_network: true to serve callers without one while authentication is off.")
+		return refusal{http.StatusUnauthorized, "authentication_required",
+			"This request needs a valid credential, because this store does not serve callers without one. Sign in on the dashboard, send an API token in the Authorization header as a bearer token, or set server.trust_network: true to serve callers without one while authentication is off."}, true
 	case errors.Is(err, auth.ErrTokenNotValid):
-		s.refuse(w, r, http.StatusUnauthorized, "authentication_required",
-			"This API token is not known here, was revoked, or has expired, or its service account is disabled. An administrator can issue a new one.")
+		return refusal{http.StatusUnauthorized, "authentication_required",
+			"This API token is not known here, was revoked, or has expired, or its service account is disabled. An administrator can issue a new one."}, true
 	case errors.Is(err, auth.ErrCredentialRequired):
-		s.refuse(w, r, http.StatusUnauthorized, "authentication_required",
-			"This request needs a valid credential. Sign in on the dashboard, or send an API token in the Authorization header as a bearer token.")
+		return refusal{http.StatusUnauthorized, "authentication_required",
+			"This request needs a valid credential. Sign in on the dashboard, or send an API token in the Authorization header as a bearer token."}, true
+	case errors.Is(err, auth.ErrOriginRequired):
+		return refusal{http.StatusForbidden, "origin_required",
+			"Nothing changed. The Origin header is missing, so Sortie cannot tell that your dashboard sent this. A proxy or a browser extension may remove it. A script needs an API token instead."}, true
 	default:
-		logger := s.requestLogger(r)
-		logger.Error("failed to read authentication state",
-			slog.String("method", r.Method),
-			slog.String("path", r.URL.Path),
-			slog.Any("error", err),
-		)
-		writeErrorJSON(w, logger, http.StatusServiceUnavailable, "authentication_unavailable",
-			"Sortie could not read its authentication state, so it did not serve the request.")
+		return refusal{}, false
 	}
+}
+
+func (s *Server) refuseUnresolved(w http.ResponseWriter, r *http.Request, err error) {
+	if answer, refused := refusalOf(err); refused {
+		s.refuse(w, r, answer.status, answer.code, answer.message)
+		return
+	}
+	s.logUnreadableState(r, err)
+	writeErrorJSON(w, s.requestLogger(r), http.StatusServiceUnavailable, "authentication_unavailable",
+		"Sortie could not read its authentication state, so it did not serve the request.")
+}
+
+func (s *Server) logUnreadableState(r *http.Request, err error) {
+	s.requestLogger(r).Error("failed to read authentication state",
+		slog.String("method", r.Method),
+		slog.String("path", r.URL.Path),
+		slog.Any("error", err),
+	)
 }
 
 // refuse answers a request that the caller may not make.

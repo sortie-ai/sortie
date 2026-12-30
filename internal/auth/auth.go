@@ -84,7 +84,7 @@ type Access uint8
 // The accesses a route can state.
 const (
 	AllowAnyone         Access = iota + 1 // in every mode, under any Host
-	AllowAnyoneWhileOff                   // RequireViewer once authentication is on
+	AllowAnyoneWhileOff                   // RequireViewer once authentication is on, unless Settings.MetricsAnonymous serves the request
 	RequireCredential                     // any principal that presented one, with or without a role
 	RequireViewer
 	RequireOperator

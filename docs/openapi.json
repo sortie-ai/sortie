@@ -2,7 +2,7 @@
   "openapi": "3.2.1",
   "info": {
     "title": "Sortie JSON API",
-    "description": "Read and control a running Sortie orchestrator. The API serves its current state, run history, usage statistics and prices, accepts a few operator actions, and streams changes and agent events as they happen.\n\n## Authentication\n\nThe health probes, sign-in, and the link exchange are served to every caller without a credential. Every other route of this API identifies its caller first.\n\n- A caller with a credential sends an API token as `Authorization: Bearer \u003ctoken\u003e`, or the session cookie that sign-in and the link exchange set.\n- While authentication is off, a caller without a credential is served as an `operator` when `server.trust_network` is `true`, or when the database comes from an earlier release that had no authentication.\n- Such a caller must name an IP address, `localhost`, or a name from `server.allowed_hosts` or `server.public_url` in the `Host` header. A database from an earlier release is exempt until `server.allowed_hosts` is set.\n- A `GET` request needs the `viewer` role, and every other request needs the `operator` role. The exceptions are the routes under `/api/v1/users` and `/api/v1/service-accounts`, which need the `admin` role, and sign-out, which needs a credential with any role or none.\n- `401` means that the request needs a credential, that its API token is not valid, or that a sign-in or a link was refused.\n- `403` means that the caller may not make the request: its role is too low, the host name is not allowed without a credential, a page on another origin sent the request, or the request carried a credential and Sortie could not tell that it was sent over HTTPS. The error `code` says which.\n\n## Errors\n\nA failed request returns an `error` object with a machine-readable `code` and a human-readable `message`, unless the route documents its own response body. Treat a code you do not know by its HTTP status.\n\n## Compatibility\n\nWithin `v1`, a release only adds to the API.\n\n- Ignore response members, enumerated values and event names you do not know.\n- Anything to be removed is first marked `deprecated` and stays, unchanged, for at least 60 days.\n- A fix for a security or correctness defect in the contract is the only change made without that notice, and the changelog announces it.\n- A route marked `x-stability-level` is not yet stable and may change in any release.\n- Message and display text may be reworded in any release, so branch on codes and enumerated values.",
+    "description": "Read and control a running Sortie orchestrator. The API serves its current state, run history, usage statistics and prices, accepts a few operator actions, and streams changes and agent events as they happen.\n\n## Authentication\n\nThe health probes, sign-in, and the link exchange are served to every caller without a credential. Every other route of this API identifies its caller first.\n\n- A caller with a credential sends an API token as `Authorization: Bearer \u003ctoken\u003e`, or the session cookie that sign-in and the link exchange set.\n- While authentication is off, a caller without a credential is served as an `operator` when `server.trust_network` is `true`, or when the database comes from an earlier release that had no authentication.\n- Such a caller must name an IP address, `localhost`, or a name from `server.allowed_hosts` or `server.public_url` in the `Host` header. A database from an earlier release is exempt until `server.allowed_hosts` is set.\n- A `GET` request needs the `viewer` role, and every other request needs the `operator` role. The exceptions are the routes under `/api/v1/users` and `/api/v1/service-accounts`, which need the `admin` role, and sign-out, which needs a credential with any role or none.\n- `401` means that the request needs a credential, that its API token is not valid, or that a sign-in or a link was refused.\n- `403` means that the caller may not make the request: its role is too low, the host name is not allowed without a credential, a page on another origin sent the request, a state-changing request with the session cookie had neither a `Sec-Fetch-Site` nor an `Origin` header, or the request carried a credential and Sortie could not tell that it was sent over HTTPS. The error `code` says which.\n\n## Errors\n\nA failed request returns an `error` object with a machine-readable `code` and a human-readable `message`, unless the route documents its own response body. Treat a code you do not know by its HTTP status.\n\n## Compatibility\n\nWithin `v1`, a release only adds to the API.\n\n- Ignore response members, enumerated values and event names you do not know.\n- Anything to be removed is first marked `deprecated` and stays, unchanged, for at least 60 days.\n- A fix for a security or correctness defect in the contract is the only change made without that notice, and the changelog announces it.\n- A route marked `x-stability-level` is not yet stable and may change in any release.\n- Message and display text may be reworded in any release, so branch on codes and enumerated values.",
     "license": {
       "name": "Apache-2.0",
       "url": "https://www.apache.org/licenses/LICENSE-2.0"
@@ -86,7 +86,7 @@
                 }
               }
             },
-            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
           },
           "404": {
             "content": {
@@ -357,7 +357,7 @@
                 }
               }
             },
-            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
           },
           "503": {
             "content": {
@@ -386,7 +386,7 @@
           "State"
         ],
         "summary": "Change signals and agent events",
-        "description": "Streams a signal each time something the API serves changes, so a client can refetch what it shows instead of polling, and streams the agent events of each run named with `run`. The server-sent events stream stays open until the client disconnects or the server shuts down. A change signal carries no data.",
+        "description": "Streams a signal each time something the API serves changes, so a client can refetch what it shows instead of polling, and streams the agent events of each run named with `run`. The server-sent events stream stays open until the client disconnects, the server shuts down, the caller loses access, or Sortie cannot check that access. The stream does not say why it ended. When access has ended, the next request gets `401` or `403`, and when Sortie could not check, it gets `503`. A change signal carries no data.",
         "parameters": [
           {
             "in": "query",
@@ -673,7 +673,7 @@
                 }
               }
             },
-            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
           },
           "404": {
             "content": {
@@ -763,7 +763,7 @@
                 }
               }
             },
-            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
           },
           "409": {
             "content": {
@@ -843,7 +843,7 @@
                 }
               }
             },
-            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
           },
           "404": {
             "content": {
@@ -1368,7 +1368,7 @@
                 }
               }
             },
-            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
           },
           "409": {
             "content": {
@@ -1460,7 +1460,7 @@
                 }
               }
             },
-            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
           },
           "404": {
             "content": {
@@ -1562,7 +1562,7 @@
                 }
               }
             },
-            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
           },
           "404": {
             "content": {
@@ -1768,7 +1768,7 @@
                 }
               }
             },
-            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
           },
           "404": {
             "content": {
@@ -1878,7 +1878,7 @@
                 }
               }
             },
-            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
           },
           "404": {
             "content": {
@@ -2275,7 +2275,7 @@
                 }
               }
             },
-            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
           },
           "409": {
             "content": {
@@ -2367,7 +2367,7 @@
                 }
               }
             },
-            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
           },
           "404": {
             "content": {
@@ -2456,7 +2456,7 @@
                 }
               }
             },
-            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
           },
           "404": {
             "content": {
@@ -2545,7 +2545,7 @@
                 }
               }
             },
-            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
           },
           "404": {
             "content": {
@@ -2647,7 +2647,7 @@
                 }
               }
             },
-            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
           },
           "404": {
             "content": {
@@ -9624,7 +9624,7 @@
         "type": "http"
       },
       "sessionCookie": {
-        "description": "The cookie that sign-in and the link exchange set. The number in its name is the port of the address you open, so the name shown here fits the default address. An address without a port counts as port 80, or 443 when the cookie is `Secure`. Over HTTPS the name starts with `__Host-` and the cookie is `Secure`. Over plain HTTP the name has no prefix and the cookie is not `Secure`, which Sortie accepts only for `localhost`, a loopback IP address, or with `server.allow_insecure_transport: true`. HTTPS means TLS to Sortie, but what a proxy listed in `server.trusted_proxies` reports about the scheme of its client counts first.\n\nA session ends 12 hours after the last request that extended it (up to 5 minutes sooner), 7 days after it starts, on sign-out, or when its user is disabled or sets a new password. A request with the header `Sortie-Automatic` does not extend it, and neither does `GET /api/v1/events`.",
+        "description": "The cookie that sign-in and the link exchange set. The number in its name is the port of the address you open, so the name shown here fits the default address. An address without a port counts as port 80, or 443 when the cookie is `Secure`. Over HTTPS the name starts with `__Host-` and the cookie is `Secure`. Over plain HTTP the name has no prefix and the cookie is not `Secure`, which Sortie accepts only for `localhost`, a loopback IP address, or with `server.allow_insecure_transport: true`. HTTPS means TLS to Sortie, but what a proxy listed in `server.trusted_proxies` reports about the scheme of its client counts first.\n\nA state-changing request with the cookie needs a `Sec-Fetch-Site` or an `Origin` header, except sign-in and the link exchange. Without both, Sortie refuses it with the `code` `origin_required`.\n\nA session ends 12 hours after the last request that extended it (up to 5 minutes sooner), 7 days after it starts, on sign-out, or when its user is disabled or sets a new password. A request with the header `Sortie-Automatic` does not extend it, and neither does `GET /api/v1/events`.",
         "in": "cookie",
         "name": "sortie_session_7678",
         "type": "apiKey"

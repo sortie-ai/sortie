@@ -109,9 +109,7 @@ func (c *Chain) recordTokenUse(ctx context.Context, token storage.APIToken, now 
 	if now.Sub(token.LastUsedAt) < tokenUseInterval {
 		return
 	}
-	writeCtx, cancel := context.WithTimeout(ctx, touchTimeout)
-	defer cancel()
-	if err := c.uses.TouchAPIToken(writeCtx, token.ID, now, now.Add(-tokenUseInterval)); err != nil {
+	if err := c.uses.TouchAPIToken(ctx, token.ID, now, now.Add(-tokenUseInterval)); err != nil {
 		c.logger.WarnContext(ctx, "failed to record API token use",
 			slog.String("principal_id", token.PrincipalID),
 			slog.String("auth_method", methodAPIToken),

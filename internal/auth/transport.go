@@ -215,7 +215,7 @@ func trimBlanks(s string) string {
 // one. inBody is the kind of credential that a POST to the route carries in its
 // body, empty for a route that takes none there. It reads no body and no store.
 func (c *Chain) RefusesCredential(r *http.Request, access Access, inBody string) (RefusedCredential, bool) {
-	if _, isHost := c.host(r); isHost {
+	if _, decided := c.resolveWithoutStore(r, access); decided {
 		return RefusedCredential{}, false
 	}
 	if accepted, _ := c.judgeTransport(r); accepted {

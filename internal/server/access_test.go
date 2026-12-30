@@ -359,6 +359,64 @@ func TestGateTrustNetworkRefusesUnlistedHost(t *testing.T) {
 	assertRefused(t, fresh.Handler(), routeRequest(t, fresh, "GET /metrics", foreignHost, loopbackPeer), http.StatusForbidden, "host_not_allowed")
 }
 
+func TestGateMetricsAnonymous(t *testing.T) {
+	t.Parallel()
+
+	const listed, unlisted = "sortie.example.com", "other.example.com"
+	const token = "Bearer sortie_sa_0123456789abcdef0123456789abcdef01234567dce7f282"
+	on := storage.AuthState{Mode: storage.AuthModeOn, LegacyTrust: true}
+	settings := auth.Settings{Hosts: []string{listed}, PublicURL: "https://" + listed, MetricsAnonymous: true}
+	states, logs := &stubStates{}, &identityLog{}
+	srv := gateServer(states, settings)
+	srv.chain = auth.NewChain(states, states, settings, slog.New(slog.NewTextHandler(logs, nil)))
+	request := func(host, authorization string) *http.Request {
+		r := routeRequest(t, srv, "GET /metrics", host, remotePeer)
+		r.Header.Set("Authorization", authorization)
+		return r
+	}
+	assertServed := func(r *http.Request) {
+		t.Helper()
+		rec := serveRequest(srv.Handler(), r)
+		if rec.Code != http.StatusOK || rec.Header().Get("Set-Cookie") != "" {
+			t.Errorf("GET %s Host %q = %d, Set-Cookie %q, want %d without a cookie", r.URL.Path, r.Host, rec.Code, rec.Header().Get("Set-Cookie"), http.StatusOK)
+		}
+	}
+
+	for _, tt := range []struct {
+		host    string
+		readErr error
+	}{{host: listed}, {host: ""}, {host: listed, readErr: errors.New("disk I/O error")}} {
+		states.set(on, tt.readErr)
+		r := request(tt.host, token)
+		r.AddCookie(&http.Cookie{Name: "__Host-sortie_session_443", Value: "ended"})
+		assertServed(r)
+	}
+	srv.chain.Close()
+	if got := states.calls.Load(); got != 0 {
+		t.Errorf("store calls of the opt-out = %d, want 0", got)
+	}
+	if got := logs.String(); strings.Contains(got, "credential refused over insecure transport") {
+		t.Errorf("log of the opt-out = %q, want no refused credential", got)
+	}
+
+	states.set(on, nil)
+	states.token = storage.APIToken{ID: "token"}
+	states.bindings = []storage.RoleBinding{{ScopeID: storage.RootScopeID, Role: "viewer"}}
+	assertRefused(t, srv.Handler(), request(unlisted, ""), http.StatusForbidden, "host_not_allowed")
+	overTLS := request(unlisted, token)
+	overTLS.TLS = &tls.ConnectionState{}
+	assertServed(overTLS)
+	assertRefused(t, srv.Handler(), request(unlisted, token), http.StatusForbidden, "insecure_transport")
+	assertServed(routeRequest(t, srv, "GET /livez", unlisted, remotePeer))
+
+	states.set(storage.AuthState{Mode: storage.AuthModeOff, LegacyTrust: true}, nil)
+	assertServed(request(unlisted, ""))
+
+	settings.MetricsAnonymous = false
+	keyless := gateServer(&stubStates{state: on}, settings)
+	assertRefused(t, keyless.Handler(), routeRequest(t, keyless, "GET /metrics", listed, remotePeer), http.StatusUnauthorized, "authentication_required")
+}
+
 func TestHandlePanicsOnZeroAccess(t *testing.T) {
 	t.Parallel()
 

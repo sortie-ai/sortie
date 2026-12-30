@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
@@ -54,9 +55,17 @@ type identityFixture struct {
 	store   *sqlite.Store
 	server  *Server
 	handler http.Handler
+	reads   *sqlite.Store
+	chain   *auth.Chain
 }
 
-func identityNewStore(t *testing.T, logger *slog.Logger) identityFixture {
+type identityParts struct {
+	reads    auth.AccountStore
+	writes   auth.AccountStore
+	settings auth.Settings
+}
+
+func identityNewStore(t *testing.T, logger *slog.Logger, adjust ...func(*identityParts)) identityFixture {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "sortie.db")
 	store, err := sqlite.Open(t.Context(), path)
@@ -72,22 +81,26 @@ func identityNewStore(t *testing.T, logger *slog.Logger) identityFixture {
 		t.Fatalf("sqlite.OpenReadOnly: %v", err)
 	}
 	t.Cleanup(func() { _ = reads.Close() })
-	chain := auth.NewChain(reads, store, auth.Settings{}, logger)
+	parts := identityParts{reads: reads, writes: store}
+	for _, change := range adjust {
+		change(&parts)
+	}
+	chain := auth.NewChain(parts.reads, parts.writes, parts.settings, logger)
 	t.Cleanup(chain.Close)
 	srv := New(Params{
 		Auth:            chain,
-		Accounts:        auth.NewAccounts(reads, store, auth.AccountSettings{}),
+		Accounts:        auth.NewAccounts(chain, parts.reads, parts.writes, auth.AccountSettings{}),
 		SnapshotFn:      fixedSnapshot(orchestrator.RuntimeSnapshotResult{}),
 		RefreshFn:       acceptingRefresh(),
 		Logger:          logger,
 		MetricsRegistry: prometheus.NewRegistry(),
 	})
-	return identityFixture{path: path, store: store, server: srv, handler: srv.Handler()}
+	return identityFixture{path: path, store: store, server: srv, handler: srv.Handler(), reads: reads, chain: chain}
 }
 
-func identitySeeded(t *testing.T, logger *slog.Logger) identityFixture {
+func identitySeeded(t *testing.T, logger *slog.Logger, adjust ...func(*identityParts)) identityFixture {
 	t.Helper()
-	f := identityNewStore(t, logger)
+	f := identityNewStore(t, logger, adjust...)
 	f.token(t, storage.PurposeSetup, "setup", "", time.Time{})
 	admin := storage.Principal{ID: identityAdminID, Name: identityAdminName}
 	identityMust(t, f.store.ExchangeSetupToken(t.Context(), sha256.Sum256([]byte("setup")), admin, identityHash, time.Now()))
@@ -142,6 +155,9 @@ func identityRequest(t *testing.T, route, body string, cookies ...*http.Cookie) 
 	}
 	for _, c := range cookies {
 		r.AddCookie(c)
+	}
+	if len(cookies) > 0 {
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
 	}
 	return r
 }
@@ -864,4 +880,164 @@ func TestInsecureTransportAnonymousPaths(t *testing.T) {
 	}
 	f.expect(t, withToken("GET /api/v1/auth/sign-in"), http.StatusMethodNotAllowed, "method_not_allowed")
 	f.expect(t, withToken("DELETE /api/v1/state"), http.StatusForbidden, "insecure_transport")
+}
+
+type identityModeWriter struct {
+	auth.AccountStore
+	onModeWrite func()
+}
+
+func (w identityModeWriter) SetAuthMode(ctx context.Context, mode string, at time.Time, by storage.Attribution) error {
+	w.onModeWrite()
+	return w.AccountStore.SetAuthMode(ctx, mode, at, by)
+}
+
+func (w identityModeWriter) ExchangeSetupToken(ctx context.Context, hash [sha256.Size]byte, admin storage.Principal, passwordHash string, at time.Time) error {
+	w.onModeWrite()
+	return w.AccountStore.ExchangeSetupToken(ctx, hash, admin, passwordHash, at)
+}
+
+func TestIdentityStartStateForgotten(t *testing.T) {
+	t.Parallel()
+
+	turnOn := func(t *testing.T, f identityFixture, status int, code string) {
+		t.Helper()
+		r := identityRequest(t, "POST /host/authentication/on", "")
+		f.expect(t, r.WithContext(auth.WithHostPeer(r.Context())), status, code)
+	}
+	for _, tt := range []struct {
+		name  string
+		build func(*testing.T, *slog.Logger, ...func(*identityParts)) identityFixture
+		write func(*testing.T, identityFixture)
+	}{
+		{"setup token exchanged", identityNewStore, func(t *testing.T, f identityFixture) {
+			f.token(t, storage.PurposeSetup, "setup", "", time.Time{})
+			body := identityBody("token", "setup", "name", identityAdminName, "password", identityPassword)
+			f.call(t, "POST /api/v1/auth/exchange", body, http.StatusNoContent, "")
+		}},
+		{"turned on by the host", identitySeeded, func(t *testing.T, f identityFixture) { turnOn(t, f, http.StatusNoContent, "") }},
+		{"turning on refused", identityNewStore, func(t *testing.T, f identityFixture) { turnOn(t, f, http.StatusConflict, "setup_required") }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var f identityFixture
+			var writes int
+			refused := func() {
+				t.Helper()
+				for _, route := range []string{"GET /api/v1/state", "GET /metrics"} {
+					f.call(t, route, "", http.StatusServiceUnavailable, "authentication_unavailable")
+				}
+			}
+			f = tt.build(t, slog.New(slog.DiscardHandler), func(p *identityParts) {
+				p.writes = identityModeWriter{p.writes, func() {
+					writes++
+					identityMust(t, f.reads.Close())
+					refused()
+				}}
+			})
+			identityMust(t, f.store.SetAuthMode(t.Context(), storage.AuthModeOff, time.Now(), storage.Attribution{Actor: identityAdminID}))
+			identityMust(t, f.chain.KeepStartState(t.Context()))
+
+			tt.write(t, f)
+			refused()
+
+			if writes != 1 {
+				t.Errorf("mode writes = %d, want 1", writes)
+			}
+		})
+	}
+
+	for _, marked := range []bool{false, true} {
+		for _, madeUp := range []bool{false, true} {
+			t.Run(fmt.Sprintf("kept, marked %t, made-up token %t", marked, madeUp), func(t *testing.T) {
+				t.Parallel()
+
+				logs := &identityLog{}
+				f := identityNewStore(t, slog.New(slog.NewTextHandler(logs, nil)))
+				db, err := sql.Open("sqlite", f.path)
+				identityMust(t, err)
+				t.Cleanup(func() { _ = db.Close() })
+				_, err = db.ExecContext(t.Context(), "UPDATE auth_state SET legacy_trust = ?", marked)
+				identityMust(t, err)
+				identityMust(t, f.chain.KeepStartState(t.Context()))
+				if madeUp {
+					f.exchange(t, "made-up", identityPassword, http.StatusUnauthorized, "link_not_valid")
+				}
+				identityMust(t, f.reads.Close())
+
+				f.call(t, "GET /metrics", "", http.StatusOK, "")
+				if marked {
+					f.call(t, "GET /api/v1/state", "", http.StatusOK, "")
+					f.call(t, "POST /api/v1/refresh", "", http.StatusAccepted, "")
+					f.call(t, "POST /api/v1/users", "", http.StatusForbidden, "insufficient_role")
+				} else {
+					f.call(t, "GET /api/v1/state", "", http.StatusUnauthorized, "authentication_required")
+				}
+
+				if got := strings.Count(logs.String(), "failed to read authentication state"); got != 1 {
+					t.Errorf("records of the failed read = %d, want 1: %s", got, logs)
+				}
+			})
+		}
+	}
+}
+
+func TestIdentityOriginRequired(t *testing.T) {
+	t.Parallel()
+
+	f := identitySeeded(t, slog.New(slog.DiscardHandler))
+	admin := f.session(t, "admin", identityAdminID, "password", time.Now())
+	account := f.serviceAccount(t, admin, "ci")
+	f.call(t, "POST /api/v1/service-accounts/"+account+"/role", identityBody("role", "operator"), http.StatusNoContent, "", admin)
+	token := f.issueToken(t, admin, account).Token
+
+	idle := f.session(t, "idle", identityAdminID, "password", time.Now().Add(-6*time.Minute))
+	lastUsed := func() time.Time {
+		t.Helper()
+		session, found, err := f.store.GetAuthSession(t.Context(), sha256.Sum256([]byte(idle.Value)), time.Now())
+		identityMust(t, err)
+		if !found {
+			t.Fatal("GetAuthSession(idle) found = false, want true")
+		}
+		return session.LastUsedAt
+	}
+	unnamed := func(route, body string, cookie *http.Cookie) *http.Request {
+		t.Helper()
+		r := identityRequest(t, route, body, cookie)
+		r.Header.Del("Sec-Fetch-Site")
+		return r
+	}
+	before := lastUsed()
+
+	for _, route := range []string{"POST /api/v1/refresh", "POST /api/v1/auth/sign-out", "DELETE /api/v1/state"} {
+		empty := unnamed(route, "", idle)
+		empty.Header.Set("Sec-Fetch-Site", "")
+		empty.Header.Set("Origin", "")
+		for _, r := range []*http.Request{unnamed(route, "", idle), empty} {
+			rec := f.expect(t, r, http.StatusForbidden, "origin_required")
+			if got := rec.Header().Values("Set-Cookie"); got != nil {
+				t.Errorf("%s Set-Cookie = %q, want none", route, got)
+			}
+		}
+	}
+	if got := lastUsed(); !got.Equal(before) {
+		t.Errorf("last use after refused requests = %v, want %v", got, before)
+	}
+	f.expect(t, unnamed("GET /api/v1/state", "", idle), http.StatusOK, "")
+
+	originOnly := unnamed("POST /api/v1/refresh", "", idle)
+	originOnly.Header.Set("Origin", "http://"+identityHost)
+	besideCookie := unnamed("POST /api/v1/refresh", "", idle)
+	besideCookie.Header.Set("Authorization", "Bearer "+token)
+	for _, r := range []*http.Request{originOnly, identityRequest(t, "POST /api/v1/refresh", "", idle), besideCookie} {
+		f.expect(t, r, http.StatusAccepted, "")
+	}
+	f.bearer(t, "POST /api/v1/refresh", token, http.StatusAccepted, "")
+	signIn := identityBody("name", identityAdminName, "password", identityPassword)
+	f.expect(t, unnamed("POST /api/v1/auth/sign-in", signIn, idle), http.StatusNoContent, "")
+
+	stale := f.session(t, "stale", identityAdminID, "password", time.Now().Add(-13*time.Hour))
+	rec := f.expect(t, unnamed("POST /api/v1/refresh", "", stale), http.StatusUnauthorized, "authentication_required")
+	identityAssertCookie(t, identityCookie(t, rec), identityCookieKey, false, true)
 }
