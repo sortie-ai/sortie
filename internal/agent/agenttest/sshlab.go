@@ -163,7 +163,7 @@ func StartSSHLab(t testing.TB, p SSHLabParams) SSHLab {
 
 	image := buildSSHLabImage(t, p.Install)
 	keyPath, publicKey := newLabKey(t)
-	port, refusedPort := freeLoopbackPort(t), freeLoopbackPort(t)
+	port, refusedPort := freeLoopbackPorts(t)
 	name := "sortie-sshlab-" + randomLabID(t)
 
 	runLabContainer(t, name, image, labContainerEnv{
@@ -245,15 +245,21 @@ func newLabKey(t testing.TB) (path, public string) {
 	return path, strings.TrimSpace(string(data))
 }
 
-func freeLoopbackPort(t testing.TB) int {
+// freeLoopbackPorts holds the first port until the second is chosen, because the
+// kernel can hand out a released port again at once.
+func freeLoopbackPorts(t testing.TB) (first, second int) {
 	t.Helper()
 
-	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("find a free port: %v", err)
+	var ports [2]int
+	for i := range ports {
+		ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("find a free port: %v", err)
+		}
+		defer ln.Close() //nolint:errcheck // the listener carried no traffic, so a close error loses nothing
+		ports[i] = ln.Addr().(*net.TCPAddr).Port
 	}
-	defer ln.Close() //nolint:errcheck // the listener carried no traffic, so a close error loses nothing
-	return ln.Addr().(*net.TCPAddr).Port
+	return ports[0], ports[1]
 }
 
 func randomLabID(t testing.TB) string {
