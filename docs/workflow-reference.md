@@ -2266,7 +2266,66 @@ server:
 
 Sortie starts an HTTP server by default on `127.0.0.1:7678` for runtime observability and operational control. `server.port` overrides the default port; `server.host` overrides the default bind address. CLI `--port` and `--host` flags take precedence over their extension counterparts. Port `0` disables the HTTP listener (no TCP listener, no Prometheus metrics). On Linux and macOS the [host socket](#sortie-admin-commands) for `sortie admin` listens all the same.
 
-A reverse proxy in front of Sortie must pass on the `Host` header the browser sent unchanged, including its port, and must be listed in `server.trusted_proxies` when it terminates TLS. When a browser sends no `Sec-Fetch-Site` header, Sortie compares it with the `Origin` header of a state-changing request, and a proxy that rewrites it makes Sortie refuse every dashboard action from that browser.
+#### HTTPS and proxies
+
+Sortie accepts a credential only over a transport that protects it. A credential here is an [API token](#service-accounts-and-api-tokens), a session cookie, the password of a sign-in, or the token of a setup, invite, or reset link. A request without one is not affected. Sortie accepts a credential when one of these holds:
+
+- A proxy listed in `server.trusted_proxies` reports `https`.
+- No listed proxy reports another scheme, and the request came over Sortie's own TLS or its `Host` is `localhost`, an address in `127.0.0.0/8`, or `::1`.
+- `server.allow_insecure_transport` is `true`.
+
+A listed proxy reports `https` when it sends `X-Forwarded-Proto`, `Forwarded` with a `proto` parameter, or both, and every value in them is `https`, in any letter case. A listed proxy that reports anything else, such as `http`, values that differ, or a malformed `Forwarded` header, makes the request insecure, also over Sortie's own TLS and with a loopback `Host`, unless `server.allow_insecure_transport` is `true`. A listed proxy that reports nothing leaves the decision to TLS and `Host`. Sortie ignores these headers from any other peer. The list vouches for the scheme only and gives no role.
+
+**The refusal.** Over any other transport, a request that presents a credential gets `403` with the error code [`insecure_transport`](#api-endpoints) and no redirect. A valid and an invalid credential get the same answer, because Sortie checks neither: a refused sign-in counts no failure, a refused link stays usable, and a session cookie is neither set nor cleared. The probes, `/`, and the dashboard take no credential, and there they are served as if the request carried no cookie.
+
+**HTTPS from Sortie.** Set both files, and the HTTP port speaks HTTPS alone. Plain HTTP on it reaches no route. The host socket for [`sortie admin`](#sortie-admin-commands) is not affected.
+
+```yaml
+server:
+  host: "0.0.0.0"
+  public_url: https://sortie.example.com:7678
+  tls:
+    cert_file: /etc/sortie/tls/tls.crt
+    key_file: /etc/sortie/tls/tls.key
+```
+
+Set `server.public_url` to a name that the certificate holds. Sortie reads both files once a minute, so a renewed certificate is served within a minute, without a restart or a signal. When the new files cannot be loaded, Sortie goes on serving the certificate it loaded before. A start without a usable pair, such as a missing or unreadable file or a key that does not match, goes on too: every HTTPS connection fails until both files load, and Sortie never falls back to plain HTTP. An expired certificate is served. None of these states stops dispatch or changes `/readyz`.
+
+Each load logs `TLS certificate loaded` with `serial`, `sha256_fingerprint`, and `not_after`, and a failed one logs `failed to load the TLS certificate`. A certificate that nears its end logs `TLS certificate expires soon`, and then `TLS certificate has expired`. It and files that cannot be loaded also raise a [`tls_certificate` attention item](#get-apiv1state--runtime-snapshot).
+
+**HTTPS from a proxy.** The proxy serves HTTPS, passes on the `Host` header the browser sent unchanged, including its port, and sends `X-Forwarded-Proto: https`. List the address range of its network:
+
+```yaml
+server:
+  host: "0.0.0.0"
+  public_url: https://sortie.example.com
+  trusted_proxies: ['10.42.0.0/16']
+```
+
+A range keeps matching when a proxy container gets a new address, which a single address does not. In Kubernetes, list the pod range of the cluster. The list takes effect at a start, so add the range before you turn authentication on to save a restart. When a browser sends no `Sec-Fetch-Site` header, Sortie compares `Host` with the `Origin` header of a state-changing request, so a proxy that rewrites `Host` also makes Sortie refuse every dashboard action from that browser.
+
+The start logs `http server listening` with `transport` (`https` or `http`), with `trusted_proxies` when the list is not empty, and with `allow_insecure_transport` when it is `true`.
+
+**Find what to change.** A refusal logs `credential refused over insecure transport` at `warn` level:
+
+| Attribute | What it holds |
+| --- | --- |
+| `peer` | The address that connected to Sortie. |
+| `listed` | Whether `server.trusted_proxies` holds that address. |
+| `x_forwarded_proto`, `forwarded` | What each header reported: `https`, `http`, `none`, or `other`. |
+| `credential` | `api_token`, `session_cookie`, `password`, or `single_use_token`. |
+| `token_id` | The `ID` that `sortie admin token list NAME` prints. Present only when the request carried exactly one Sortie token and that token is valid. |
+| `remedy` | What to change. For an unlisted loopback or private peer on one of the machine's networks, it names the range to list. |
+
+Add a range only when `peer` is your proxy. Sortie does not revoke a token that it refused, although the token may have crossed the network in clear text, so decide whether to revoke and replace it. Sortie writes at most one such record a second, and it waits a minute before it records the same facts as in the previous record again. At `debug` level, each `request refused` record carries the address as `remote_addr`.
+
+**What Sortie cannot see.**
+
+- A proxy that replaces `Host` with a loopback name and sends no scheme is not recognizable.
+- A proxy that receives plain HTTP, connects to Sortie over TLS, and reports nothing is not recognizable.
+- A certificate file that a container mount never refreshes needs a container restart. The expiry warning names this cause.
+- In Kubernetes, native TLS needs `scheme: HTTPS` on every probe. With HTTPS probes, a certificate and key that cannot be loaded make the kubelet restart the pod.
+- A token that the log does not name is not proven safe.
 
 #### Authentication
 
@@ -2287,22 +2346,20 @@ A user signs in with a name and a password, and letter case does not distinguish
 
 API tokens carry a type prefix, show once, are stored hashed, and may expire. A token grants the lesser of its own role cap and the current role of its owner. [Service accounts](#service-accounts-and-api-tokens) own automation tokens and outlive the people who created them. Disabling a user ends that user's sessions and tokens, and disabling a service account ends its tokens.
 
-A credential is accepted only over a secure transport: a loopback `Host`, native TLS, a peer in `server.trusted_proxies` that reports `https` through `X-Forwarded-Proto` or `Forwarded: proto=https`, or `server.allow_insecure_transport: true`. Otherwise the server answers `403` with the error code `insecure_transport` and never redirects. Sortie cannot see that a proxy rewrote `Host` to a loopback name, so a proxy must pass `Host` on and terminate TLS.
-
-A browser session ends 12 hours after its last use and 7 days after it started, whichever comes first. Only the actions of a person extend it. A request that opens `/api/v1/events` or carries the header `Sortie-Automatic`, with any value, does not, and neither does a request for `/`, the dashboard, a health probe, the sign-in or exchange route, or `/metrics` while authentication is off or `server.metrics_anonymous` is `true`. Sortie records a use at most once every 5 minutes, so a session can end up to 5 minutes before the 12 hours are over. A sign-in from a browser that holds a live session ends that session. Unless an [API token](#service-accounts-and-api-tokens) decides it, the response to a request with the cookie of an ended session clears the cookie, and every route that resolves its caller to a principal, as stated under [API Endpoints](#api-endpoints), answers such a request `401` with the error code `authentication_required`, also where Sortie serves callers without a credential, and the other paths serve it.
+A browser session ends 12 hours after its last use and 7 days after it started, whichever comes first. Only the actions of a person extend it. A request that opens `/api/v1/events` or carries the header `Sortie-Automatic`, with any value, does not, and neither does a request for `/`, the dashboard, a health probe, the sign-in or exchange route, or `/metrics` while authentication is off or `server.metrics_anonymous` is `true`. Sortie records a use at most once every 5 minutes, so a session can end up to 5 minutes before the 12 hours are over. A sign-in from a browser that holds a live session ends that session. Unless an [API token](#service-accounts-and-api-tokens) decides it, the response to a request with the cookie of an ended session clears the cookie, and every route that resolves its caller to a principal, as stated under [API Endpoints](#api-endpoints), answers such a request `401` with the error code `authentication_required`, also where Sortie serves callers without a credential, and the other paths serve it. This handling of the cookie holds over a [transport that Sortie accepts](#https-and-proxies). Over any other, a route that reads the cookie answers `403` with `insecure_transport`, the probes, `/`, and the dashboard ignore the cookie, and nothing clears it.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `server.trust_network` | boolean | `false` | Serves callers without a credential while authentication is off with the `operator` role, as a store that predates authentication does. |
 | `server.data_dir` | path | the directory of the SQLite store | Holds the `.sortie/` directory with the setup file and the host socket. With a PostgreSQL store it defaults to the directory of the workflow file or of the process-level configuration file. Process-level configuration only: a workflow file that sets it to any value but null fails to load. |
-| `server.allowed_hosts` | list of strings | not set | Host names accepted in the `Host` header besides `localhost`, IP literals, and the host of `server.public_url`, each without scheme, port, or path. An empty list counts as set. A request that would be served without a credential and carries another `Host` answers `403` with the error code `host_not_allowed`, except on the probes, the dashboard, and the sign-in and setup routes. A caller that no rule admits answers `401`, whatever its `Host`. While authentication is off, a store that predates authentication serves and logs a request with another `Host` until this key is set. A listed name lets a Prometheus scrape in only while `/metrics` is anonymous. Otherwise the scrape needs an [API token](#service-accounts-and-api-tokens), and a valid token is served under any `Host`. |
-| `server.trusted_proxies` | list of IP addresses or CIDR ranges | empty | Peers whose `X-Forwarded-Proto` and `Forwarded` headers are believed. |
+| `server.allowed_hosts` | list of strings | not set | Host names accepted in the `Host` header besides `localhost`, IP literals, and the host of `server.public_url`, each without scheme, port, or path. An empty list counts as set. A request that would be served without a credential and carries another `Host` answers `403` with the error code `host_not_allowed`, except on the probes, the dashboard, and the sign-in and setup routes. A caller that no rule admits answers `401`, whatever its `Host`. While authentication is off, a store that predates authentication serves and logs a request with another `Host` until this key is set. A listed name lets a Prometheus scrape in only while `/metrics` is anonymous. Otherwise the scrape needs an [API token](#service-accounts-and-api-tokens), and a valid token is served under any `Host` over a [transport that Sortie accepts](#https-and-proxies), so a scrape of `http://sortie:7678` with a token answers `403` with `insecure_transport`. |
+| `server.trusted_proxies` | list of IP addresses or CIDR ranges | empty | Proxies whose `X-Forwarded-Proto` and `Forwarded` headers are believed about the scheme. A range can have any width. A host name, a port, a zone, and an empty string are refused. |
 | `server.public_url` | string (URL) | none | The address people use to reach Sortie. It forms setup, invite, and reset links, which use only its scheme and host, port included. |
-| `server.tls.cert_file`, `server.tls.key_file` | path | none | Serve the listener over TLS. Set both or neither. |
-| `server.allow_insecure_transport` | boolean | `false` | Accepts credentials over plain HTTP from any `Host`. |
+| `server.tls.cert_file`, `server.tls.key_file` | path | none | Serve the HTTP port over HTTPS. Set both or neither. A leading `~` and a `$VAR` reference are expanded, and a relative path starts at the directory of the workflow file. |
+| `server.allow_insecure_transport` | boolean | `false` | Accepts a credential over every transport. A `$VAR` reference is a string, so it is refused. |
 | `server.metrics_anonymous` | boolean | `false` | Keeps `/metrics` anonymous once authentication is on. |
 
-All of these keys require a restart. In the process-level configuration, or in the front matter of a single-workflow deployment, `access` declares service accounts, their role bindings, and their tokens, and every token secret is a `$VAR` reference:
+All of these keys require a restart, but a [renewed certificate](#https-and-proxies) behind an unchanged path does not. `sortie validate` checks their values and does not read the certificate files. In the process-level configuration, or in the front matter of a single-workflow deployment, `access` declares service accounts, their role bindings, and their tokens, and every token secret is a `$VAR` reference:
 
 ```yaml
 access:
@@ -2338,7 +2395,7 @@ The second command prints the token alone on standard output. Sortie stores the 
 curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7678/api/v1/state
 ```
 
-**Before you turn authentication on.** Give every script its token while Sortie still serves callers without a credential, then check `sortie admin token list NAME`. A time under `LAST USED` shows that the client sends its token, and `never` shows that it does not. A client with a valid token sees no difference when authentication turns on.
+**Before you turn authentication on.** Give every script its token while Sortie still serves callers without a credential, then check `sortie admin token list NAME`. A time under `LAST USED` shows that the client sends its token, and `never` shows that it does not. A client on another machine has to send its token over HTTPS, or through another [transport that Sortie accepts](#https-and-proxies): otherwise Sortie refuses the request, and `LAST USED` stays `never`. A client with a valid token sees no difference when authentication turns on.
 
 **Replace or retire.** To replace a token, issue a second one, deploy it, wait until its `LAST USED` shows a time, and revoke the first. Revoke a leaked token at once: the next request with it answers `401`. To retire a script, disable its account.
 
@@ -2346,9 +2403,9 @@ curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7678/api/v1/state
 
 **Name, role cap, and expiry.** Every token has a name, and tokens of one account can share it. The role cap (`--role`, or `role` in the API) is optional. On every request the token grants the lower of the cap and the current role of the account, so a cap above that role is accepted, and a new role of the account applies to the next request. Without a cap the token grants the role of the account. The expiry (`--expires-at`, or `expires_at`) is optional too: an RFC 3339 time in the future, such as `2027-06-30T00:00:00Z`. Leave either out for no cap or no expiry. An empty value is refused, so an unset variable in a script does not issue a token with more rights or a longer life than you meant. A token that grants `admin` can issue other tokens without a cap or an expiry, so its own expiry does not bound what its holder can do.
 
-**Last use.** Every request on which Sortie reads a valid token counts as a use: one refused for its role, one that opens the change stream, and a scrape of `/metrics` while authentication is off included. Sortie records a use at most once a minute for each token. A use that Sortie cannot record does not fail the request and logs `failed to record API token use`. The last use of a service account is the latest one over all of its tokens, revoked and expired ones included.
+**Last use.** Every request on which Sortie reads a valid token counts as a use, unless it is refused with `insecure_transport`: one refused for its role, one that opens the change stream, and a scrape of `/metrics` while authentication is off included. Sortie records a use at most once a minute for each token. A use that Sortie cannot record does not fail the request and logs `failed to record API token use`. The last use of a service account is the latest one over all of its tokens, revoked and expired ones included.
 
-**Which requests carry a token.** An `Authorization` header carries a Sortie token when its scheme is `Bearer` in any letter case and the value after it starts with `sortie_sa_`. Sortie ignores every other value, such as another scheme or the bearer token of a proxy in front of it, and answers the request as it would without the header. It reads no token on the probes, `/`, the dashboard and its assets, and the sign-in and exchange routes. Every other route, `/metrics` included whether authentication is on or off, answers as follows:
+**Which requests carry a token.** An `Authorization` header carries a Sortie token when its scheme is `Bearer` in any letter case and the value after it starts with `sortie_sa_`. Sortie ignores every other value, such as another scheme or the bearer token of a proxy in front of it, and answers the request as it would without the header. It reads no token on the probes, `/`, the dashboard and its assets, and the sign-in and exchange routes. Every other route, `/metrics` included whether authentication is on or off, answers as follows. The table holds over a [transport that Sortie accepts](#https-and-proxies). Over any other, a request with a Sortie token gets `403` with `insecure_transport`, whether the token is valid or not.
 
 | Sortie tokens in the request | Answer |
 | --- | --- |
@@ -2383,7 +2440,7 @@ A start without an HTTP port, which means port `0` or a default port that is alr
 - The setup file cannot be written. Run `sortie admin setup-link`, or, where there is no host socket, start Sortie with `SORTIE_SETUP_TOKEN`.
 - The host socket is unavailable. `sortie admin` cannot reach the running Sortie until you fix the error and restart it.
 
-**Setup link.** The link is `/ui/setup#<token>` on the first of these that is set: `--base-url`, `server.public_url`, or `http://` with the address and port Sortie listens on, with `localhost` for an address such as `0.0.0.0`. Sortie drops a path from either URL. The token and the new administrator's `name` and `password` go to [`POST /api/v1/auth/exchange`](#post-apiv1authexchange).
+**Setup link.** The link is `/ui/setup#<token>` on the first of these that is set: `--base-url`, `server.public_url`, or the address and port Sortie listens on, with `https://` under `server.tls` and `http://` otherwise, and `localhost` for an address such as `0.0.0.0`. Sortie drops a path from either URL. Under `server.tls`, set `server.public_url` to a name that the certificate holds. The token and the new administrator's `name` and `password` go to [`POST /api/v1/auth/exchange`](#post-apiv1authexchange).
 
 **`SORTIE_SETUP_TOKEN`.** Set it to choose the token, for example in automation. It takes 32 to 256 characters from `A-Z`, `a-z`, `0-9`, and `-._+/=`, such as the output of `openssl rand -hex 16`. An empty value counts as unset. A start reads it, and `sortie admin setup-link` reads it from its own environment. Neither takes it from a `.env` file. A start removes the variable from its own environment, so hooks, agents, and `<workspace>/.sortie/mcp.json` do not get it. A value that is already the stored token stays, and its link keeps working. When the value was used before, Sortie generates another token and warns. It also warns that the variable has no effect on a store created before authentication shipped, or without an HTTP port. A start that would use a value of another form exits with status `1`, and the error names the variable and the rule, not the value.
 
@@ -2418,7 +2475,7 @@ Every command takes `--env-file PATH`, like `sortie` itself. Flags follow the co
 
 **Links.** A link stands alone on standard output, so a script can capture it, and notes about it go to standard error. Every link works once, and only while Sortie serves its HTTP port. An invite link and a reset link expire after 24 hours. A setup link replaces the one before it. On a new store it works until the next start. After that, put the token from the setup file after the `#` instead. A link that is a path alone needs the address people use in front of it, or `server.public_url`.
 
-While Sortie is stopped and neither `--base-url` nor `server.public_url` is set, `setup-link` takes the address from `server.host` and `server.port` of the workflow file. It cannot know the `--host` and `--port` flags of the next start, so pass `--base-url` when they differ.
+While Sortie is stopped and neither `--base-url` nor `server.public_url` is set, `setup-link` takes the address from `server.host` and `server.port` of the workflow file, with `https://` when the file sets `server.tls`. It cannot know the `--host` and `--port` flags of the next start, so pass `--base-url` when they differ.
 
 **Authentication mode.** A change applies from the next request, needs no restart, and leaves sessions in place. `auth on` works everywhere once an administrator exists. `auth off` needs Sortie running on Linux and macOS, and stopped on Windows. After it, callers without a credential are served only on a store created before authentication shipped or under `server.trust_network: true`. When nobody answers on the host socket on Linux or macOS, `auth off` refuses, and the Sortie log tells when the host socket is unavailable. Recovery never needs `auth off`.
 
@@ -2492,10 +2549,13 @@ Authentication refuses a request with the errors below, and every `401` carries 
 
 | Status | Error code | When |
 | --- | --- | --- |
+| `403` | `insecure_transport` | The request carries a credential over a transport that Sortie does not accept. See [HTTPS and proxies](#https-and-proxies). |
 | `401` | `authentication_required` | The request presents no valid credential, and no rule serves it without one, or it presents an [API token](#service-accounts-and-api-tokens) that is not valid. The message names the remedy. |
 | `403` | `host_not_allowed` | The request would be served without a credential, and Sortie does not accept its `Host`. See `server.allowed_hosts` under [Authentication](#authentication). |
 | `403` | `insufficient_role` | The principal does not hold the role the route requires. |
 | `503` | `authentication_unavailable` | Sortie cannot read its authentication state, so it does not serve the request, or it cannot look up the API token of the request, or it cannot use its authentication store for a sign-in, a sign-out, or a user, service account, or token request, which it then does not carry out. |
+
+`insecure_transport` comes before every other refusal of a route, whether `401`, `403`, `503`, `404`, `405`, `415`, `413`, or `400`, and only the cross-origin refusal comes before it. Sortie does not read the body of a refused sign-in or exchange. Another method on those two routes without a session cookie still gets `405`. The message is: `This request carries a credential, and Sortie cannot tell that it was sent over HTTPS, so Sortie did not use it. Use an https:// address, or localhost on the machine that runs Sortie. When a proxy serves HTTPS in front of Sortie, the operator has to add the address range of its network to server.trusted_proxies, and the proxy has to send X-Forwarded-Proto: https. The Sortie log says what to change, in the record "credential refused over insecure transport".`
 
 For an API token that is not valid, the message of `authentication_required` is: `This API token is not known here, was revoked, or has expired, or its service account is disabled. An administrator can issue a new one.`
 
@@ -2503,7 +2563,7 @@ While no administrator exists, the message of `authentication_required` is: `Sor
 
 Once an administrator exists and authentication is off, a store created after authentication shipped answers: `This request needs a valid credential, because this store does not serve callers without one. Sign in on the dashboard, send an API token in the Authorization header as a bearer token, or set server.trust_network: true to serve callers without one while authentication is off.`
 
-Authentication comes before every `404` and `405`. A path or a method that no route takes resolves its caller as a `viewer` route does, and a wrong method on an `/api/v1/` route needs the role of that route before it answers `405`. The probes, `/`, and the dashboard document and its assets are served without a read of the authentication state, and a request for them without a session cookie reads nothing from the store. With a session cookie, Sortie looks the session up and serves the request also when that lookup fails.
+Authentication comes before every `404` and `405`. A path or a method that no route takes resolves its caller as a `viewer` route does, and a wrong method on an `/api/v1/` route needs the role of that route before it answers `405`. The probes, `/`, and the dashboard document and its assets are served without a read of the authentication state, and a request for them without a session cookie reads nothing from the store. With a session cookie, Sortie looks the session up and serves the request also when that lookup fails. Over a transport that Sortie does not accept, it ignores the cookie there and looks nothing up.
 
 Sign-in, exchange, adding a user or a service account, changing a role, and issuing a token take a JSON object with string members. Sortie reads an absent member as an empty string, except `role` and `expires_at` in a [token request](#post-apiv1service-accountsidtokens): absent means no cap or no expiry, and an empty string is refused. A `null` is not a string, so leave an optional member out. These routes refuse a body with the errors below. The routes under `/api/v1/auth/`, `/api/v1/users`, and `/api/v1/service-accounts` ignore the query string, so send a password or a token in the body. A route among them that takes no body ignores one that is sent.
 
@@ -3486,13 +3546,13 @@ The value is an object with one member for each key of `config.reactions`, named
 
 **Attention (`attention`):**
 
-Each element of `attention` describes one thing that needs a person. Sortie derives the list on each request from the rows above, the `health` block, and the `spend_ceiling` object, and stores it nowhere, so an item exists exactly while its cause holds and disappears on the first request after the cause clears. The one thing Sortie stores is the acknowledgement of an item, which `POST /api/v1/attention/{id}/acknowledge` records. The list is always present, `[]` when nothing needs a person, and `counts.attention` counts the items whose `acknowledged_at` is `null`, so it is `0` when nothing needs a person and an acknowledged item stays listed without being counted. A client that shows the list counts, orders, and words nothing itself.
+Each element of `attention` describes one thing that needs a person. Sortie derives the list on each request from the rows above, the `health` block, the `spend_ceiling` object, and the state of the TLS certificate, and stores it nowhere, so an item exists exactly while its cause holds and disappears on the first request after the cause clears. The one thing Sortie stores is the acknowledgement of an item, which `POST /api/v1/attention/{id}/acknowledge` records. The list is always present, `[]` when nothing needs a person, and `counts.attention` counts the items whose `acknowledged_at` is `null`, so it is `0` when nothing needs a person and an acknowledged item stays listed without being counted. A client that shows the list counts, orders, and words nothing itself.
 
 | Field                | Type             | Description |
 | -------------------- | ---------------- | ----------- |
-| `id`                 | string           | A stable identifier of 32 lowercase hexadecimal characters. It stays the same while the cause holds, across requests and, for `parked` and `reaction_escalated`, across a restart, and a recurrence of the cause gets a new one, except a hold that returns under the same reason and ceiling. Sortie keys stored acknowledgements by it, so the encoding below never changes. |
+| `id`                 | string           | A stable identifier of 32 lowercase hexadecimal characters. It stays the same while the cause holds, across requests and, for `parked` and `reaction_escalated`, across a restart, and a recurrence of the cause gets a new one, except a hold that returns under the same reason and ceiling. The `id` of a `tls_certificate` item also changes when a second cause joins or leaves. Sortie keys stored acknowledgements by it, so the encoding below never changes. |
 | `kind`               | string           | What the item is about (table below). |
-| `severity`           | string           | `critical` marks a cause under which poll ticks dispatch nothing for any issue. `warning` marks a cause about one issue. The severity belongs to the kind and never grows with age. |
+| `severity`           | string           | `critical` marks a cause under which poll ticks dispatch nothing for any issue. `warning` marks a cause about one issue, or a cause about the process that leaves dispatch running. The severity belongs to the kind and never grows with age. |
 | `since`              | string or `null` | When the cause began, in UTC. `null` only for a park whose stored time cannot be read. |
 | `acknowledged_at`    | string or `null` | When a person acknowledged the item, in UTC, or `null` while nobody has. Always present. An acknowledged item stays in the list and leaves `counts.attention`. |
 | `issue_id`, `issue_identifier` | string or absent | The tracker-internal issue ID and the human-readable key, copied from the source row. Absent on an item about the process. |
@@ -3512,9 +3572,17 @@ Each element of `attention` describes one thing that needs a person. Sortie deri
 | `reaction_escalated`     | A row of `pending_reactions` whose `escalated_at` is non-null, whatever its kind | `escalated_at` | `warning` | For `merge-completion`: `open_issue`, else `acknowledge`. For every other kind: `open_pull_request`, else `open_issue`, else `acknowledge` |
 | `workflow_reload_failed` | `health.workflow.consecutive_failures` above `0` | `health.workflow.failing_since` | `critical` | `acknowledge` |
 | `preflight_failed`       | `health.preflight.consecutive_failures` above `0`, unless the latest failed run failed because the workflow file did not load | `health.preflight.failing_since` | `critical` | `acknowledge` |
+| `tls_certificate`        | Under `server.tls`, the served certificate nears or has passed its end, or the certificate and key cannot be loaded | By `reason` (table below) | `warning` | `acknowledge` |
 | `spend_ceiling_reached`  | A window of `spend_ceiling` whose `holds_dispatch` is true, one item per holding window | The first evaluation that found the window at its ceiling; after a restart, the first evaluation after it | `critical` | `acknowledge` |
 
 `action` keys: `kind` is `open_issue`, `open_pull_request`, or `acknowledge`. `url` is present exactly for `open_issue` (the issue's link) and `open_pull_request` (the pull request's link). `acknowledge` is the action of an item with nothing to open. Every item can be acknowledged, whatever its `action`.
+
+There is at most one `tls_certificate` item. The warning time of a certificate is its end minus the smaller of 30 days and a fifth of its lifetime.
+
+| State | `reason` | `since` |
+| --- | --- | --- |
+| The warning time has come, whether or not the files load | `expiring` | The warning time |
+| The warning time has not come, or no certificate is served, and the files do not load | `load_failed` | When loading began to fail |
 
 A preflight that fails because the workflow file did not load yields no `preflight_failed` item, because the `workflow_reload_failed` item already names the cause. A `preflight_failed` item's `since` is when the preflight began failing, which can be earlier than the item's first appearance when the failing streak began on the workflow load.
 
@@ -3522,7 +3590,7 @@ A preflight that fails because the workflow file did not load yields no `preflig
 
 | Member | Kind | Value |
 | ------ | ---- | ----- |
-| `reason` | `parked`, `budget_held`, `spend_ceiling_reached` | The row's `reason`: `agent_blocked`, `handoff_absence`, or `turn_token_limit`; `money_budget`, `token_budget`, or `session_budget`. For a spend ceiling hold, `daily_spend_ceiling`, `weekly_spend_ceiling`, or `monthly_spend_ceiling`. |
+| `reason` | `parked`, `budget_held`, `spend_ceiling_reached`, `tls_certificate` | For `tls_certificate`, `expiring` or `load_failed`. Otherwise the row's `reason`: `agent_blocked`, `handoff_absence`, or `turn_token_limit`; `money_budget`, `token_budget`, or `session_budget`. For a spend ceiling hold, `daily_spend_ceiling`, `weekly_spend_ceiling`, or `monthly_spend_ceiling`. |
 | `label` | `parked` | The row's `label`. |
 | `used_sessions`, `budget_sessions` | `budget_held` with `session_budget` | The row's values. |
 | `used_tokens`, `used_tokens_complete`, `budget_tokens` | `budget_held` with `token_budget` | The row's `used_tokens` and `budget_tokens`. `used_tokens_complete` is `false` exactly when `used_tokens` is a lower bound. |
@@ -3533,7 +3601,7 @@ A preflight that fails because the workflow file did not load yields no `preflig
 | `used_attempts`, `max_attempts` | `reaction_escalated` | The row's values, each omitted when `null`. |
 | `last_check` | `reaction_escalated` | The row's `last_check`, omitted when `null`. |
 | `file` | `workflow_reload_failed` | `health.workflow.file`. |
-| `error` | `workflow_reload_failed`, `preflight_failed` | The check's `error`, exactly as `health` serves it. |
+| `error` | `workflow_reload_failed`, `preflight_failed`, `tls_certificate` | For a failed check, its `error` exactly as `health` serves it. For `tls_certificate`, present only while the files do not load: why they do not, without a file path. |
 
 `id` is the lowercase hexadecimal form of the first 16 bytes of the SHA-256 hash of the JSON array `[kind, part, ...]`. The parts are the following, with times in UTC. No masked value enters an `id`.
 
@@ -3545,14 +3613,17 @@ A preflight that fails because the workflow file did not load yields no `preflig
 | `spend_ceiling_reached`  | The window (`daily`, `weekly`, or `monthly`); the window's start in UTC in RFC 3339; the window's ceiling in its shortest decimal form, as a `money_budget` ceiling is written. |
 | `workflow_reload_failed` | `failing_since` in RFC 3339 with nanoseconds. |
 | `preflight_failed`       | `failing_since` in RFC 3339 with nanoseconds. |
+| `tls_certificate`        | The `reason`; `since` in RFC 3339 with nanoseconds; and, for `expiring` while the files do not load, when loading began to fail, in the same form. |
 
 The park time enters at whole seconds because Sortie stores a park at that precision, so a park keeps its `id` and `since` across a restart. A hold keeps its `id` across a restart too, but its `since` becomes the first poll tick after the restart, because Sortie keeps the moment a hold began only in memory. A spend ceiling hold keeps its `id` and its acknowledgement across a restart in the same way, because its window and ceiling come from the clock and the setting, and its `since` is the first evaluation after the restart. A reaction escalation keeps its `id` and `since` across a restart, because the restored escalation carries its stored time. A workflow reload or preflight failure cannot span a restart, because startup exits when the first load or the startup preflight fails. A recurrence changes a part, so an acknowledgement never hides a new cause: a new park has a new time, a hold reached again after a raise or under an edited ceiling has a new ceiling, a spend ceiling hold in a new UTC day, week, or month has a new window start, a different budget reason is a new reason, an escalation that ended and began again has a new time, and a failure after a pass has a new `failing_since`. A hold that clears and returns under the same reason and ceiling, for example after its issue left the active states and came back or after the ceiling was raised and restored, gets its old `id` back. No acknowledgement carries over to it, because Sortie deletes an acknowledgement once a poll tick that reads the candidate issues no longer finds its item.
+
+The `id` of a `tls_certificate` item changes when the warning time comes during a load failure, when loading begins to fail after the warning time, and when that failure ends under the same certificate. The last change gives back the earlier `id`, which is acknowledged only if its acknowledgement is still stored. An acknowledged `expiring` item stays acknowledged past the end of the certificate and, while the files load, across a restart. A restart with files that do not load serves no certificate, so it raises a new `load_failed` item. A renewed certificate has its own warning time. An acknowledgement changes nothing about loading, serving, or logging.
 
 An acknowledgement lasts as long as its item's cause holds. The first poll tick that reads the candidate issues and no longer finds the item deletes the acknowledgement, so the same reason coming back after it cleared shows as a new, unacknowledged item. A tick that cannot read the candidate issues, because its preflight or its tracker fetch failed, deletes none. Sortie stores each acknowledgement and loads it at startup. A park and a reaction escalation keep theirs across a restart, and a hold keeps its own once the first poll tick that reads the candidate issues rebuilds the hold. A failed reload or preflight cannot span a restart, so its acknowledgement goes at the first such tick. A hold whose issue left the active states and came back returns unacknowledged with its earlier `since`. An acknowledgement changes no item's place in the order.
 
 Items are ordered by `severity` (`critical` before `warning`), then by `since` (`null` first, then ascending), then by `id` ascending. The order is total, so the same state serves the same list.
 
-`reason_text`, `why_text`, and `clears_text` are English sentences that Sortie takes from the same table of wording as the status sentences, one template per park reason, per budget reason, per spend ceiling window, per check, and per kind of escalating reaction. Each follows the rules of the status sentences: it states only a fact Sortie records, it is masked like `issue_title`, and it states no cost, clock time, date, or stage, except the figures of a `money_budget` hold and of a spend ceiling hold. A part that cannot be rendered reads `Status not available`, and the item stays, so the list and its count never drop a cause. The `reason_text` of each kind:
+`reason_text`, `why_text`, and `clears_text` are English sentences that Sortie takes from the same table of wording as the status sentences, one template per park reason, per budget reason, per spend ceiling window, per check, per certificate state, and per kind of escalating reaction. Each follows the rules of the status sentences: it states only a fact Sortie records, it is masked like `issue_title`, and it states no cost, clock time, date, or stage, except the figures of a `money_budget` hold and of a spend ceiling hold. A part that cannot be rendered reads `Status not available`, and the item stays, so the list and its count never drop a cause. The `reason_text` of each kind:
 
 | `kind` | `reason_text` |
 | ------ | ------------- |
@@ -3562,8 +3633,20 @@ Items are ordered by `severity` (`critical` before `warning`), then by `since` (
 | `reaction_escalated` | `CI escalated on #<number>`, `Review comments escalated on #<number>`, `Bot review escalated on #<number>`, `Merge conflict escalated on #<number>`, `Auto-merge escalated on #<number>`, or `Merge completion escalated on #<number>`, by reaction kind. |
 | `workflow_reload_failed` | `<file> failed to load`. |
 | `preflight_failed` | `Dispatch preflight failed`. |
+| `tls_certificate` | `TLS certificate expires soon` or, once it has ended, `TLS certificate has expired` for `expiring`; `TLS certificate cannot be loaded` for `load_failed`. |
 
 What clears each cause is the source's own rule, and `clears_text` words it. A park is released when a person removes its label after Sortie has seen it there, or moves the issue to another tracker state. A hold leaves the set when a poll tick finds the issue no longer at a ceiling or among the candidates, for example after the ceiling is raised or removed. A reaction escalation ends on the facts listed under Escalation recurrence in the reaction settings. A spend ceiling hold ends when its UTC day, week, or month ends, or when its setting is raised above the window's spend or removed. A reload failure ends with the next load that succeeds, and a preflight failure with the next preflight that passes.
+
+The `why_text` of a `tls_certificate` item is one of these:
+
+| State | `why_text` |
+| --- | --- |
+| `expiring`, time left | `The TLS certificate that Sortie serves expires in <duration>, and browsers and scripts then refuse to connect.` |
+| `expiring`, ended | `The TLS certificate that Sortie serves expired <duration> ago, so browsers and scripts refuse to connect.` |
+| `load_failed`, a certificate is served | `Sortie cannot load the TLS certificate and key (<error>) and goes on serving the certificate it loaded before.` |
+| `load_failed`, none is served | `Sortie cannot load the TLS certificate and key (<error>) and has none to serve, so every HTTPS connection fails.` |
+
+While the files do not load, the `why_text` of `expiring` ends in `, and the files that should replace it cannot be loaded (<error>).` instead of its period. The `clears_text` of `expiring` is `Clears when Sortie loads a renewed certificate, which it looks for every minute, but a container that mounts the files one by one can keep the old ones until it restarts.` That of `load_failed` is `Clears when both files load, which Sortie tries every minute, but a container that mounts the files one by one can keep the old ones until it restarts.`
 
 The `attention` array of the example above holds the failed reload first, because it is `critical`, and then the park, the hold, and the CI escalation in the order of their `since`. It holds no `preflight_failed` item, because the preflight error is the load error. The hold of MT-651 is acknowledged, so it carries its time and `counts.attention` is `3`.
 
@@ -5182,7 +5265,7 @@ curl -i -c cookies.txt -H 'Content-Type: application/json' \
   http://127.0.0.1:7678/api/v1/auth/sign-in
 ```
 
-A success answers `204 No Content` and sets the session cookie. The cookie is `sortie_session_<port>` for a plain HTTP request whose `Host` is `localhost`, an address in `127.0.0.0/8`, or `::1`. Any other request gets `__Host-sortie_session_<port>` with `Secure`. `<port>` is the port in the `Host` header, and without one it is 443 for the `Secure` cookie and 80 for the other. The cookie has `Path=/`, `HttpOnly`, and `SameSite=Strict`, and carries no expiry, so a browser drops it when it closes.
+A success answers `204 No Content` and sets the session cookie. The cookie follows the address in the browser. It is `__Host-sortie_session_<port>` with `Secure` when the browser used HTTPS: a listed proxy reports `https`, or the request came over Sortie's own TLS and no listed proxy reports another scheme. Otherwise it is `sortie_session_<port>`, for plain HTTP with a loopback `Host` and for a request that only `server.allow_insecure_transport` lets through. `<port>` is the port in the `Host` header, and without one it is 443 for the `Secure` cookie and 80 for the other. The cookie has `Path=/`, `HttpOnly`, and `SameSite=Strict`, and carries no expiry, so a browser drops it when it closes.
 
 | Status | Error code | When |
 | --- | --- | --- |
@@ -5423,7 +5506,7 @@ When the HTTP server is enabled, Sortie exposes a Prometheus exposition-format e
 
 A scrape without a credential gets in only while `/metrics` is anonymous. One that addresses Sortie by a DNS name then also needs that name in `server.allowed_hosts`, or it answers `403` with `host_not_allowed`. While authentication is off, a store that predates authentication serves such a scrape until the key is set. See [Authentication](#authentication).
 
-A scrape with an [API token](#service-accounts-and-api-tokens) of a service account is served under any `Host`, and `viewer` is enough. When `/metrics` is not anonymous, a listed name alone does not let a scrape in, and the scrape needs a token. Sortie reads a token on this route whether authentication is on or off, so a token that is not valid answers `401`. In Prometheus, keep the token in a file and point the scrape job at it:
+A scrape with an [API token](#service-accounts-and-api-tokens) of a service account is served under any `Host` over a [transport that Sortie accepts](#https-and-proxies), and `viewer` is enough. Over any other, such as `http://sortie:7678`, it answers `403` with `insecure_transport`. When `/metrics` is not anonymous, a listed name alone does not let a scrape in, and the scrape needs a token. Sortie reads a token on this route whether authentication is on or off, so a token that is not valid answers `401`. In Prometheus, keep the token in a file and point the scrape job at it:
 
 ```yaml
 scrape_configs:
@@ -6563,6 +6646,9 @@ Sortie watches `WORKFLOW.md` for filesystem changes and automatically re-reads a
 | `server.trust_network`                 | **No effect**; requires restart.                                                               |
 | `server.allowed_hosts`                 | **No effect**; requires restart.                                                               |
 | `server.public_url`                    | **No effect**; requires restart.                                                               |
+| `server.trusted_proxies`               | **No effect**; requires restart.                                                               |
+| `server.tls.cert_file`, `server.tls.key_file` | **No effect**; requires restart. Renewed files behind unchanged paths are served within a minute. |
+| `server.allow_insecure_transport`      | **No effect**; requires restart.                                                               |
 | `server.data_dir`                      | A reload that sets it fails, and Sortie keeps the previous configuration.                      |
 | `logging.level`                        | **No effect** — requires restart.                                                              |
 | Prompt template                        | Future worker attempts (including continuation retries), not in-flight continuation turns.     |
@@ -6829,6 +6915,13 @@ These errors are raised during typed config construction from the parsed front m
 | `config: server.allowed_hosts: expected list, got <type>` | `server.allowed_hosts` is not a list. | Write a list of host names, or remove the key. |
 | `config: server.allowed_hosts[<i>]: expected a host name without scheme, port, or path` | Element `<i>` is not a string, holds a `:`, or does not parse as a host name. | Write the host name alone, such as `sortie.example.com`. |
 | `config: server.public_url: expected an absolute http or https URL with a host` | `server.public_url` is not an absolute `http` or `https` URL with a host. An empty string is refused too. | Write a URL such as `https://sortie.example.com`, or remove the key. |
+| `config: server.trusted_proxies: expected list, got <type>` | `server.trusted_proxies` is not a list. | Write a list, such as `['10.42.0.0/16']`, or remove the key. |
+| `config: server.trusted_proxies[<i>]: expected an IP address or a CIDR range without a zone` | Element `<i>` is a host name, an address with a port or a zone, an empty string, or not a string. | Write an address or a range, such as `'10.42.0.0/16'`. |
+| `config: server.allow_insecure_transport: expected boolean, got <type>` | `server.allow_insecure_transport` is not a boolean. A `$VAR` reference is a string, so it is refused too. | Write `true` or `false`. |
+| `config: server.tls: expected map, got <type>` | `server.tls` is not a map. | Set `cert_file` and `key_file` under it, or remove the key. |
+| `config: server.tls.<key>: must be set together with server.tls.<other key>` | Only one of `cert_file` and `key_file` is set. `<key>` is the absent one. | Set both, or remove `server.tls`. |
+| `config: server.tls.<key>: expected string, got <type>` | `cert_file` or `key_file` is not a string. | Write a path. |
+| `config: server.tls.<key>: expected a file path, got an empty string` | `cert_file` or `key_file` is empty, as when its variable is unset. | Write a path, or set the variable. |
 
 ### 9.3 Environment Variable Errors
 
@@ -6960,6 +7053,10 @@ A flat reference of every configuration field, for quick lookup. The "Env Overri
 | `server.trust_network`                  | boolean          | `false`                      | _(none)_                                 | Serves callers without a credential while authentication is off; restart required      |
 | `server.allowed_hosts`                  | `[string]`       | _(not set)_                  | _(none)_                                 | Extra accepted `Host` names; an empty list counts as set; restart required             |
 | `server.public_url`                     | string (URL)     | _(absent)_                   | _(none)_                                 | Its host joins the accepted `Host` names, and its scheme and host start invite and reset links; restart required |
+| `server.trusted_proxies`                | `[string]`       | `[]` (empty)                 | _(none)_                                 | IP addresses or CIDR ranges of proxies whose report of the scheme is believed; restart required |
+| `server.tls.cert_file`                  | path             | _(absent)_                   | _(none)_                                 | Certificate for HTTPS; set with `server.tls.key_file`; restart required for a new path  |
+| `server.tls.key_file`                   | path             | _(absent)_                   | _(none)_                                 | Key for HTTPS; set with `server.tls.cert_file`; restart required for a new path         |
+| `server.allow_insecure_transport`       | boolean          | `false`                      | _(none)_                                 | Accepts a credential over every transport; restart required                            |
 | `logging.level`                         | string           | `info`                       | —                                        | CLI `--log-level` overrides                                                            |
 | `worker.ssh_hosts`                      | `[string]`       | _(absent)_                   | —                                        | SSH host targets; dynamic reload                                                       |
 | `worker.max_concurrent_agents_per_host` | integer          | _(absent)_                   | —                                        | Per-host cap; dynamic reload                                                           |

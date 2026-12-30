@@ -31,9 +31,10 @@ type apiParam struct {
 }
 
 type apiResponse struct {
-	status int
-	body   reflect.Type // the application/json body; nil for a stream or an empty response
-	events []apiEvent   // the text/event-stream frames; nil for a JSON body
+	status      int
+	description string       // replaces the status text when set
+	body        reflect.Type // the application/json body; nil for a stream or an empty response
+	events      []apiEvent   // the text/event-stream frames; nil for a JSON body
 }
 
 type apiEvent struct {

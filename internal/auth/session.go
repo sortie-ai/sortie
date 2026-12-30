@@ -25,8 +25,8 @@ var errStaleSession = errors.New("session cookie is stale")
 
 // cookieForm is the one place that decides the name and the Secure attribute of
 // the session cookie, so that reading, setting, and clearing cannot disagree.
-func cookieForm(r *http.Request) (name string, secure bool) {
-	secure = r.TLS != nil || !namesLoopback(r.Host)
+func (c *Chain) cookieForm(r *http.Request) (name string, secure bool) {
+	_, secure = c.judgeTransport(r)
 	// A browser sends the cookies of a host to every port of it, so the name
 	// carries the port of the address in the browser, not of the listener.
 	port, ok := hostPort(r.Host)
@@ -43,15 +43,24 @@ func cookieForm(r *http.Request) (name string, secure bool) {
 	return name, secure
 }
 
-func sessionCookies(r *http.Request) []*http.Cookie {
-	name, _ := cookieForm(r)
+// sessionCookies returns none over a refusing transport, so that an anonymous
+// path neither reads the store for a cookie there nor clears it.
+func (c *Chain) sessionCookies(r *http.Request) []*http.Cookie {
+	if accepted, _ := c.judgeTransport(r); !accepted {
+		return nil
+	}
+	return c.expectedCookies(r)
+}
+
+func (c *Chain) expectedCookies(r *http.Request) []*http.Cookie {
+	name, _ := c.cookieForm(r)
 	return r.CookiesNamed(name)
 }
 
 // SessionID returns the session identifier in the cookie of r. It is empty
 // unless r carries exactly one session cookie.
 func (c *Chain) SessionID(r *http.Request) string {
-	cookies := sessionCookies(r)
+	cookies := c.sessionCookies(r)
 	if len(cookies) != 1 {
 		return ""
 	}
@@ -61,18 +70,18 @@ func (c *Chain) SessionID(r *http.Request) string {
 // SetSessionCookie puts the session cookie on the response to r. It replaces
 // any Set-Cookie header already there.
 func (c *Chain) SetSessionCookie(w http.ResponseWriter, r *http.Request, sessionID string) {
-	writeSessionCookie(w, r, sessionID, 0)
+	c.writeSessionCookie(w, r, sessionID, 0)
 }
 
 // ClearSessionCookie makes the browser drop the session cookie of r. It
 // replaces any Set-Cookie header already on the response.
 func (c *Chain) ClearSessionCookie(w http.ResponseWriter, r *http.Request) {
-	writeSessionCookie(w, r, "", -1)
+	c.writeSessionCookie(w, r, "", -1)
 }
 
-func writeSessionCookie(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
-	name, secure := cookieForm(r)
-	cookie := &http.Cookie{ //nolint:gosec // Secure is off only on a loopback Host over plain HTTP, which does not leave the machine
+func (c *Chain) writeSessionCookie(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
+	name, secure := c.cookieForm(r)
+	cookie := &http.Cookie{ //nolint:gosec // Secure is off only on a loopback Host over plain HTTP, which does not leave the machine, or under the operator's insecure-transport opt-out
 		Name:     name,
 		Value:    value,
 		Path:     "/",
@@ -85,7 +94,7 @@ func writeSessionCookie(w http.ResponseWriter, r *http.Request, value string, ma
 }
 
 func (c *Chain) session(r *http.Request, access Access, _ storage.AuthState, extends bool) (Principal, bool, error) {
-	cookies := sessionCookies(r)
+	cookies := c.sessionCookies(r)
 	if len(cookies) == 0 {
 		return Principal{}, false, nil
 	}

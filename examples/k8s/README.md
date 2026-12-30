@@ -53,7 +53,7 @@ The link points at `localhost:7678`, so run `kubectl port-forward deploy/sortie 
 
 The other remedy is to serve such clients without setup: set `server.trust_network: true` in the front matter of the workflow in `configmap.yaml`. Everyone who reaches the Service port is then served with the `operator` role, which includes every action on the dashboard and the API.
 
-A request that Sortie would serve without a credential must also name a host it knows, or it answers `403`. Add the Service name that your clients use, such as `sortie` or `sortie.default.svc`, to `server.allowed_hosts`. While authentication is off, a Prometheus scrape that goes through the Service name needs that name in `server.allowed_hosts` or an API token. The workflow in `configmap.yaml` already has a `server` block, so add the keys to it:
+A request that Sortie would serve without a credential must also name a host it knows, or it answers `403`. Add the Service name that your clients use, such as `sortie` or `sortie.default.svc`, to `server.allowed_hosts`. While authentication is off, a Prometheus scrape that goes through the Service name needs that name in `server.allowed_hosts` or an API token sent over HTTPS. The workflow in `configmap.yaml` already has a `server` block, so add the keys to it:
 
 ```yaml
 server:
@@ -79,6 +79,8 @@ kubectl exec deploy/sortie -- sortie admin token create --name scrape prometheus
 ```
 
 Sortie shows the token only once. The client sends it as `Authorization: Bearer <token>`. Give each script a service account of its own, with the role `operator` if the script changes state.
+
+A token sent to the Service name needs HTTPS, either from `server.tls` or from a proxy that is listed in `server.trusted_proxies` and sends `X-Forwarded-Proto: https`. Without it, Sortie answers `403` with the error code `insecure_transport`. On a network that you trust, you can instead set `server.allow_insecure_transport: true` in the `server` block and restart the Deployment. A client that reaches Sortie as `localhost`, such as through `kubectl port-forward`, can send its token over plain HTTP.
 
 ## Manifest files
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -964,6 +965,7 @@ func TestResolveServerAuth(t *testing.T) {
 
 	allowed := func(entries ...any) map[string]any { return map[string]any{"allowed_hosts": entries} }
 	publicURL := func(value any) map[string]any { return map[string]any{"public_url": value} }
+	proxies := func(entries ...any) map[string]any { return map[string]any{"trusted_proxies": entries} }
 	tests := []struct {
 		name      string
 		section   map[string]any
@@ -991,6 +993,18 @@ func TestResolveServerAuth(t *testing.T) {
 			want:    auth.Settings{TrustNetwork: true, Hosts: []string{"proxy.example.com", "sortie.example.com"}, AllowedHostsSet: true, PublicURL: "https://sortie.example.com"},
 		},
 		{name: "public_url of an address with a port", section: publicURL("http://192.0.2.10:8080"), want: auth.Settings{PublicURL: "http://192.0.2.10:8080"}},
+		{name: "trusted_proxies not a list", section: map[string]any{"trusted_proxies": "10.0.0.1"}, wantField: "server.trusted_proxies"},
+		{name: "trusted proxy not a string", section: proxies("10.0.0.1", 42), wantField: "server.trusted_proxies[1]"},
+		{name: "trusted proxy host name", section: proxies("proxy.example.com"), wantField: "server.trusted_proxies[0]"},
+		{name: "trusted proxy with a port", section: proxies("10.0.0.1:443"), wantField: "server.trusted_proxies[0]"},
+		{name: "trusted proxy range with a zone", section: proxies("fe80::%eth0/64"), wantField: "server.trusted_proxies[0]"},
+		{name: "trusted proxy empty", section: proxies(""), wantField: "server.trusted_proxies[0]"},
+		{name: "allow_insecure_transport string", section: map[string]any{"allow_insecure_transport": "true"}, wantField: "server.allow_insecure_transport"},
+		{
+			name:    "mapped address and host bits",
+			section: proxies("::ffff:192.0.2.1", "10.0.0.5/8"),
+			want:    auth.Settings{TrustedProxies: []netip.Prefix{netip.MustParsePrefix("192.0.2.1/32"), netip.MustParsePrefix("10.0.0.0/8")}},
+		},
 	}
 
 	for _, tt := range tests {
@@ -1011,6 +1025,39 @@ func TestResolveServerAuth(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("resolveServerAuth(%v) = %+v, want %+v", tt.section, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestResolveServerTLS(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		tls       any
+		wantField string
+	}{
+		{name: "not a map", tls: "on", wantField: "server.tls"},
+		{name: "certificate without a key", tls: map[string]any{"cert_file": "c.pem"}, wantField: "server.tls.key_file"},
+		{name: "key without a certificate", tls: map[string]any{"key_file": "k.pem"}, wantField: "server.tls.cert_file"},
+		{name: "path not a string", tls: map[string]any{"cert_file": 42, "key_file": "k.pem"}, wantField: "server.tls.cert_file"},
+		{name: "empty paths", tls: map[string]any{"cert_file": "", "key_file": ""}, wantField: "server.tls.cert_file"},
+		{name: "empty map", tls: map[string]any{}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := resolveServerTLS(map[string]any{"tls": tt.tls})
+
+			var field string
+			if configErr, ok := errors.AsType[*config.ConfigError](err); ok {
+				field = configErr.Field
+			}
+			if got != (serverTLS{}) || field != tt.wantField || (err == nil) != (tt.wantField == "") {
+				t.Errorf("resolveServerTLS(tls: %v) = %+v, %v, want no files and an error on %q", tt.tls, got, err, tt.wantField)
 			}
 		})
 	}

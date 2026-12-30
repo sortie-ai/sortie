@@ -11,8 +11,19 @@ import (
 
 const (
 	eventsPattern   = "/api/v1/events"
+	signInPattern   = "/api/v1/auth/sign-in"
+	exchangePattern = "/api/v1/auth/exchange"
 	automaticHeader = "Sortie-Automatic"
 )
+
+const insecureTransportMessage = `This request carries a credential, and Sortie cannot tell that it was sent over HTTPS, so Sortie did not use it. Use an https:// address, or localhost on the machine that runs Sortie. When a proxy serves HTTPS in front of Sortie, the operator has to add the address range of its network to server.trusted_proxies, and the proxy has to send X-Forwarded-Proto: https. The Sortie log says what to change, in the record "credential refused over insecure transport".`
+
+// credentialExchangeKinds names the kind of credential that a POST to a route
+// carries in its body.
+var credentialExchangeKinds = map[string]string{
+	signInPattern:   auth.CredentialPassword,
+	exchangePattern: auth.CredentialSingleUseToken,
+}
 
 // handle registers h under pattern for the callers access admits. It panics on
 // the zero [auth.Access].
@@ -24,7 +35,8 @@ func (s *Server) handle(pattern string, access auth.Access, h http.HandlerFunc) 
 	s.mux.HandleFunc(pattern, h)
 }
 
-// gate resolves the caller of r and passes it to the mux when the matched route
+// gate refuses a credential that r presents over an insecure transport. Else it
+// resolves the caller of r and passes it to the mux when the matched route
 // admits it. A request that matches no route is resolved too, so only an
 // admitted caller learns which paths exist.
 func (s *Server) gate(w http.ResponseWriter, r *http.Request) {
@@ -35,6 +47,12 @@ func (s *Server) gate(w http.ResponseWriter, r *http.Request) {
 	access, routed := s.access[pattern]
 	if !routed {
 		access = auth.RequireViewer
+	}
+	if refused, ok := s.chain.RefusesCredential(r, access, credentialExchangeKinds[pattern]); ok {
+		s.refuse(w, r, http.StatusForbidden, "insecure_transport", insecureTransportMessage)
+		// After the answer, so that its timing says nothing about the credential.
+		s.chain.LogRefusedCredential(refused)
+		return
 	}
 	// The event stream is automatic whatever it carries, because EventSource
 	// takes no header and reopens by itself.
@@ -95,6 +113,7 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, status int, code
 		slog.String("path", r.URL.Path),
 		slog.Int("status", status),
 		slog.String("code", code),
+		slog.String("remote_addr", r.RemoteAddr),
 	)
 	writeErrorJSON(w, logger, status, code, message)
 }

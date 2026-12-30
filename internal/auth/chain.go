@@ -51,6 +51,9 @@ type Settings struct {
 	Hosts           []string // names of the allowed hosts and of the public URL, addresses and localhost left out
 	AllowedHostsSet bool
 	PublicURL       string // scheme and host of the public URL, port included; empty when none is set
+
+	TrustedProxies         []netip.Prefix // peers whose report of the scheme is believed
+	AllowInsecureTransport bool           // accepts a credential over every transport
 }
 
 // Errors of [Chain.Resolve].
@@ -81,6 +84,12 @@ type Chain struct {
 
 	mu          sync.Mutex
 	loggedHosts map[string]struct{}
+	lastRefusal refusalRecord
+	closed      bool
+
+	lookups       sync.WaitGroup
+	lookupContext context.Context // ends with Close, not with any request
+	endLookups    context.CancelFunc
 }
 
 // NewChain returns a chain that reads from reads on every request that needs
@@ -98,8 +107,20 @@ func NewChain(reads IdentityReader, uses UseRecorder, settings Settings, logger 
 		now:         time.Now,
 		loggedHosts: make(map[string]struct{}),
 	}
+	c.lookupContext, c.endLookups = context.WithCancel(context.Background())
 	c.authenticators = []authenticator{c.session, c.network, c.anonymous}
 	return c
+}
+
+// Close ends what LogRefusedCredential left running and waits for it. A closed
+// chain records no refusal.
+func (c *Chain) Close() {
+	c.mu.Lock()
+	c.closed = true
+	c.mu.Unlock()
+
+	c.endLookups()
+	c.lookups.Wait()
 }
 
 // Resolve returns the caller of r on a route of the given access. An automatic

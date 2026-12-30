@@ -143,6 +143,10 @@ func (c *adminCall) execute(ctx context.Context, command adminCommand, args []st
 	if err != nil {
 		return err
 	}
+	// A wrong value fails the command also when a running Sortie answers it.
+	if _, err := resolveServerTLS(serverSection); err != nil {
+		return err
+	}
 	disconnect, err := c.connect(ctx, dbPath, settings, serverSection)
 	if err != nil {
 		return err
@@ -293,13 +297,17 @@ func (c *adminCall) useStore(ctx context.Context, file string, settings auth.Set
 	if err != nil {
 		return nil, err
 	}
+	tlsFiles, err := resolveServerTLS(serverSection)
+	if err != nil {
+		return nil, err
+	}
 	accountSettings := auth.AccountSettings{
 		PublicURL: settings.PublicURL,
 		SetupFile: hostaccess.DirFor(file),
 		Logger:    logger,
 	}
 	if listens {
-		accountSettings.ListenerURL = listenerURL(host, port)
+		accountSettings.ListenerURL = listenerURL(host, port, tlsFiles.certFile != "")
 	}
 
 	if err := checkSchema(ctx, file); err != nil {

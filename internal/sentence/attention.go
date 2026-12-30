@@ -11,8 +11,9 @@ import (
 
 // AttentionItem is one thing that needs a person, worded and ready to serve.
 // Kind is parked, budget_held, reaction_escalated, workflow_reload_failed,
-// preflight_failed, or spend_ceiling_reached; Severity is critical or warning. Since is nil only for a
-// park whose stored time did not parse. AcknowledgedAt is nil while no person
+// preflight_failed, spend_ceiling_reached, or tls_certificate; Severity is
+// critical or warning. Since is nil only for a park whose stored time did not
+// parse. AcknowledgedAt is nil while no person
 // has acknowledged the item. The issue fields are empty on a process-wide item.
 type AttentionItem struct {
 	ID                string
@@ -129,6 +130,8 @@ func attentionItem(cause orchestrator.AttentionCause, c Context) AttentionItem {
 		return preflightItem(cause)
 	case orchestrator.AttentionKindSpendCeilingReached:
 		return spendCeilingItem(cause)
+	case orchestrator.AttentionKindCertificate:
+		return certificateItem(cause)
 	}
 	return AttentionItem{ID: cause.ID, Kind: cause.Kind, Since: cause.Since}
 }
@@ -309,6 +312,21 @@ func spendCeilingItem(cause orchestrator.AttentionCause) AttentionItem {
 			BudgetUSD:       new(status.BudgetUSD),
 			ResetsAt:        new(status.ResetsAt.UTC()),
 		})
+}
+
+func certificateItem(cause orchestrator.AttentionCause) AttentionItem {
+	certificate := cause.Certificate
+	item := failingCheckItem(cause, "attn_certificate_"+certificate.Reason,
+		map[string]any{
+			"HasEnded": certificate.Remaining <= 0,
+			"IsServed": certificate.IsServed,
+			"Seconds":  certificate.Remaining.Abs().Seconds(),
+			"Error":    strings.TrimSpace(certificate.LoadError),
+		},
+		AttentionEvidence{Reason: certificate.Reason, Error: certificate.LoadError})
+	// Dispatch goes on, unlike under the critical process-wide causes.
+	item.Severity = severityWarning
+	return item
 }
 
 // failingCheckItem builds a process-wide item, which no issue owns and only an

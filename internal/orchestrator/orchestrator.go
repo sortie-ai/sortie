@@ -184,6 +184,11 @@ type OrchestratorParams struct {
 	// nil, defaults to empty.
 	WorkflowFileFunc func() string
 
+	// CertificateFunc reports the TLS certificate that [Orchestrator.Health]
+	// serves. Nil without native TLS. It must be safe for concurrent use and
+	// must not block.
+	CertificateFunc func() SnapshotCertificate
+
 	// DBPath is the absolute SQLite database path, passed to the MCP server.
 	DBPath string
 
@@ -348,6 +353,7 @@ type Orchestrator struct {
 	hostPool                          *HostPool
 	verificationCache                 *verificationCache
 	workflowFileFunc                  func() string
+	certificateFunc                   func() SnapshotCertificate
 	dbPath                            string
 	mcpServerBinary                   string
 	ciProvider                        domain.CIStatusProvider
@@ -520,6 +526,7 @@ func NewOrchestrator(params OrchestratorParams) *Orchestrator {
 		hostPool:                          hostPool,
 		verificationCache:                 newVerificationCache(),
 		workflowFileFunc:                  params.WorkflowFileFunc,
+		certificateFunc:                   params.CertificateFunc,
 		dbPath:                            params.DBPath,
 		mcpServerBinary:                   params.MCPServerBinary,
 		ciProvider:                        params.CIProvider,

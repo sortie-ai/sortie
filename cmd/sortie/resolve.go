@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"math"
 	"net"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"strconv"
@@ -77,10 +78,14 @@ func resolveDBPath(cfgPath, workflowDir string) string {
 	if cfgPath == "" {
 		return filepath.Join(workflowDir, ".sortie.db")
 	}
-	if filepath.IsAbs(cfgPath) {
-		return cfgPath
+	return fromWorkflowDir(cfgPath, workflowDir)
+}
+
+func fromWorkflowDir(path, workflowDir string) string {
+	if filepath.IsAbs(path) {
+		return path
 	}
-	return filepath.Join(workflowDir, cfgPath)
+	return filepath.Join(workflowDir, path)
 }
 
 // resolveServerPort determines the effective HTTP server port from the
@@ -167,11 +172,69 @@ func resolveServerHost(hostFlag string, hostFlagSet bool, serverSection map[stri
 	return hostStr, nil
 }
 
-func listenerURL(host string, port int) string {
+func listenerURL(host string, port int, isTLS bool) string {
 	if ip := net.ParseIP(host); ip != nil && ip.IsUnspecified() {
 		host = "localhost"
 	}
-	return "http://" + net.JoinHostPort(host, strconv.Itoa(port))
+	scheme := "http://"
+	if isTLS {
+		scheme = "https://"
+	}
+	return scheme + net.JoinHostPort(host, strconv.Itoa(port))
+}
+
+// serverTLS names the files of native TLS. Both are empty without it.
+type serverTLS struct{ certFile, keyFile string }
+
+// resolveServerTLS reads server.tls of the server extension section, where a
+// null value reads as absent. It opens no file. A wrong value returns a
+// *[config.ConfigError] on its key.
+func resolveServerTLS(section map[string]any) (serverTLS, error) {
+	raw := section["tls"]
+	if raw == nil {
+		return serverTLS{}, nil
+	}
+	keys, ok := raw.(map[string]any)
+	if !ok {
+		return serverTLS{}, &config.ConfigError{Field: "server.tls", Message: fmt.Sprintf("expected map, got %T", raw)}
+	}
+
+	certFile, err := resolveTLSPath(keys, "cert_file")
+	if err != nil {
+		return serverTLS{}, err
+	}
+	keyFile, err := resolveTLSPath(keys, "key_file")
+	if err != nil {
+		return serverTLS{}, err
+	}
+	switch {
+	case certFile == "" && keyFile != "":
+		return serverTLS{}, &config.ConfigError{Field: "server.tls.cert_file", Message: "must be set together with server.tls.key_file"}
+	case certFile != "" && keyFile == "":
+		return serverTLS{}, &config.ConfigError{Field: "server.tls.key_file", Message: "must be set together with server.tls.cert_file"}
+	}
+	return serverTLS{certFile: certFile, keyFile: keyFile}, nil
+}
+
+// resolveTLSPath returns an empty path only for an absent key.
+func resolveTLSPath(keys map[string]any, key string) (string, error) {
+	raw := keys[key]
+	if raw == nil {
+		return "", nil
+	}
+	field := "server.tls." + key
+	path, ok := raw.(string)
+	if !ok {
+		return "", &config.ConfigError{Field: field, Message: fmt.Sprintf("expected string, got %T", raw)}
+	}
+	if path == "" {
+		return "", &config.ConfigError{Field: field, Message: "expected a file path, got an empty string"}
+	}
+	expanded, err := config.ExpandPath(path, false)
+	if err != nil {
+		return "", &config.ConfigError{Field: field, Message: err.Error()}
+	}
+	return expanded, nil
 }
 
 // resolveServerAuth reads the authentication keys of the server extension
@@ -190,6 +253,31 @@ func resolveServerAuth(section map[string]any) (auth.Settings, error) {
 			return auth.Settings{}, &config.ConfigError{Field: "server.trust_network", Message: fmt.Sprintf("expected boolean, got %T", raw)}
 		}
 		settings.TrustNetwork = trust
+	}
+
+	if raw := section["trusted_proxies"]; raw != nil {
+		entries, ok := raw.([]any)
+		if !ok {
+			return auth.Settings{}, &config.ConfigError{Field: "server.trusted_proxies", Message: fmt.Sprintf("expected list, got %T", raw)}
+		}
+		for i, entry := range entries {
+			proxies, ok := parseProxyRange(entry)
+			if !ok {
+				return auth.Settings{}, &config.ConfigError{
+					Field:   fmt.Sprintf("server.trusted_proxies[%d]", i),
+					Message: "expected an IP address or a CIDR range without a zone",
+				}
+			}
+			settings.TrustedProxies = append(settings.TrustedProxies, proxies)
+		}
+	}
+
+	if raw := section["allow_insecure_transport"]; raw != nil {
+		allow, ok := raw.(bool)
+		if !ok {
+			return auth.Settings{}, &config.ConfigError{Field: "server.allow_insecure_transport", Message: fmt.Sprintf("expected boolean, got %T", raw)}
+		}
+		settings.AllowInsecureTransport = allow
 	}
 
 	if raw := section["allowed_hosts"]; raw != nil {
@@ -222,6 +310,23 @@ func resolveServerAuth(section map[string]any) (auth.Settings, error) {
 	}
 
 	return settings, nil
+}
+
+// parseProxyRange reads an address as a range of one, and drops the host bits
+// of a range.
+func parseProxyRange(raw any) (netip.Prefix, bool) {
+	text, ok := raw.(string)
+	// netip.ParseAddr takes all that follows "%" as the zone, so it reads
+	// "fe80::%eth0/64" as one address.
+	if !ok || strings.Contains(text, "%") {
+		return netip.Prefix{}, false
+	}
+	if addr, err := netip.ParseAddr(text); err == nil {
+		addr = addr.Unmap()
+		return netip.PrefixFrom(addr, addr.BitLen()), true
+	}
+	prefix, err := netip.ParsePrefix(text)
+	return prefix.Masked(), err == nil
 }
 
 // parsePublicURL returns the origin of an absolute http or https URL and its
