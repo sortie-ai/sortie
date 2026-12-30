@@ -29,9 +29,9 @@ const (
 
 // workflowValidate is the shared promotion-validation hook every
 // [workflow.Manager] the program constructs wires through
-// [workflow.WithValidateFunc]. It adds the server authentication keys and the
-// notification destination check to the orchestrator's own rules, so a reload
-// with a wrong key, a destination that cannot be constructed, or a template
+// [workflow.WithValidateFunc]. It adds the server authentication and TLS keys
+// and the notification destination check to the orchestrator's own rules, so a
+// reload with a wrong key, a destination that cannot be constructed, or a template
 // that fails the template check is rejected and the previous configuration
 // stays in force.
 var workflowValidate workflow.ValidateFunc = func(cfg config.ServiceConfig) error {
@@ -40,6 +40,9 @@ var workflowValidate workflow.ValidateFunc = func(cfg config.ServiceConfig) erro
 		return err
 	}
 	if _, err := resolveServerAuth(cfg.ExtensionSection("server")); err != nil {
+		return err
+	}
+	if _, err := resolveServerTLS(cfg.ExtensionSection("server")); err != nil {
 		return err
 	}
 	return route.CheckDestinations(cfg.Notifications.Backends, registry.Notifiers)
@@ -85,6 +88,7 @@ type bootResult struct {
 	serverPort      int
 	serverHost      string
 	serverAuth      auth.Settings
+	serverTLS       serverTLS
 	serverEnabled   bool
 	portIsImplicit  bool
 	dryRun          bool
@@ -290,6 +294,11 @@ func boot(ctx context.Context, p bootParams) (bootResult, int) {
 		logger.Error("server authentication configuration error", slog.Any("error", authErr))
 		return bootResult{}, 1
 	}
+	tlsFiles, tlsErr := resolveServerTLS(cfg.ExtensionSection("server"))
+	if tlsErr != nil {
+		logger.Error("server TLS configuration error", slog.Any("error", tlsErr))
+		return bootResult{}, 1
+	}
 
 	trackerCtor, err := registry.Trackers.Get(cfg.Tracker.Kind)
 	if err != nil {
@@ -340,6 +349,7 @@ func boot(ctx context.Context, p bootParams) (bootResult, int) {
 		serverPort:      serverPort,
 		serverHost:      serverHost,
 		serverAuth:      serverAuth,
+		serverTLS:       tlsFiles,
 		serverEnabled:   serverEnabled,
 		portIsImplicit:  !portFlagSet && !hasServerPortExtension(cfg.ExtensionSection("server")),
 		dryRun:          *dryRun,

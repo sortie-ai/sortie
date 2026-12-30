@@ -2,9 +2,12 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
+	"fmt"
+	"hash/crc32"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -69,8 +72,10 @@ func identityNewStore(t *testing.T, logger *slog.Logger) identityFixture {
 		t.Fatalf("sqlite.OpenReadOnly: %v", err)
 	}
 	t.Cleanup(func() { _ = reads.Close() })
+	chain := auth.NewChain(reads, store, auth.Settings{}, logger)
+	t.Cleanup(chain.Close)
 	srv := New(Params{
-		Auth:            auth.NewChain(reads, store, auth.Settings{}, logger),
+		Auth:            chain,
 		Accounts:        auth.NewAccounts(reads, store, auth.AccountSettings{}),
 		SnapshotFn:      fixedSnapshot(orchestrator.RuntimeSnapshotResult{}),
 		RefreshFn:       acceptingRefresh(),
@@ -268,18 +273,18 @@ func TestIdentitySignIn(t *testing.T) {
 	f := identitySeeded(t, slog.New(slog.DiscardHandler))
 
 	for _, tt := range []struct {
-		host, cookie string
-		secure       bool
+		origin, host, cookie string
+		secure               bool
 	}{
-		{identityHost, identityCookieKey, false},
-		{"[::1]:7678", "sortie_session_7678", false},
-		{"sortie.example.com", "__Host-sortie_session_443", true},
+		{"", identityHost, identityCookieKey, false},
+		{"", "[::1]:7678", "sortie_session_7678", false},
+		{"https://sortie.example.com", "sortie.example.com", "__Host-sortie_session_443", true},
 	} {
-		r := identityRequest(t, "POST /api/v1/auth/sign-in", identityBody("name", identityAdminName, "password", identityPassword))
+		r := identityRequest(t, "POST "+tt.origin+"/api/v1/auth/sign-in", identityBody("name", identityAdminName, "password", identityPassword))
 		r.Host = tt.host
 		cookie := identityCookie(t, f.expect(t, r, http.StatusNoContent, ""))
 		identityAssertCookie(t, cookie, tt.cookie, tt.secure, false)
-		read := identityRequest(t, "GET /api/v1/state", "", cookie)
+		read := identityRequest(t, "GET "+tt.origin+"/api/v1/state", "", cookie)
 		read.Host = tt.host
 		f.expect(t, read, http.StatusOK, "")
 	}
@@ -754,4 +759,109 @@ func TestIdentityTokenInPathIsMasked(t *testing.T) {
 	if logged := logs.String(); strings.Contains(logged, short) {
 		t.Errorf("log holds the token: %s", logged)
 	}
+}
+
+func identityPublicRequest(t *testing.T, route, body string, cookies ...*http.Cookie) *http.Request {
+	t.Helper()
+	r := identityRequest(t, route, body, cookies...)
+	r.Host = "sortie.example.com"
+	return r
+}
+
+func (f identityFixture) publicSession(t *testing.T, sessionID string, idle time.Duration) *http.Cookie {
+	t.Helper()
+	cookie := f.session(t, sessionID, identityAdminID, "password", time.Now().Add(-idle))
+	cookie.Name = "__Host-sortie_session_443"
+	return cookie
+}
+
+func identityDump(rec *httptest.ResponseRecorder) string {
+	return fmt.Sprintf("%d %v %q", rec.Code, rec.Header(), rec.Body)
+}
+
+func TestRefusalSaysNothingAboutCredential(t *testing.T) {
+	t.Parallel()
+
+	f := identitySeeded(t, slog.New(slog.DiscardHandler))
+	admin := f.session(t, "admin", identityAdminID, "password", time.Now())
+	valid := f.issueToken(t, admin, f.serviceAccount(t, admin, "ci")).Token
+	body := auth.APITokenPrefix + "_" + strings.Repeat("0", 40)
+	unknown := body + fmt.Sprintf("%08x", crc32.ChecksumIEEE([]byte(body)))
+	f.user(t, "ivy")
+	link := f.link(t, admin, "id-ivy", "invite")
+
+	bearer := func(tokens ...string) *http.Request {
+		r := identityPublicRequest(t, "GET /api/v1/state", "")
+		for _, token := range tokens {
+			r.Header.Add("Authorization", "Bearer "+token)
+		}
+		return r
+	}
+	session := func(id string, idle time.Duration) *http.Request {
+		return identityPublicRequest(t, "GET /api/v1/state", "", f.publicSession(t, id, idle))
+	}
+	signIn := func(origin, password string) *http.Request {
+		return identityPublicRequest(t, "POST "+origin+"/api/v1/auth/sign-in", identityBody("name", identityAdminName, "password", password))
+	}
+	exchange := func(origin, token string) *http.Request {
+		return identityPublicRequest(t, "POST "+origin+"/api/v1/auth/exchange", identityBody("token", token, "password", identityPassword))
+	}
+
+	var want string
+	for name, r := range map[string]*http.Request{
+		"valid token": bearer(valid), "unknown token": bearer(unknown),
+		"malformed token": bearer(auth.APITokenPrefix + "_x"), "doubled token": bearer(valid, valid),
+		"live session": session("live", 0), "ended session": session("ended", 13*time.Hour),
+		"right password": signIn("", identityPassword), "wrong password": signIn("", "a wrong password entirely"),
+		"live link": exchange("", link), "made-up link": exchange("", "made-up"),
+	} {
+		rec := f.expect(t, r, http.StatusForbidden, "insecure_transport")
+		for _, header := range []string{"Set-Cookie", "Location", "WWW-Authenticate"} {
+			if got := rec.Header().Values(header); got != nil {
+				t.Errorf("%s: %s = %q, want none", name, header, got)
+			}
+		}
+		want = cmp.Or(want, identityDump(rec))
+		if got := identityDump(rec); got != want {
+			t.Errorf("%s = %s, want %s", name, got, want)
+		}
+	}
+
+	stored, found, err := f.store.GetPassword(t.Context(), identityAdminName)
+	identityMust(t, err)
+	if !found || stored.Failures != 0 {
+		t.Errorf("GetPassword(%q) = found %t, %d failures, want found with none", identityAdminName, found, stored.Failures)
+	}
+	f.expect(t, exchange("https://sortie.example.com", link), http.StatusNoContent, "")
+	f.expect(t, signIn("https://sortie.example.com", identityPassword), http.StatusNoContent, "")
+}
+
+func TestInsecureTransportAnonymousPaths(t *testing.T) {
+	t.Parallel()
+
+	f := identitySeeded(t, slog.New(slog.DiscardHandler))
+	admin := f.session(t, "admin", identityAdminID, "password", time.Now())
+	token := f.issueToken(t, admin, f.serviceAccount(t, admin, "ci")).Token
+	live, ended := f.publicSession(t, "live", 0), f.publicSession(t, "ended", 13*time.Hour)
+
+	for _, route := range []string{"GET /livez", "GET /ui/"} {
+		want := identityDump(f.expect(t, identityPublicRequest(t, route, ""), http.StatusOK, ""))
+		for _, cookie := range []*http.Cookie{live, ended} {
+			rec := f.expect(t, identityPublicRequest(t, route, "", cookie), http.StatusOK, "")
+			if got := identityDump(rec); got != want || rec.Header().Get("Set-Cookie") != "" {
+				t.Errorf("%s with session %q = %.300s, want %.300s", route, cookie.Value, got, want)
+			}
+		}
+	}
+
+	form := identityPublicRequest(t, "POST /api/v1/auth/sign-in", "name=ada")
+	form.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	f.expect(t, form, http.StatusForbidden, "insecure_transport")
+	withToken := func(route string) *http.Request {
+		r := identityPublicRequest(t, route, "")
+		r.Header.Set("Authorization", "Bearer "+token)
+		return r
+	}
+	f.expect(t, withToken("GET /api/v1/auth/sign-in"), http.StatusMethodNotAllowed, "method_not_allowed")
+	f.expect(t, withToken("DELETE /api/v1/state"), http.StatusForbidden, "insecure_transport")
 }

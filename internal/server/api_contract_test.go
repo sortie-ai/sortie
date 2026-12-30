@@ -2,6 +2,9 @@ package server
 
 import (
 	"bytes"
+	"cmp"
+	"context"
+	"crypto/sha256"
 	"encoding"
 	"encoding/json"
 	"flag"
@@ -9,8 +12,10 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"log/slog"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -19,6 +24,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,6 +34,7 @@ import (
 	"github.com/sortie-ai/sortie/internal/domain"
 	"github.com/sortie-ai/sortie/internal/orchestrator"
 	"github.com/sortie-ai/sortie/internal/runstats"
+	"github.com/sortie-ai/sortie/internal/storage"
 )
 
 const (
@@ -48,7 +55,8 @@ const apiDescription = "Read and control a running Sortie orchestrator. The API 
 	"The exceptions are the routes under `/api/v1/users` and `/api/v1/service-accounts`, which need the `admin` role, and sign-out, which needs a credential with any role or none.\n" +
 	"- `401` means that the request needs a credential, that its API token is not valid, or that a sign-in or a link was refused.\n" +
 	"- `403` means that the caller may not make the request: its role is too low, the host name is not allowed without a credential, " +
-	"or a page on another origin sent the request. The error `code` says which.\n\n" +
+	"a page on another origin sent the request, or the request carried a credential and Sortie could not tell that it was sent over HTTPS. " +
+	"The error `code` says which.\n\n" +
 	"## Errors\n\n" +
 	"A failed request returns an `error` object with a machine-readable `code` and a human-readable `message`, " +
 	"unless the route documents its own response body. Treat a code you do not know by its HTTP status.\n\n" +
@@ -63,8 +71,9 @@ const apiDescription = "Read and control a running Sortie orchestrator. The API 
 const sessionCookieDescription = "The cookie that sign-in and the link exchange set. " +
 	"The number in its name is the port of the address you open, so the name shown here fits the default address. " +
 	"An address without a port counts as port 80, or 443 when the cookie is `Secure`. " +
-	"When the connection uses TLS, or the host is neither `localhost` nor a loopback IP address, " +
-	"the name starts with `__Host-` and the cookie is `Secure`.\n\n" +
+	"Over HTTPS the name starts with `__Host-` and the cookie is `Secure`. Over plain HTTP the name has no prefix and the cookie is not `Secure`, " +
+	"which Sortie accepts only for `localhost`, a loopback IP address, or with `server.allow_insecure_transport: true`. " +
+	"HTTPS means TLS to Sortie, but what a proxy listed in `server.trusted_proxies` reports about the scheme of its client counts first.\n\n" +
 	"A session ends 12 hours after the last request that extended it (up to 5 minutes sooner), 7 days after it starts, " +
 	"on sign-out, or when its user is disabled or sets a new password. " +
 	"A request with the header `" + automaticHeader + "` does not extend it, and neither does `GET /api/v1/events`."
@@ -542,6 +551,11 @@ func withGateRefusals(route apiRoute, access auth.Access) ([]apiResponse, error)
 			return nil, fmt.Errorf("%s: status %d is a refusal common to routes, so its body must be %v", route.pattern, refusal.status, refusal.body)
 		}
 	}
+	if access != auth.AllowAnyone || route.requestBody != nil {
+		i := slices.IndexFunc(responses, func(r apiResponse) bool { return r.status == http.StatusForbidden })
+		responses[i].description = cmp.Or(responses[i].description, http.StatusText(http.StatusForbidden)+".") +
+			" With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+	}
 	return responses, nil
 }
 
@@ -694,7 +708,7 @@ func (c *contract) openAPI(routes []apiRoute, access map[string]auth.Access) ([]
 			if err != nil {
 				return nil, fmt.Errorf("%s response %d: %w", route.pattern, response.status, err)
 			}
-			answer := map[string]any{"description": http.StatusText(response.status)}
+			answer := map[string]any{"description": cmp.Or(response.description, http.StatusText(response.status))}
 			if content != nil {
 				answer["content"] = content
 			}
@@ -735,6 +749,10 @@ func (c *contract) openAPI(routes []apiRoute, access map[string]auth.Access) ([]
 	for i, name := range apiTags {
 		tags[i] = openAPITag{Name: name}
 	}
+	variables := map[string]any{
+		"host": map[string]any{"default": defaultAPIHost, "description": "Address the instance listens on"},
+		"port": map[string]any{"default": defaultAPIPort, "description": "Port the instance listens on"},
+	}
 	out, err := json.MarshalIndent(openAPIDocument{
 		OpenAPI: "3.2.1",
 		Info: openAPIInfo{
@@ -743,14 +761,10 @@ func (c *contract) openAPI(routes []apiRoute, access map[string]auth.Access) ([]
 			License:     map[string]any{"name": "Apache-2.0", "url": "https://www.apache.org/licenses/LICENSE-2.0"},
 			Version:     "v1",
 		},
-		Servers: []openAPIServer{{
-			URL:         "http://{host}:{port}",
-			Description: "Your Sortie instance",
-			Variables: map[string]any{
-				"host": map[string]any{"default": defaultAPIHost, "description": "Address the instance listens on"},
-				"port": map[string]any{"default": defaultAPIPort, "description": "Port the instance listens on"},
-			},
-		}},
+		Servers: []openAPIServer{
+			{URL: "http://{host}:{port}", Description: "Your Sortie instance", Variables: variables},
+			{URL: "https://{host}:{port}", Description: "Your Sortie instance over HTTPS", Variables: variables},
+		},
 		Paths: paths,
 		Components: map[string]any{
 			"schemas": c.schemas(),
@@ -807,6 +821,69 @@ func TestAPIContract(t *testing.T) {
 		}
 		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
 			t.Errorf("%s is stale: run go test ./internal/server -run TestAPIContract -update", path)
+		}
+	}
+}
+
+type readsBeforeAnswer struct {
+	*stubStates
+	answer     *httptest.ResponseRecorder
+	tokenReads atomic.Int32
+}
+
+func (s *readsBeforeAnswer) GetAPIToken(ctx context.Context, hash [sha256.Size]byte, now time.Time) (storage.APIToken, bool, error) {
+	// A refused token is looked up again after the answer, to name it in the log.
+	if s.answer.Body.Len() == 0 {
+		s.tokenReads.Add(1)
+	}
+	return s.stubStates.GetAPIToken(ctx, hash, now)
+}
+
+func TestAPICredentialRoutesRefuseInsecureTransport(t *testing.T) {
+	t.Parallel()
+
+	access := registeredAccess()
+	for _, pattern := range describedPatterns(access) {
+		for _, route := range apiRoutes {
+			if route.pattern != pattern {
+				continue
+			}
+			path := pathParamPattern.ReplaceAllString(strings.TrimPrefix(pattern, route.method+" "), "x")
+			t.Run(route.method+" "+path, func(t *testing.T) {
+				t.Parallel()
+
+				answers, err := withGateRefusals(route, access[pattern])
+				if err != nil {
+					t.Fatalf("withGateRefusals(%q): %v", pattern, err)
+				}
+				described := slices.ContainsFunc(answers, func(a apiResponse) bool {
+					return a.status == http.StatusForbidden && strings.Contains(a.description, "insecure_transport")
+				})
+				w := httptest.NewRecorder()
+				states := &readsBeforeAnswer{stubStates: &stubStates{}, answer: w}
+				chain := auth.NewChain(states, states, auth.Settings{}, slog.New(slog.DiscardHandler))
+				t.Cleanup(chain.Close)
+				s := New(Params{
+					Auth: chain, Accounts: new(auth.Accounts), Logger: slog.New(slog.DiscardHandler), MetricsRegistry: prometheus.NewRegistry(),
+					SnapshotFn: fixedSnapshot(orchestrator.RuntimeSnapshotResult{}), RefreshFn: acceptingRefresh(),
+				})
+				r := httptest.NewRequest(route.method, "http://sortie.example.com"+path, nil)
+				r.Header.Set("Authorization", "Bearer sortie_sa_0123456789abcdef0123456789abcdef01234567dce7f282")
+
+				s.guarded().ServeHTTP(w, r)
+
+				var got errorResponse
+				if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+					t.Fatalf("%s %s: Unmarshal(%q): %v", route.method, path, w.Body, err)
+				}
+				refused := got.Error.Code == "insecure_transport"
+				if refused != described {
+					t.Errorf("%s %s with a token over plain HTTP = %d %q, want insecure_transport: %t", route.method, path, w.Code, got.Error.Code, described)
+				}
+				if reads := states.readCount() + int(states.tokenReads.Load()); refused && reads != 0 {
+					t.Errorf("%s %s: %d reads of the authentication state before the refusal, want 0", route.method, path, reads)
+				}
+			})
 		}
 	}
 }

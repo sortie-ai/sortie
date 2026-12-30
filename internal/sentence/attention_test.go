@@ -76,6 +76,19 @@ func healthInput(health *orchestrator.SnapshotHealth) attentionInput {
 	return attentionInput{health: health}
 }
 
+func certificateInput(now, loadFailingSince time.Time) attentionInput {
+	certificate := &orchestrator.SnapshotCertificate{
+		WarnFrom: attentionAt, EndsAt: attentionAt.Add(24 * time.Hour), LoadFailingSince: loadFailingSince,
+	}
+	if !loadFailingSince.IsZero() {
+		certificate.LoadError = "key does not match the certificate"
+	}
+	return attentionInput{
+		snap:   orchestrator.RuntimeSnapshotResult{GeneratedAt: now},
+		health: &orchestrator.SnapshotHealth{Certificate: certificate},
+	}
+}
+
 func TestAttentionDerivesItemsByCause(t *testing.T) {
 	t.Parallel()
 
@@ -187,6 +200,11 @@ func TestAttentionID(t *testing.T) {
 	ceiling := func(n int) func(*orchestrator.SnapshotBudgetEntry) {
 		return func(r *orchestrator.SnapshotBudgetEntry) { r.BudgetSessions = n }
 	}
+	failingSince := attentionAt.Add(-2 * time.Hour)
+	loadFailed := certificateInput(attentionAt.Add(-time.Hour), failingSince)
+	expiring := certificateInput(later, time.Time{})
+	expiringUnloadable := certificateInput(later, failingSince)
+	expired := certificateInput(attentionAt.Add(48*time.Hour), time.Time{})
 
 	tests := []struct {
 		name     string
@@ -215,6 +233,10 @@ func TestAttentionID(t *testing.T) {
 			healthInput(failingHealth(time.Time{}, later, false)),
 			false,
 		},
+		{"certificate load failure and coming end", loadFailed, expiring, false},
+		{"certificate load failure reaching the coming end", loadFailed, expiringUnloadable, false},
+		{"certificate load failure beside the coming end", expiring, expiringUnloadable, false},
+		{"certificate coming end that has passed", expiring, expired, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

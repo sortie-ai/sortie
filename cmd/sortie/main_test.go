@@ -4,14 +4,21 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"database/sql"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"maps"
+	"math/big"
 	"net"
 	"net/http"
 	"os"
@@ -2527,5 +2534,72 @@ func TestRunSetupLinkBesideAStartWithoutAPort(t *testing.T) {
 
 	if code != 0 {
 		t.Fatalf("run() = %d, want 0; stderr:\n%s", code, beside.String())
+	}
+}
+
+func TestRunServesHTTPS(t *testing.T) {
+	wfPath := setupRunDir(t)
+	t.Setenv(setupTokenEnv, "")
+	wfDir := filepath.Join(filepath.Dir(wfPath), "conf")
+	wfPath = filepath.Join(wfDir, "WORKFLOW.md")
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey() = %v, want nil", err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		NotBefore:    time.Now().Add(-100 * 24 * time.Hour),
+		NotAfter:     time.Now().Add(24 * time.Hour),
+		IPAddresses:  []net.IP{net.IPv4(127, 0, 0, 1)},
+	}
+	der, certErr := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	keyDER, keyErr := x509.MarshalPKCS8PrivateKey(key)
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	workflow := bytes.Replace(minimalWorkflow(), []byte("---\n"),
+		[]byte("---\nserver:\n  trust_network: true\n  tls:\n    cert_file: cert.pem\n    key_file: key.pem\n"), 1)
+	if err := errors.Join(certErr, keyErr,
+		os.Mkdir(wfDir, 0o700),
+		os.WriteFile(wfPath, workflow, 0o600),
+		os.WriteFile(filepath.Join(wfDir, "cert.pem"), certPEM, 0o600),
+		os.WriteFile(filepath.Join(wfDir, "key.pem"), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}), 0o600),
+	); err != nil {
+		t.Fatalf("writing the workflow and its certificate = %v, want nil", err)
+	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(certPEM)
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}, DisableKeepAlives: true}}
+	port := strconv.Itoa(freePort(t))
+
+	readState := func() {
+		url := "https://127.0.0.1:" + port + "/api/v1/state"
+		req, err := http.NewRequestWithContext(waittest.Context(t), http.MethodGet, url, http.NoBody)
+		if err != nil {
+			t.Errorf("NewRequestWithContext(%q) = %v, want nil", url, err)
+			return
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Errorf("GET %s = %v, want nil", url, err)
+			return
+		}
+		defer resp.Body.Close() //nolint:errcheck // test teardown
+		var state struct {
+			Attention []struct {
+				Kind string `json:"kind"`
+			} `json:"attention"`
+		}
+		err = json.NewDecoder(resp.Body).Decode(&state)
+		if err != nil || len(state.Attention) != 1 || state.Attention[0].Kind != orchestrator.AttentionKindCertificate {
+			t.Errorf("GET %s = %d, attention %+v, %v, want one %q item", url, resp.StatusCode, state.Attention, err, orchestrator.AttentionKindCertificate)
+		}
+	}
+
+	var stderr lockedBuf
+	if code := runUntilStarted(t, []string{"--port", port, wfPath}, io.Discard, &stderr, readState); code != 0 {
+		t.Fatalf("run() = %d, want 0; stderr:\n%s", code, stderr.String())
+	}
+	if want := "setup_page=https://127.0.0.1:" + port; !strings.Contains(stderr.String(), want) {
+		t.Errorf("run() stderr does not contain %q:\n%s", want, stderr.String())
 	}
 }

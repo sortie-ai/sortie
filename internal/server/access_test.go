@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -9,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -131,6 +134,16 @@ func TestGateFreshStoreRefusesEveryRoute(t *testing.T) {
 	if got := rec.Body.String(); rec.Code != http.StatusUnauthorized || strings.Contains(strings.ToLower(got), "setup") {
 		t.Errorf("GET /api/v1/state with an administrator = %d %q, want 401 that does not mention setup", rec.Code, got)
 	}
+
+	proxied := gateServer(freshStates(), auth.Settings{TrustedProxies: []netip.Prefix{netip.MustParsePrefix("192.0.2.1/32")}})
+	for _, route := range gateRoutes(proxied) {
+		if slices.Contains(anyoneRoutes, route) || route == "GET /metrics" {
+			continue
+		}
+		r := routeRequest(t, proxied, route, loopbackHost, remotePeer)
+		r.Header.Set("X-Forwarded-Proto", "https")
+		assertRefused(t, proxied.Handler(), r, http.StatusUnauthorized, "authentication_required")
+	}
 }
 
 func TestGateOnlyHostListenerServesHost(t *testing.T) {
@@ -167,6 +180,86 @@ func TestGateOnlyHostListenerServesHost(t *testing.T) {
 		if resp.StatusCode != tt.want {
 			t.Errorf("GET /host-only over %s = %d, want %d", tt.name, resp.StatusCode, tt.want)
 		}
+	}
+}
+
+type handshakeLines chan string
+
+func (h handshakeLines) Write(line []byte) (int, error) {
+	if strings.Contains(string(line), "http: TLS handshake error") {
+		select {
+		case h <- string(line):
+		default:
+		}
+	}
+	return len(line), nil
+}
+
+func TestServeTLSBesideHostListener(t *testing.T) {
+	t.Parallel()
+
+	certPEM, keyPEM := newKeyPair(t, 1)
+	pair, err := tls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		t.Fatalf("X509KeyPair: %v", err)
+	}
+	states := freshStates()
+	states.token = storage.APIToken{ID: "token"}
+	states.bindings = []storage.RoleBinding{{ScopeID: storage.RootScopeID, Role: "viewer"}}
+	handshakes := make(handshakeLines, 1)
+	srv := New(Params{
+		Auth:           auth.NewChain(states, states, auth.Settings{}, slog.New(slog.DiscardHandler)),
+		SnapshotFn:     fixedSnapshot(orchestrator.RuntimeSnapshotResult{}),
+		RefreshFn:      acceptingRefresh(),
+		Logger:         slog.New(slog.NewTextHandler(handshakes, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return &pair, nil },
+	})
+	var serving sync.WaitGroup
+	t.Cleanup(serving.Wait)
+	t.Cleanup(func() { _ = srv.httpServer.Close() })
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(certPEM)
+	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: foreignHost}, ForceAttemptHTTP2: true}
+	listen := func(serve func(net.Listener) error) string {
+		ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("Listen: %v", err)
+		}
+		serving.Go(func() { _ = serve(ln) })
+		return ln.Addr().String()
+	}
+	get := func(url, host, authorization string) (int, string) {
+		r, err := http.NewRequestWithContext(waittest.Context(t), http.MethodGet, url, nil)
+		if err != nil {
+			t.Fatalf("NewRequestWithContext: %v", err)
+		}
+		r.Host = host
+		r.Header.Set("Authorization", authorization)
+		resp, err := (&http.Client{Transport: transport}).Do(r)
+		if err != nil {
+			t.Fatalf("GET %s: %v", url, err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode, resp.Proto
+	}
+	if status, _ := get("http://"+listen(srv.ServeHost)+"/api/v1/state", loopbackHost, ""); status != http.StatusOK {
+		t.Fatalf("GET /api/v1/state on the host listener = %d, want %d", status, http.StatusOK)
+	}
+	addr := listen(srv.Serve)
+
+	status, proto := get("https://"+addr+"/api/v1/state", foreignHost, "Bearer sortie_sa_0123456789abcdef0123456789abcdef01234567dce7f282")
+	if status != http.StatusOK || proto != "HTTP/2.0" {
+		t.Errorf("GET /api/v1/state over TLS = %d %s, want %d HTTP/2.0", status, proto, http.StatusOK)
+	}
+	if status, _ := get("http://"+addr+"/livez", foreignHost, ""); status != http.StatusBadRequest {
+		t.Errorf("GET /livez in plain HTTP on the TLS listener = %d, want %d", status, http.StatusBadRequest)
+	}
+	if line := waittest.Receive(t, handshakes, "the handshake record"); !strings.Contains(line, "level=DEBUG") {
+		t.Errorf("handshake record = %q, want level DEBUG", line)
+	}
+	transport.CloseIdleConnections()
+	if err := srv.Shutdown(waittest.Context(t)); err != nil {
+		t.Errorf("Shutdown() = %v, want nil", err)
 	}
 }
 
@@ -253,7 +346,8 @@ func TestGateTrustNetworkRefusesUnlistedHost(t *testing.T) {
 	states.bindings = []storage.RoleBinding{{ScopeID: storage.RootScopeID, Role: "viewer"}}
 	trusting := gateServer(states, auth.Settings{TrustNetwork: true})
 	assertGate(t, trusting, foreignHost, loopbackPeer, anyoneRoutes, http.StatusForbidden, "host_not_allowed")
-	withToken := routeRequest(t, trusting, "/api/v1/state", foreignHost, loopbackPeer)
+	withToken := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+foreignHost+"/api/v1/state", nil)
+	withToken.RemoteAddr = loopbackPeer
 	withToken.Header.Set("Authorization", "Bearer sortie_sa_0123456789abcdef0123456789abcdef01234567dce7f282")
 	if got := serveRequest(trusting.Handler(), withToken).Code; got != http.StatusOK {
 		t.Errorf("GET /api/v1/state Host %q with an API token = %d, want %d", foreignHost, got, http.StatusOK)

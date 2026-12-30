@@ -17,7 +17,21 @@ const (
 	AttentionKindWorkflowReloadFailed = "workflow_reload_failed"
 	AttentionKindPreflightFailed      = "preflight_failed"
 	AttentionKindSpendCeilingReached  = "spend_ceiling_reached"
+	AttentionKindCertificate          = "tls_certificate"
 )
+
+const (
+	certificateReasonExpiring   = "expiring"
+	certificateReasonLoadFailed = "load_failed"
+)
+
+// CertificateAttention is why the certificate needs a person, as of a snapshot.
+type CertificateAttention struct {
+	Reason    string        // "expiring" or "load_failed"
+	LoadError string        // empty while the files load
+	IsServed  bool          // whether Sortie has a certificate to serve
+	Remaining time.Duration // until the served certificate ends; zero or less once it has
+}
 
 // AttentionCause is one thing that needs a person, with the identity its
 // attention item carries. Exactly one source member is set: the one Kind
@@ -33,12 +47,14 @@ type AttentionCause struct {
 	Workflow  *SnapshotWorkflowHealth
 	Preflight *SnapshotHealthCheck
 	Spend     *SpendCeilingStatus
+
+	Certificate *CertificateAttention
 }
 
 // AttentionCauses returns every cause in snap and health that needs a person,
 // in no defined order. A nil health yields no process-wide cause.
 func AttentionCauses(snap RuntimeSnapshotResult, health *SnapshotHealth) []AttentionCause {
-	causes := make([]AttentionCause, 0, len(snap.Parked)+len(snap.BudgetExhausted)+len(snap.PendingReactions)+2)
+	causes := make([]AttentionCause, 0, len(snap.Parked)+len(snap.BudgetExhausted)+len(snap.PendingReactions)+3)
 	for _, row := range snap.Parked {
 		causes = append(causes, parkedCause(row))
 	}
@@ -63,6 +79,11 @@ func AttentionCauses(snap RuntimeSnapshotResult, health *SnapshotHealth) []Atten
 	}
 	if health.Preflight.ConsecutiveFailures > 0 && !health.Preflight.WorkflowLoadFailed {
 		causes = append(causes, preflightCause(health.Preflight.SnapshotHealthCheck))
+	}
+	if health.Certificate != nil {
+		if cause, needsPerson := certificateCause(*health.Certificate, snap.GeneratedAt); needsPerson {
+			causes = append(causes, cause)
+		}
 	}
 	return causes
 }
@@ -141,6 +162,43 @@ func preflightCause(check SnapshotHealthCheck) AttentionCause {
 		Since:     &since,
 		Preflight: &check,
 	}
+}
+
+func certificateCause(certificate SnapshotCertificate, now time.Time) (AttentionCause, bool) {
+	isFailing := !certificate.LoadFailingSince.IsZero()
+	isWarnDue := !certificate.WarnFrom.IsZero() && !now.Before(certificate.WarnFrom)
+
+	var reason string
+	var since time.Time
+	switch {
+	case isWarnDue:
+		reason, since = certificateReasonExpiring, certificate.WarnFrom.UTC()
+	case isFailing:
+		reason, since = certificateReasonLoadFailed, certificate.LoadFailingSince.UTC()
+	default:
+		return AttentionCause{}, false
+	}
+
+	parts := []string{reason, since.Format(time.RFC3339Nano)}
+	// A load failure beside the coming end is a new thing to acknowledge.
+	if isWarnDue && isFailing {
+		parts = append(parts, certificate.LoadFailingSince.UTC().Format(time.RFC3339Nano))
+	}
+
+	attention := CertificateAttention{
+		Reason:    reason,
+		LoadError: certificate.LoadError,
+		IsServed:  !certificate.EndsAt.IsZero(),
+	}
+	if attention.IsServed {
+		attention.Remaining = certificate.EndsAt.Sub(now)
+	}
+	return AttentionCause{
+		ID:          attentionID(AttentionKindCertificate, parts...),
+		Kind:        AttentionKindCertificate,
+		Since:       &since,
+		Certificate: &attention,
+	}, true
 }
 
 // attentionID hashes the kind and its identity parts into the item id. The

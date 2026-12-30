@@ -67,6 +67,14 @@ type SnapshotPreflightHealth struct {
 	WorkflowLoadFailed bool
 }
 
+// SnapshotCertificate is the state of the TLS certificate that Sortie serves.
+type SnapshotCertificate struct {
+	WarnFrom         time.Time // from when on its end needs a person; zero while none is served
+	EndsAt           time.Time // zero while none is served
+	LoadFailingSince time.Time // zero while the files load
+	LoadError        string    // names no path; empty while the files load
+}
+
 // SnapshotHealth is the health of Sortie's own checks.
 type SnapshotHealth struct {
 	Database  SnapshotHealthCheck
@@ -75,6 +83,8 @@ type SnapshotHealth struct {
 	Poll      SnapshotPollHealth
 	// SCM is nil when no reaction uses a source-control provider.
 	SCM *SnapshotSCMHealth
+	// Certificate is nil without native TLS.
+	Certificate *SnapshotCertificate
 }
 
 // Health returns the latest runs of Sortie's own checks with every error
@@ -100,6 +110,11 @@ func (o *Orchestrator) Health() SnapshotHealth {
 			SnapshotHealthCheck: o.scmHealth.snapshot().masked(),
 			Provider:            o.scmProvider,
 		}
+	}
+	if o.certificateFunc != nil {
+		certificate := o.certificateFunc()
+		certificate.LoadError = redact.Mask(certificate.LoadError)
+		health.Certificate = &certificate
 	}
 	return health
 }

@@ -46,6 +46,9 @@ function start_service(once_mode):
   startup_terminal_workspace_cleanup()
 
   http_listener = bind_http_port()                        // none for port 0 or a taken default port; a taken port that the operator chose fails startup
+  certificate = null
+  if http_listener != null and server_tls_is_configured():
+    certificate = keep_certificate()                      // Section 15.8: reads both files now and every minute; never fails startup
   setup_link = null
   if http_listener != null or host_socket != null:
     build_authenticator_chain_and_accounts()
@@ -63,7 +66,7 @@ function start_service(once_mode):
       log_warn("--once keeps starting sessions for an issue until it leaves the active states because agent.max_sessions, agent.max_tokens, and agent.max_cost_usd are all 0; set one of them to cap the run")
 
   if http_listener != null or host_socket != null:
-    serve_each_listener()
+    serve_each_listener()                                 // with a certificate the HTTP listener speaks TLS alone; the host socket never does
   if setup_link != null and standard_error_is_a_terminal():
     print_to_standard_error(setup_link)                   // never through the logger
 

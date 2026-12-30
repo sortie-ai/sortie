@@ -347,6 +347,21 @@ func serveUntilShutdown(serve func(net.Listener) error, ln net.Listener, logger 
 	}
 }
 
+func listeningAttrs(addr net.Addr, isTLS bool, settings auth.Settings) []any {
+	transport := "http"
+	if isTLS {
+		transport = "https"
+	}
+	attrs := []any{slog.String("addr", addr.String()), slog.String("transport", transport)}
+	if len(settings.TrustedProxies) > 0 {
+		attrs = append(attrs, slog.Any("trusted_proxies", settings.TrustedProxies))
+	}
+	if settings.AllowInsecureTransport {
+		attrs = append(attrs, slog.Bool("allow_insecure_transport", true))
+	}
+	return attrs
+}
+
 // printSetupLink writes the link straight to stderr, because the logger never
 // carries a setup token.
 func printSetupLink(stderr io.Writer, link, chosenToken string) {
@@ -952,6 +967,21 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
 		defer ln.Close() //nolint:errcheck // the server has closed it after a normal run
 	}
 
+	var certificate *server.Certificate
+	// Left nil without a certificate, because a method value of a nil pointer
+	// is not nil.
+	var certificateHealth func() orchestrator.SnapshotCertificate
+	if ln != nil && br.serverTLS.certFile != "" {
+		// A --once run returns while ctx lives on.
+		keepCtx, stopKeeping := context.WithCancel(ctx)
+		defer stopKeeping()
+		certificate = server.KeepCertificate(keepCtx,
+			fromWorkflowDir(br.serverTLS.certFile, workflowDir),
+			fromWorkflowDir(br.serverTLS.keyFile, workflowDir),
+			br.logger)
+		certificateHealth = certificate.Health
+	}
+
 	// A stop signal during startup must reach the normal shutdown instead of
 	// failing these calls as a broken database.
 	startCtx := context.WithoutCancel(ctx)
@@ -973,9 +1003,11 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
 			Logger:     br.logger,
 		}
 		if serverEnabled {
-			settings.ListenerURL = listenerURL(br.serverHost, br.serverPort)
+			settings.ListenerURL = listenerURL(br.serverHost, br.serverPort, br.serverTLS.certFile != "")
 		}
 		chain = auth.NewChain(states, store, br.serverAuth, br.logger)
+		// Deferred after states.Close, so that no lookup meets a closed handle.
+		defer chain.Close()
 		accounts = auth.NewAccounts(states, store, settings)
 	}
 
@@ -1075,6 +1107,7 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
 		Rates:                             startupRates,
 		Once:                              br.once,
 		PendingReactionRecovery:           pendingRecovery,
+		CertificateFunc:                   certificateHealth,
 	})
 
 	var srv *server.Server
@@ -1122,14 +1155,15 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
 		if promMetrics != nil {
 			params.MetricsRegistry = promMetrics.Registry()
 		}
+		if certificate != nil {
+			params.GetCertificate = certificate.Get
+		}
 		srv = server.New(params)
 		o.AddObserver(srv)
 		br.mgr.SetLoadNotifier(srv.OnStateChange)
 
 		if serverEnabled {
-			br.logger.Info("http server listening",
-				slog.String("addr", ln.Addr().String()),
-			)
+			br.logger.Info("http server listening", listeningAttrs(ln.Addr(), certificate != nil, br.serverAuth)...)
 			go serveUntilShutdown(srv.Serve, ln, br.logger)
 		}
 		if hostListener != nil {

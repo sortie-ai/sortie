@@ -61,6 +61,8 @@ spec:
             capabilities:
               drop:
                 - ALL
+          # With native TLS (server.tls), add `scheme: HTTPS` under every httpGet: the port
+          # then speaks TLS alone, so an HTTP probe fails and the kubelet kills the pod.
           startupProbe:
             httpGet:
               path: /readyz

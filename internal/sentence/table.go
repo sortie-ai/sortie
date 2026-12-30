@@ -78,6 +78,9 @@ const (
 		"{{if .FailingChecks}}{{list .FailingChecks}} failing{{else}}{{plural .FailingN \"failing check\" \"failing checks\"}}{{end}}" +
 		"{{else if eq .Latest \"pending\"}}; the latest check found CI pending{{end}}"
 	triageAsked = " because the triage command asked for a person"
+
+	certificateKeptByMount = "but a container that mounts the files one by one can keep the old ones until it restarts."
+	certificateUnloadable  = "Sortie cannot load the TLS certificate and key ({{.Error}})"
 )
 
 // ifTrigger opens a branch that renders when the escalation began for trigger.
@@ -324,6 +327,21 @@ var table = map[string]parts{
 		why: "Sortie has spent {{if .AtLeast}}at least {{end}}{{usd .Used}} in estimated cost this UTC month against the monthly ceiling of {{usd .Budget}}, " +
 			"so it starts no agent session for any issue while sessions already running finish.",
 		clears: "Clears once the UTC month ends, or after `agent.max_monthly_cost_usd` is raised above the month's spend or removed.",
+	},
+
+	"attn_certificate_expiring": {
+		reason: "TLS certificate {{if .HasEnded}}has expired{{else}}expires soon{{end}}",
+		why: "The TLS certificate that Sortie serves " +
+			"{{if .HasEnded}}expired {{duration .Seconds}} ago, so browsers and scripts refuse to connect" +
+			"{{else}}expires in {{duration .Seconds}}, and browsers and scripts then refuse to connect{{end}}" +
+			"{{if .Error}}, and the files that should replace it cannot be loaded ({{.Error}}){{end}}.",
+		clears: "Clears when Sortie loads a renewed certificate, which it looks for every minute, " + certificateKeptByMount,
+	},
+	"attn_certificate_load_failed": {
+		reason: "TLS certificate cannot be loaded",
+		why: "{{if .IsServed}}" + certificateUnloadable + " and goes on serving the certificate it loaded before." +
+			"{{else}}" + certificateUnloadable + " and has none to serve, so every HTTPS connection fails.{{end}}",
+		clears: "Clears when both files load, which Sortie tries every minute, " + certificateKeptByMount,
 	},
 
 	"attn_escalated_ci": {

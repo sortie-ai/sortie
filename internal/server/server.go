@@ -5,9 +5,11 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -398,6 +400,10 @@ type Params struct {
 	// Addr is the TCP address to listen on (e.g. "127.0.0.1:8080").
 	Addr string
 
+	// GetCertificate answers each TLS handshake. When set, Serve speaks TLS
+	// alone. ServeHost never does.
+	GetCertificate func(*tls.ClientHelloInfo) (*tls.Certificate, error)
+
 	// Version is the build version string that the JSON API reports.
 	Version string
 
@@ -517,6 +523,10 @@ type Server struct {
 
 	changes *changeFeed
 	timing  streamTiming
+
+	// [http.Server.TLSConfig] cannot answer this, because net/http fills it in
+	// when either listener starts to serve.
+	servesTLS bool
 }
 
 // Compile-time assertion: Server satisfies orchestrator.Observer.
@@ -630,6 +640,17 @@ func New(params Params) *Server {
 		WriteTimeout:      10 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		BaseContext:       baseContext,
+		ErrorLog:          slog.NewLogLogger(serverErrorHandler{logger.Handler()}, slog.LevelInfo),
+	}
+	if params.GetCertificate != nil {
+		s.servesTLS = true
+		// Certificates stays empty, or a client that names no server gets its
+		// first entry forever. The host socket may serve first, and without h2
+		// net/http would then set up no HTTP/2 for either listener.
+		s.httpServer.TLSConfig = &tls.Config{
+			GetCertificate: params.GetCertificate,
+			NextProtos:     []string{"h2", "http/1.1"},
+		}
 	}
 	s.httpServer.RegisterOnShutdown(s.changes.close)
 
@@ -639,8 +660,8 @@ func New(params Params) *Server {
 // handleIdentityRoutes registers what [New] and [HostHandler] both serve, so a
 // command meets the same rules with and without a running server.
 func (s *Server) handleIdentityRoutes() {
-	s.handle("/api/v1/auth/sign-in", auth.AllowAnyone, s.routeSignIn)
-	s.handle("/api/v1/auth/exchange", auth.AllowAnyone, s.routeExchange)
+	s.handle(signInPattern, auth.AllowAnyone, s.routeSignIn)
+	s.handle(exchangePattern, auth.AllowAnyone, s.routeExchange)
 	s.handle("/api/v1/auth/sign-out", auth.RequireCredential, s.routeSignOut)
 	s.handle("/api/v1/users", auth.RequireAdmin, s.routeUsers)
 	s.handle("/api/v1/users/{id}/role", auth.RequireAdmin, s.routeUserRole)
@@ -710,8 +731,12 @@ func (s *Server) ListenAndServe() error {
 
 // Serve accepts connections on the provided [net.Listener]. Use this
 // instead of [Server.ListenAndServe] when the listener is pre-bound
-// (e.g. to discover the actual port for ephemeral port 0).
+// (e.g. to discover the actual port for ephemeral port 0). It speaks TLS alone
+// when [Params.GetCertificate] is set.
 func (s *Server) Serve(ln net.Listener) error {
+	if s.servesTLS {
+		return s.httpServer.ServeTLS(ln, "", "")
+	}
 	return s.httpServer.Serve(ln)
 }
 
@@ -746,6 +771,30 @@ func (s *Server) SetDraining() {
 // any goroutine, before [Server.Serve] and after [Server.Shutdown].
 func (s *Server) OnStateChange() {
 	s.changes.publish()
+}
+
+// serverErrorHandler gives each line of [http.Server.ErrorLog] its level, which
+// [slog.NewLogLogger] fixes for all of them.
+type serverErrorHandler struct{ slog.Handler }
+
+func (h serverErrorHandler) Handle(ctx context.Context, record slog.Record) error {
+	// A TCP health check ends one handshake each time it connects.
+	if strings.HasPrefix(record.Message, "http: TLS handshake error") {
+		record.Level = slog.LevelDebug
+		// The logger asked Enabled about its fixed level alone.
+		if !h.Enabled(ctx, record.Level) {
+			return nil
+		}
+	}
+	return h.Handler.Handle(ctx, record)
+}
+
+func (h serverErrorHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return serverErrorHandler{h.Handler.WithAttrs(attrs)}
+}
+
+func (h serverErrorHandler) WithGroup(name string) slog.Handler {
+	return serverErrorHandler{h.Handler.WithGroup(name)}
 }
 
 // handleRoot redirects to the dashboard application. The header is written
