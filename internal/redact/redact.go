@@ -3,11 +3,14 @@
 // record, or a stored row can carry is registered here once known and
 // kept for the life of the process, except a per-session credential its
 // owner removes when the session ends, and [Mask] replaces every
-// registered value wherever it later occurs.
+// registered value wherever it later occurs. In log records alone,
+// [ReplaceAttr] also masks text in the form of a token whose prefix
+// [AddTokenPrefix] registered, whether or not Sortie holds that text.
 package redact
 
 import (
 	"log/slog"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -41,6 +44,7 @@ const connectionStringSuffix = "_CONNECTION_STRING"
 var (
 	registerMu sync.Mutex
 	registered atomic.Pointer[[]string]
+	tokenForms atomic.Pointer[[]*regexp.Regexp]
 	warned     = map[string]bool{}
 )
 
@@ -80,6 +84,23 @@ func Remove(value string) {
 	defer registerMu.Unlock()
 	kept := slices.DeleteFunc(currentValuesLocked(), func(v string) bool { return slices.Contains(pieces, v) })
 	registered.Store(&kept)
+}
+
+// AddTokenPrefix has [ReplaceAttr] replace prefix, together with the ASCII
+// letters, digits, and underscores that follow it, by [Marker]. At least one
+// has to follow. It reaches no other text: [Mask] does not change. Registering
+// a prefix again changes nothing.
+func AddTokenPrefix(prefix string) {
+	form := regexp.MustCompile(regexp.QuoteMeta(prefix) + `[A-Za-z0-9_]+`)
+
+	registerMu.Lock()
+	defer registerMu.Unlock()
+	forms := loadTokenForms()
+	if slices.ContainsFunc(forms, func(f *regexp.Regexp) bool { return f.String() == form.String() }) {
+		return
+	}
+	updated := append(slices.Clone(forms), form)
+	tokenForms.Store(&updated)
 }
 
 // AddNamed registers value as a credential when name follows the
@@ -300,4 +321,27 @@ func loadRegistered() []string {
 		return nil
 	}
 	return *p
+}
+
+func loadTokenForms() []*regexp.Regexp {
+	p := tokenForms.Load()
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+// maskLogText finds both kinds of span in s itself: masking one kind first
+// could cut a match of the other and leave its rest readable.
+func maskLogText(s string) string {
+	spans := findSpans([]byte(s), loadRegistered())
+	for _, form := range loadTokenForms() {
+		for _, match := range form.FindAllStringIndex(s, -1) {
+			spans = append(spans, matchSpan{match[0], match[1]})
+		}
+	}
+	if len(spans) == 0 {
+		return s
+	}
+	return string(maskBytes([]byte(s), mergeSpans(spans)))
 }

@@ -45,8 +45,8 @@ const apiDescription = "Read and control a running Sortie orchestrator. The API 
 	"- Such a caller must name an IP address, `localhost`, or a name from `server.allowed_hosts` or `server.public_url` in the `Host` header. " +
 	"A database from an earlier release is exempt until `server.allowed_hosts` is set.\n" +
 	"- A `GET` request needs the `viewer` role, and every other request needs the `operator` role. " +
-	"The exceptions are the routes under `/api/v1/users`, which need the `admin` role, and sign-out, which needs a credential with any role or none.\n" +
-	"- `401` means that the request needs a credential, or that a sign-in or a link was refused.\n" +
+	"The exceptions are the routes under `/api/v1/users` and `/api/v1/service-accounts`, which need the `admin` role, and sign-out, which needs a credential with any role or none.\n" +
+	"- `401` means that the request needs a credential, that its API token is not valid, or that a sign-in or a link was refused.\n" +
 	"- `403` means that the caller may not make the request: its role is too low, the host name is not allowed without a credential, " +
 	"or a page on another origin sent the request. The error `code` says which.\n\n" +
 	"## Errors\n\n" +
@@ -153,11 +153,20 @@ var contractEnums = map[reflect.Type]map[string][]string{
 	reflect.TypeFor[userResponse]():        {"role": roleValues()},
 	reflect.TypeFor[createUserRequest]():   {"role": roleValues()},
 	reflect.TypeFor[changeRoleRequest]():   {"role": roleValues()},
+
+	reflect.TypeFor[createServiceAccountRequest](): {"role": roleValues()},
+	reflect.TypeFor[serviceAccountResponse]():      {"role": roleValues()},
+	reflect.TypeFor[issueAPITokenRequest]():        {"role": roleValues()},
+	reflect.TypeFor[apiTokenResponse]():            {"role": roleValues()},
+	reflect.TypeFor[issuedAPITokenResponse]():      {"role": roleValues()},
 }
 
 var contractNeverNull = map[reflect.Type][]string{
 	reflect.TypeFor[stateResponse](): {"rate_limits"},
 	reflect.TypeFor[usersResponse](): {"users"},
+
+	reflect.TypeFor[serviceAccountsResponse](): {"service_accounts"},
+	reflect.TypeFor[apiTokensResponse]():       {"tokens"},
 }
 
 // Members come from types, not route rows, so a member's deprecation lives

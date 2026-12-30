@@ -55,7 +55,7 @@ We will keep you informed at each stage. If you have not received an acknowledgm
 
 ### Severity Classification
 
-We use a four-level severity model to prioritize response:
+We use the severity model below to prioritize response:
 
 | Severity | Description | Target Fix |
 |----------|-------------|------------|
@@ -116,10 +116,10 @@ Sortie's security model is documented in the [architecture specification](docs/a
 - **Path containment**: all workspace paths are validated to remain under the configured workspace root using symlink resolution and relative-path checks.
 - **Input sanitization**: workspace directory names are restricted to `[A-Za-z0-9._-]`; all other characters are replaced. Filesystem special names (`.`, `..`) are explicitly rejected.
 - **Cross-origin requests**: the HTTP server refuses a state-changing request that a page served from another origin sends. Against DNS rebinding, a request for the API or the metrics that is served without a credential must carry a `Host` that is an IP address, `localhost`, or a configured host name. A request without a `Host` is served, because every browser sends one. A store created before authentication shipped serves any `Host` this way until `server.allowed_hosts` is set.
-- **Credential storage**: passwords are stored as argon2id hashes, and session identifiers, setup tokens, and the tokens of invite and reset links as SHA-256 hashes. Until setup is complete, the plaintext of a setup token can also lie in a file with mode `0600` in the `.sortie/` directory beside the database; on Windows, the access list of that directory takes the place of the mode. The session cookie is `HttpOnly` and `SameSite=Strict`.
+- **Credential storage**: passwords are stored as argon2id hashes, and session identifiers, API tokens, setup tokens, and the tokens of invite and reset links as SHA-256 hashes. Until setup is complete, the plaintext of a setup token can also lie in a file with mode `0600` in the `.sortie/` directory beside the database; on Windows, the access list of that directory takes the place of the mode. The session cookie is `HttpOnly` and `SameSite=Strict`.
 - **Host access**: `sortie admin` acts with the rights of whoever controls the host and needs no password. While Sortie runs on Linux or macOS, the command reaches it through a Unix socket that admits only the account that runs Sortie and root. While Sortie is stopped, the command changes the database directly. Hooks and agents on that host run as Sortie's own account, so neither the socket nor the setup file is a boundary against them.
 - **Agent execution boundary**: the coding agent subprocess `cwd` is validated to equal the workspace path before every launch.
-- **Secret handling**: API tokens and secret values support `$VAR` indirection and are never logged or expanded beyond a single level.
+- **Secret handling**: tracker credentials, agent credentials, and other secret values support `$VAR` indirection and are never logged or expanded beyond a single level.
 - **Minimal dependency surface**: the binary is statically linked with zero runtime dependencies. No CGo. The Go code uses a small set of direct dependencies, with Prometheus metrics support remaining optional. Tooling used only to develop or build Sortie never ships in the binary.
 
 ## Security Announcements

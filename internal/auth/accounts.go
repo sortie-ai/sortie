@@ -19,13 +19,14 @@ const (
 	linkLifetime    = 24 * time.Hour
 )
 
-// AccountStore is what [Accounts] keeps users, passwords, sessions, and links
-// in.
+// AccountStore is what [Accounts] keeps users, service accounts, passwords,
+// sessions, links, and API tokens in.
 type AccountStore interface {
 	storage.IdentityStore
 	storage.PasswordStore
 	storage.AuthSessionStore
 	storage.SingleUseTokenStore
+	storage.APITokenStore
 }
 
 // User is a person who can hold a password.
@@ -34,6 +35,33 @@ type User struct {
 	Name     string
 	Role     Role // zero when the user holds none
 	Disabled bool
+}
+
+// ServiceAccount is a principal that calls with API tokens and holds no
+// password.
+type ServiceAccount struct {
+	ID         string
+	Name       string
+	Role       Role // zero when the account holds none
+	Disabled   bool
+	LastUsedAt time.Time // of any of its tokens, zero until the first use
+}
+
+// APIToken describes an API token without its secret.
+type APIToken struct {
+	ID         string
+	Name       string
+	RoleCap    Role      // zero for no cap
+	ExpiresAt  time.Time // zero when the token does not expire
+	LastUsedAt time.Time // zero until the first use
+	RevokedAt  time.Time // zero while the token is not revoked
+}
+
+// APITokenRequest is what the caller chooses about a new API token.
+type APITokenRequest struct {
+	Name      string
+	Role      *string // nil for no cap
+	ExpiresAt *string // RFC 3339, nil for no expiry
 }
 
 // Link is a single-use link with which a user sets a password.
@@ -76,10 +104,43 @@ var (
 	ErrSetupRequired         = storage.ErrSetupRequired
 	ErrSetupComplete         = storage.ErrSetupComplete
 	ErrDeclaredAdministrator = storage.ErrDeclaredAdministrator
+
+	// The name errors wrap no storage error, so that they never match the ones
+	// for users.
+	ErrServiceAccountName      = errors.New("service account name breaks the name rule")
+	ErrServiceAccountNameTaken = errors.New("service account name is taken")
+	ErrServiceAccountNotFound  = errors.New("unknown service account")
+	ErrServiceAccountDisabled  = errors.New("service account is disabled")
+
+	ErrTokenName     = errors.New("token name breaks the name rule")
+	ErrTokenExpiry   = errors.New("token expiry is not a time in the future")
+	ErrTokenNotFound = storage.ErrUnknownToken
 )
 
-// Accounts signs people in and administers users. It is safe for concurrent
-// use.
+type principalKind struct {
+	stored   string
+	noun     string
+	notFound error
+	disabled error
+}
+
+var (
+	userKind = principalKind{
+		stored:   storage.PrincipalUser,
+		noun:     "user",
+		notFound: ErrUserNotFound,
+		disabled: ErrUserDisabled,
+	}
+	serviceAccountKind = principalKind{
+		stored:   storage.PrincipalService,
+		noun:     "service account",
+		notFound: ErrServiceAccountNotFound,
+		disabled: ErrServiceAccountDisabled,
+	}
+)
+
+// Accounts signs people in and administers users, service accounts, and their
+// API tokens. It is safe for concurrent use.
 type Accounts struct {
 	reads    AccountStore
 	writes   AccountStore
@@ -327,27 +388,205 @@ func (a *Accounts) CreateUser(ctx context.Context, by Principal, name, role stri
 	if !ok {
 		return User{}, ErrRole
 	}
-	p := storage.Principal{ID: rand.Text(), Kind: storage.PrincipalUser, Name: name}
-	if err := a.writes.CreatePrincipal(ctx, p, role, nil, a.now(), attributionOf(by)); err != nil {
+	id, err := a.createPrincipal(ctx, by, userKind, name, parsed)
+	if err != nil {
 		return User{}, fmt.Errorf("create user: %w", err)
 	}
-	return User{ID: p.ID, Name: p.Name, Role: parsed}, nil
+	return User{ID: id, Name: name, Role: parsed}, nil
 }
 
 // ChangeRole gives the user that role. It returns ErrRole, ErrUserNotFound,
 // ErrUserDisabled, ErrLastAdministrator, ErrSetupRequired, or a store error.
 func (a *Accounts) ChangeRole(ctx context.Context, by Principal, userID, role string) error {
+	return a.changeRole(ctx, by, userKind, userID, role)
+}
+
+// DisableUser ends the user's sessions and links for good. Disabling twice is
+// a no-op. It returns ErrUserNotFound, ErrLastAdministrator, or a store error.
+func (a *Accounts) DisableUser(ctx context.Context, by Principal, userID string) error {
+	return a.disable(ctx, by, userKind, userID)
+}
+
+// ServiceAccounts returns every service account, disabled ones included,
+// ordered by name without regard to letter case.
+func (a *Accounts) ServiceAccounts(ctx context.Context) ([]ServiceAccount, error) {
+	stored, err := a.reads.ListServiceAccounts(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list service accounts: %w", err)
+	}
+	accounts := make([]ServiceAccount, len(stored))
+	for i, s := range stored {
+		role, _ := ParseRole(s.Role)
+		accounts[i] = ServiceAccount{
+			ID:         s.ID,
+			Name:       s.Name,
+			Role:       role,
+			Disabled:   !s.DisabledAt.IsZero(),
+			LastUsedAt: s.LastUsedAt,
+		}
+	}
+	return accounts, nil
+}
+
+// CreateServiceAccount stores a service account without a token. It returns
+// ErrRole, ErrServiceAccountName, ErrServiceAccountNameTaken,
+// ErrSetupRequired, or a store error.
+func (a *Accounts) CreateServiceAccount(ctx context.Context, by Principal, name, role string) (ServiceAccount, error) {
+	parsed, ok := ParseRole(role)
+	if !ok {
+		return ServiceAccount{}, ErrRole
+	}
+	id, err := a.createPrincipal(ctx, by, serviceAccountKind, name, parsed)
+	switch {
+	case errors.Is(err, storage.ErrPrincipalName):
+		return ServiceAccount{}, ErrServiceAccountName
+	case errors.Is(err, storage.ErrNameTaken):
+		return ServiceAccount{}, ErrServiceAccountNameTaken
+	case err != nil:
+		return ServiceAccount{}, fmt.Errorf("create service account: %w", err)
+	}
+	return ServiceAccount{ID: id, Name: name, Role: parsed}, nil
+}
+
+// ChangeServiceAccountRole gives the service account that role. It returns
+// ErrRole, ErrServiceAccountNotFound, ErrServiceAccountDisabled,
+// ErrLastAdministrator, ErrSetupRequired, or a store error.
+func (a *Accounts) ChangeServiceAccountRole(ctx context.Context, by Principal, accountID, role string) error {
+	return a.changeRole(ctx, by, serviceAccountKind, accountID, role)
+}
+
+// DisableServiceAccount ends the account's API tokens for good. Disabling
+// twice is a no-op. It returns ErrServiceAccountNotFound,
+// ErrLastAdministrator, or a store error.
+func (a *Accounts) DisableServiceAccount(ctx context.Context, by Principal, accountID string) error {
+	return a.disable(ctx, by, serviceAccountKind, accountID)
+}
+
+// APITokens returns every token of the service account, revoked and expired
+// ones included, ordered by name without regard to letter case, then by ID. It
+// returns ErrServiceAccountNotFound or a store error.
+func (a *Accounts) APITokens(ctx context.Context, accountID string) ([]APIToken, error) {
+	if _, err := a.findPrincipal(ctx, serviceAccountKind, accountID); err != nil {
+		return nil, err
+	}
+	stored, err := a.reads.ListAPITokens(ctx, accountID)
+	if err != nil {
+		return nil, fmt.Errorf("list api tokens: %w", err)
+	}
+	tokens := make([]APIToken, len(stored))
+	for i, t := range stored {
+		roleCap, _ := ParseRole(t.RoleCap)
+		tokens[i] = APIToken{
+			ID:         t.ID,
+			Name:       t.Name,
+			RoleCap:    roleCap,
+			ExpiresAt:  t.ExpiresAt,
+			LastUsedAt: t.LastUsedAt,
+			RevokedAt:  t.RevokedAt,
+		}
+	}
+	return tokens, nil
+}
+
+// IssueAPIToken creates a token for the service account. The plaintext is not
+// stored and cannot be read again. It returns ErrTokenName, ErrRole,
+// ErrTokenExpiry, ErrServiceAccountNotFound, ErrServiceAccountDisabled, or a
+// store error.
+func (a *Accounts) IssueAPIToken(ctx context.Context, by Principal, accountID string, request APITokenRequest) (issued APIToken, plaintext string, err error) {
+	if _, err := storage.PrincipalNameKey(request.Name); err != nil {
+		return APIToken{}, "", ErrTokenName
+	}
+	var roleCap Role
+	if request.Role != nil {
+		parsed, ok := ParseRole(*request.Role)
+		if !ok {
+			return APIToken{}, "", ErrRole
+		}
+		roleCap = parsed
+	}
+	now := a.now()
+	var expiresAt time.Time
+	if request.ExpiresAt != nil {
+		expiresAt, err = parseTokenExpiry(*request.ExpiresAt, now)
+		if err != nil {
+			return APIToken{}, "", err
+		}
+	}
+	if err := a.requireEnabled(ctx, serviceAccountKind, accountID); err != nil {
+		return APIToken{}, "", err
+	}
+
+	plaintext = newAPIToken()
+	stored := storage.APIToken{
+		ID:          rand.Text(),
+		PrincipalID: accountID,
+		Name:        request.Name,
+		Prefix:      APITokenPrefix,
+		Hash:        sha256.Sum256([]byte(plaintext)),
+		RoleCap:     roleCap.String(),
+		ExpiresAt:   expiresAt,
+	}
+	err = a.writes.CreateAPIToken(ctx, stored, now, attributionOf(by))
+	// The account was disabled after it was read.
+	if errors.Is(err, storage.ErrUnknownPrincipal) {
+		return APIToken{}, "", ErrServiceAccountDisabled
+	}
+	if err != nil {
+		return APIToken{}, "", fmt.Errorf("issue api token: %w", err)
+	}
+	return APIToken{ID: stored.ID, Name: stored.Name, RoleCap: roleCap, ExpiresAt: expiresAt}, plaintext, nil
+}
+
+func parseTokenExpiry(text string, now time.Time) (time.Time, error) {
+	var expiresAt time.Time
+	// Unlike time.Parse, UnmarshalText refuses a time that only resembles RFC
+	// 3339.
+	if err := expiresAt.UnmarshalText([]byte(text)); err != nil {
+		return time.Time{}, ErrTokenExpiry
+	}
+	expiresAt = expiresAt.UTC()
+	// The store writes a year with four digits.
+	if !expiresAt.After(now) || expiresAt.Year() > 9999 {
+		return time.Time{}, ErrTokenExpiry
+	}
+	return expiresAt, nil
+}
+
+// RevokeAPIToken ends one token of the service account. Revoking twice is a
+// no-op. It returns ErrServiceAccountNotFound, ErrTokenNotFound, or a store
+// error.
+func (a *Accounts) RevokeAPIToken(ctx context.Context, by Principal, accountID, tokenID string) error {
+	if _, err := a.findPrincipal(ctx, serviceAccountKind, accountID); err != nil {
+		return err
+	}
+	if err := a.writes.RevokeAPIToken(ctx, accountID, tokenID, a.now(), attributionOf(by)); err != nil {
+		return fmt.Errorf("revoke api token: %w", err)
+	}
+	return nil
+}
+
+// createPrincipal returns the store's error as it is, so that each kind can
+// name the refusals in its own words.
+func (a *Accounts) createPrincipal(ctx context.Context, by Principal, kind principalKind, name string, role Role) (id string, err error) {
+	p := storage.Principal{ID: rand.Text(), Kind: kind.stored, Name: name}
+	if err := a.writes.CreatePrincipal(ctx, p, role.String(), nil, a.now(), attributionOf(by)); err != nil {
+		return "", err
+	}
+	return p.ID, nil
+}
+
+func (a *Accounts) changeRole(ctx context.Context, by Principal, kind principalKind, id, role string) error {
 	if _, ok := ParseRole(role); !ok {
 		return ErrRole
 	}
-	if err := a.requireEnabledUser(ctx, userID); err != nil {
+	if err := a.requireEnabled(ctx, kind, id); err != nil {
 		return err
 	}
-	binding := storage.RoleBinding{PrincipalID: userID, ScopeID: storage.RootScopeID, Role: role}
+	binding := storage.RoleBinding{PrincipalID: id, ScopeID: storage.RootScopeID, Role: role}
 	err := a.writes.SaveRoleBinding(ctx, binding, a.now(), attributionOf(by))
-	// The user was disabled after it was read.
+	// The principal was disabled after it was read.
 	if errors.Is(err, storage.ErrUnknownPrincipal) {
-		return ErrUserDisabled
+		return kind.disabled
 	}
 	if err != nil {
 		return fmt.Errorf("change role: %w", err)
@@ -355,14 +594,12 @@ func (a *Accounts) ChangeRole(ctx context.Context, by Principal, userID, role st
 	return nil
 }
 
-// DisableUser ends the user's sessions and links for good. Disabling twice is
-// a no-op. It returns ErrUserNotFound, ErrLastAdministrator, or a store error.
-func (a *Accounts) DisableUser(ctx context.Context, by Principal, userID string) error {
-	if _, err := a.findUser(ctx, userID); err != nil {
+func (a *Accounts) disable(ctx context.Context, by Principal, kind principalKind, id string) error {
+	if _, err := a.findPrincipal(ctx, kind, id); err != nil {
 		return err
 	}
-	if err := a.writes.DisablePrincipal(ctx, userID, a.now(), attributionOf(by)); err != nil {
-		return fmt.Errorf("disable user: %w", err)
+	if err := a.writes.DisablePrincipal(ctx, id, a.now(), attributionOf(by)); err != nil {
+		return fmt.Errorf("disable %s: %w", kind.noun, err)
 	}
 	return nil
 }
@@ -380,7 +617,7 @@ func (a *Accounts) Reset(ctx context.Context, by Principal, userID string) (Link
 }
 
 func (a *Accounts) issueLink(ctx context.Context, by Principal, userID, purpose, path string) (Link, error) {
-	if err := a.requireEnabledUser(ctx, userID); err != nil {
+	if err := a.requireEnabled(ctx, userKind, userID); err != nil {
 		return Link{}, err
 	}
 	token := rand.Text()
@@ -402,26 +639,26 @@ func (a *Accounts) issueLink(ctx context.Context, by Principal, userID, purpose,
 	return Link{URL: a.settings.PublicURL + path + token, ExpiresAt: stored.ExpiresAt}, nil
 }
 
-// findUser returns ErrUserNotFound for a service account too, because the store
-// checks no kind when it saves a binding or disables a principal.
-func (a *Accounts) findUser(ctx context.Context, userID string) (storage.Principal, error) {
-	p, found, err := a.reads.GetPrincipal(ctx, userID)
+// findPrincipal reports a principal of another kind as not found, because the
+// store checks no kind when it saves a binding or disables a principal.
+func (a *Accounts) findPrincipal(ctx context.Context, kind principalKind, id string) (storage.Principal, error) {
+	p, found, err := a.reads.GetPrincipal(ctx, id)
 	if err != nil {
-		return storage.Principal{}, fmt.Errorf("read user: %w", err)
+		return storage.Principal{}, fmt.Errorf("read %s: %w", kind.noun, err)
 	}
-	if !found || p.Kind != storage.PrincipalUser {
-		return storage.Principal{}, ErrUserNotFound
+	if !found || p.Kind != kind.stored {
+		return storage.Principal{}, kind.notFound
 	}
 	return p, nil
 }
 
-func (a *Accounts) requireEnabledUser(ctx context.Context, userID string) error {
-	p, err := a.findUser(ctx, userID)
+func (a *Accounts) requireEnabled(ctx context.Context, kind principalKind, id string) error {
+	p, err := a.findPrincipal(ctx, kind, id)
 	if err != nil {
 		return err
 	}
 	if !p.DisabledAt.IsZero() {
-		return ErrUserDisabled
+		return kind.disabled
 	}
 	return nil
 }

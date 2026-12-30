@@ -66,6 +66,9 @@ func (s *Server) refuseUnresolved(w http.ResponseWriter, r *http.Request, err er
 	case errors.Is(err, auth.ErrNetworkNotTrusted):
 		s.refuse(w, r, http.StatusUnauthorized, "authentication_required",
 			"This request needs a valid credential, because this store does not serve callers without one. Sign in on the dashboard, send an API token in the Authorization header as a bearer token, or set server.trust_network: true to serve callers without one while authentication is off.")
+	case errors.Is(err, auth.ErrTokenNotValid):
+		s.refuse(w, r, http.StatusUnauthorized, "authentication_required",
+			"This API token is not known here, was revoked, or has expired, or its service account is disabled. An administrator can issue a new one.")
 	case errors.Is(err, auth.ErrCredentialRequired):
 		s.refuse(w, r, http.StatusUnauthorized, "authentication_required",
 			"This request needs a valid credential. Sign in on the dashboard, or send an API token in the Authorization header as a bearer token.")

@@ -2270,7 +2270,7 @@ A reverse proxy in front of Sortie must pass on the `Host` header the browser se
 
 #### Authentication
 
-Sortie identifies the caller of every route except the probes `/livez` and `/readyz`, `/`, the dashboard, the sign-in and exchange routes, and `/metrics` while authentication is off or `server.metrics_anonymous` is `true`. The probes stay anonymous in every mode with unchanged bodies. A caller is a principal that holds a role on the deployment: `viewer` reads every `GET` route except those that manage users, tokens, and role bindings, the change stream and `/metrics` included; `operator` also calls every state-changing route; and `admin` also manages users, tokens, and role bindings. A browser signs in with a password and holds a server-side session in a cookie. A machine sends `Authorization: Bearer <token>` on every route, the change stream and `/metrics` included. A credential never goes in a query string.
+Sortie identifies the caller of every route except the probes `/livez` and `/readyz`, `/`, the dashboard, the sign-in and exchange routes, and `/metrics` while authentication is off or `server.metrics_anonymous` is `true`. The probes stay anonymous in every mode with unchanged bodies. A caller is a principal that holds a role on the deployment: `viewer` reads every `GET` route except those that manage users, tokens, and role bindings, the change stream and `/metrics` included; `operator` also calls every state-changing route; and `admin` also manages users, tokens, and role bindings. A browser signs in with a password and holds a server-side session in a cookie. A machine sends an [API token](#service-accounts-and-api-tokens) as `Authorization: Bearer <token>` on every route, the change stream and `/metrics` included. A credential never goes in a query string.
 
 Authentication is off until the first administrator exists, and creating that administrator turns it on. Sortie refuses to remove the last administrator, and no configuration setting turns authentication off. [`sortie admin auth off`](#sortie-admin-commands) does. While it is off:
 
@@ -2279,23 +2279,23 @@ Authentication is off until the first administrator exists, and creating that ad
 - `server.trust_network: true` serves such callers with the `operator` role on any store. On a machine that only you use, with the default `server.host`, this one line replaces setup. Such a caller can never create the first administrator. While the server is reachable beyond loopback, Sortie logs the same warning at every start.
 - A store that does not persist across starts looks like a new installation at every start. Mount a volume for the store, complete setup, and give each client a token, or set `server.trust_network: true`. A volume alone is not enough, because a store created after authentication shipped needs setup.
 
-Setup creates the first administrator, and authentication turns on in the same step. An administrator is any principal with the `admin` role on the deployment, and a declared service account with `admin` counts. The first administrator comes from a setup token, or from an `access` declaration that binds a service account to `admin`. See [First administrator and recovery](#first-administrator-and-recovery).
+Setup creates the first administrator, and authentication turns on in the same step. An administrator is any principal with the `admin` role on the deployment, and a service account with `admin` counts, with or without a token. The first administrator comes from a setup token, or from an `access` declaration that binds a service account to `admin`. See [First administrator and recovery](#first-administrator-and-recovery).
 
 An administrator invites a person with a single-use link. The person sets their own password with it through [`POST /api/v1/auth/exchange`](#post-apiv1authexchange). A new password has 15 to 256 characters, counted as Unicode code points after NFC normalization. Sortie trims nothing and has no composition rule. A reset is a new link. An invite link and a reset link each work for 24 hours, and a new link replaces the unused one of that user. Using a link sets the password and ends the user's sessions, and issuing one leaves both as they are. A link ends in `/ui/invite#<token>` or `/ui/reset#<token>`. With `server.public_url` set, the scheme and host of that key, port included, come before the path. Without the key the link is the path alone, and you put the address people use in front of it.
 
 A user signs in with a name and a password, and letter case does not distinguish names. Failed sign-ins in a row make the account wait. The first and second failure carry no wait, the third carries 1 second, each further one doubles it up to 256 seconds, and from the twelfth on it is 5 minutes. During a wait Sortie refuses the right password too. A try during a wait is not counted and does not extend it, and failed sign-ins do not disable an account. A successful sign-in clears the count, and so does using a reset link, which works during a wait. Every refused sign-in gets the same `401` with the error code `sign_in_refused`, so the answer does not show whether the account exists or is waiting.
 
-API tokens carry a type prefix, show once, are stored hashed, and may expire. A token grants the lesser of its own role cap and the current role of its owner. Service accounts own automation tokens and outlive the people who created them. Disabling a user ends that user's sessions and tokens.
+API tokens carry a type prefix, show once, are stored hashed, and may expire. A token grants the lesser of its own role cap and the current role of its owner. [Service accounts](#service-accounts-and-api-tokens) own automation tokens and outlive the people who created them. Disabling a user ends that user's sessions and tokens, and disabling a service account ends its tokens.
 
 A credential is accepted only over a secure transport: a loopback `Host`, native TLS, a peer in `server.trusted_proxies` that reports `https` through `X-Forwarded-Proto` or `Forwarded: proto=https`, or `server.allow_insecure_transport: true`. Otherwise the server answers `403` with the error code `insecure_transport` and never redirects. Sortie cannot see that a proxy rewrote `Host` to a loopback name, so a proxy must pass `Host` on and terminate TLS.
 
-A browser session ends 12 hours after its last use and 7 days after it started, whichever comes first. Only the actions of a person extend it. A request that opens `/api/v1/events` or carries the header `Sortie-Automatic`, with any value, does not, and neither does a request for `/`, the dashboard, a health probe, the sign-in or exchange route, or `/metrics` while authentication is off or `server.metrics_anonymous` is `true`. Sortie records a use at most once every 5 minutes, so a session can end up to 5 minutes before the 12 hours are over. A sign-in from a browser that holds a live session ends that session. The response to a request with the cookie of an ended session clears the cookie. Every route that resolves its caller to a principal, as stated under [API Endpoints](#api-endpoints), answers that request `401` with the error code `authentication_required`, also where Sortie serves callers without a credential, and the other paths serve it.
+A browser session ends 12 hours after its last use and 7 days after it started, whichever comes first. Only the actions of a person extend it. A request that opens `/api/v1/events` or carries the header `Sortie-Automatic`, with any value, does not, and neither does a request for `/`, the dashboard, a health probe, the sign-in or exchange route, or `/metrics` while authentication is off or `server.metrics_anonymous` is `true`. Sortie records a use at most once every 5 minutes, so a session can end up to 5 minutes before the 12 hours are over. A sign-in from a browser that holds a live session ends that session. Unless an [API token](#service-accounts-and-api-tokens) decides it, the response to a request with the cookie of an ended session clears the cookie, and every route that resolves its caller to a principal, as stated under [API Endpoints](#api-endpoints), answers such a request `401` with the error code `authentication_required`, also where Sortie serves callers without a credential, and the other paths serve it.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `server.trust_network` | boolean | `false` | Serves callers without a credential while authentication is off with the `operator` role, as a store that predates authentication does. |
 | `server.data_dir` | path | the directory of the SQLite store | Holds the `.sortie/` directory with the setup file and the host socket. With a PostgreSQL store it defaults to the directory of the workflow file or of the process-level configuration file. Process-level configuration only: a workflow file that sets it to any value but null fails to load. |
-| `server.allowed_hosts` | list of strings | not set | Host names accepted in the `Host` header besides `localhost`, IP literals, and the host of `server.public_url`, each without scheme, port, or path. An empty list counts as set. A request that would be served without a credential and carries another `Host` answers `403` with the error code `host_not_allowed`, except on the probes, the dashboard, and the sign-in and setup routes. A caller that no rule admits answers `401`, whatever its `Host`. While authentication is off, a store that predates authentication serves and logs a request with another `Host` until this key is set. A Prometheus target addressed by a DNS name needs its name here, or a token. |
+| `server.allowed_hosts` | list of strings | not set | Host names accepted in the `Host` header besides `localhost`, IP literals, and the host of `server.public_url`, each without scheme, port, or path. An empty list counts as set. A request that would be served without a credential and carries another `Host` answers `403` with the error code `host_not_allowed`, except on the probes, the dashboard, and the sign-in and setup routes. A caller that no rule admits answers `401`, whatever its `Host`. While authentication is off, a store that predates authentication serves and logs a request with another `Host` until this key is set. A listed name lets a Prometheus scrape in only while `/metrics` is anonymous. Otherwise the scrape needs an [API token](#service-accounts-and-api-tokens), and a valid token is served under any `Host`. |
 | `server.trusted_proxies` | list of IP addresses or CIDR ranges | empty | Peers whose `X-Forwarded-Proto` and `Forwarded` headers are believed. |
 | `server.public_url` | string (URL) | none | The address people use to reach Sortie. It forms setup, invite, and reset links, which use only its scheme and host, port included. |
 | `server.tls.cert_file`, `server.tls.key_file` | path | none | Serve the listener over TLS. Set both or neither. |
@@ -2319,6 +2319,47 @@ access:
 
 `bindings[].scope` defaults to the root deployment scope, and `tokens[].role` is an optional cap. Sortie reconciles the declaration into the store at every start: a changed secret replaces the stored hash, an entry you remove is disabled, and the API serves declared accounts as read-only. Raise `revision` with every change, including a new value of a referenced variable. Sortie refuses to start with a declaration whose revision is lower than the one it last applied, or equal to it with different resolved values, so an older copy of the configuration or a stale secret cannot bring back a rotated or removed token. Agents and hooks never receive the variables the declaration names.
 
+#### Service accounts and API tokens
+
+A service account is the identity of a script, CI job, scraper, or other program that is not a person. It holds a role, has no password, and outlives whoever created it. It calls Sortie with its API tokens. An administrator manages service accounts and tokens through the [API](#get-apiv1service-accounts), and whoever controls the host does so with [`sortie admin`](#sortie-admin-commands), also while authentication is off and while Sortie is stopped.
+
+A service account follows the rules of a user for names, roles, disabling, and the last administrator. Disabling one is final, ends all of its tokens, and keeps its name taken. Names are unique among service accounts, so a user and a service account can share one.
+
+**Issue a token.** Create the account, then issue a token for it:
+
+```bash
+sortie admin service-account create --role viewer prometheus
+sortie admin token create --name scrape prometheus
+```
+
+The second command prints the token alone on standard output. Sortie stores the SHA-256 hash of a token and never shows the token again, so put it in the client's secret store at once. The client sends it in a header, never in a query string:
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7678/api/v1/state
+```
+
+**Before you turn authentication on.** Give every script its token while Sortie still serves callers without a credential, then check `sortie admin token list NAME`. A time under `LAST USED` shows that the client sends its token, and `never` shows that it does not. A client with a valid token sees no difference when authentication turns on.
+
+**Replace or retire.** To replace a token, issue a second one, deploy it, wait until its `LAST USED` shows a time, and revoke the first. Revoke a leaked token at once: the next request with it answers `401`. To retire a script, disable its account.
+
+**Token form.** A token is `sortie_sa_`, then 40 lowercase hexadecimal digits of random data, then 8 lowercase hexadecimal digits of checksum. It has 58 characters and matches `sortie_sa_[0-9a-f]{48}`, the pattern to give a secret scanner. The checksum is the CRC-32 (IEEE, as in gzip) of the ASCII characters before it, most significant digit first, padded with zeros. For `sortie_sa_0123456789abcdef0123456789abcdef01234567` the checksum is `dce7f282`.
+
+**Name, role cap, and expiry.** Every token has a name, and tokens of one account can share it. The role cap (`--role`, or `role` in the API) is optional. On every request the token grants the lower of the cap and the current role of the account, so a cap above that role is accepted, and a new role of the account applies to the next request. Without a cap the token grants the role of the account. The expiry (`--expires-at`, or `expires_at`) is optional too: an RFC 3339 time in the future, such as `2027-06-30T00:00:00Z`. Leave either out for no cap or no expiry. An empty value is refused, so an unset variable in a script does not issue a token with more rights or a longer life than you meant. A token that grants `admin` can issue other tokens without a cap or an expiry, so its own expiry does not bound what its holder can do.
+
+**Last use.** Every request on which Sortie reads a valid token counts as a use: one refused for its role, one that opens the change stream, and a scrape of `/metrics` while authentication is off included. Sortie records a use at most once a minute for each token. A use that Sortie cannot record does not fail the request and logs `failed to record API token use`. The last use of a service account is the latest one over all of its tokens, revoked and expired ones included.
+
+**Which requests carry a token.** An `Authorization` header carries a Sortie token when its scheme is `Bearer` in any letter case and the value after it starts with `sortie_sa_`. Sortie ignores every other value, such as another scheme or the bearer token of a proxy in front of it, and answers the request as it would without the header. It reads no token on the probes, `/`, the dashboard and its assets, and the sign-in and exchange routes. Every other route, `/metrics` included whether authentication is on or off, answers as follows:
+
+| Sortie tokens in the request | Answer |
+| --- | --- |
+| None | As without the header. |
+| One valid token | Served as the service account under any `Host`, or `403` with `insufficient_role` when the role is too low. |
+| One token that is unknown, revoked, or expired, or whose account is disabled | `401` with `authentication_required`, also where Sortie serves callers without a credential. |
+| A token of the wrong length or checksum, or more than one token | `401` with `authentication_required`. |
+| One token of the right form while Sortie cannot read its store | `503` with `authentication_unavailable`. |
+
+On these routes a token decides alone: Sortie neither reads nor clears a session cookie beside it, except on [sign-out](#post-apiv1authsign-out).
+
 #### First administrator and recovery
 
 Whoever controls the host creates the first administrator. Reaching the HTTP port alone grants nothing.
@@ -2328,6 +2369,7 @@ Whoever controls the host creates the first administrator. Reaching the HTTP por
 - **Existing installation.** A store created before authentication shipped keeps serving its clients as before until someone uses a link from `sortie admin setup-link`. The [one-Sortie-per-database check](#one-sortie-per-database) applies to it too.
 - **Forgotten password.** Run `sortie admin user reset NAME` and send the link to the user.
 - **Every administrator disabled.** Run `sortie admin setup-link` and create an administrator under a new name. A disabled user keeps its name, and no operation enables that user again.
+- **Only a service account is an administrator.** It counts as one, so `setup-link` answers `setup_complete`, also when the last person with `admin` is disabled. Add a person with `sortie admin user create --role admin NAME`, then run `sortie admin user invite NAME` and open the link it prints.
 - **Windows.** The flows are the same, with Sortie stopped for each command. A new store without an administrator needs no command, because every start with an HTTP port writes a token to the setup file.
 
 **Setup token and setup file.** On a new store without an administrator, a start with an HTTP port makes a setup token and writes it, followed by a newline, to `.sortie/<database file name>.setup-token` beside the database, with mode `0600`. It prints the setup link only when standard error is a terminal. A terminal that is recorded, as in a container started with a pseudo-terminal, keeps the printed link. No log record about setup or the host socket carries a token, a link with one, or a user name. Every start removes the file of an earlier one, and so do a completed setup and `sortie admin setup-link`.
@@ -2347,7 +2389,7 @@ A start without an HTTP port, which means port `0` or a default port that is alr
 
 #### `sortie admin` commands
 
-`sortie admin` creates the setup link, manages users, turns authentication on or off, and lets an administrator who lost access back in. On Linux and macOS it sends its request to a running Sortie over the host socket, and works on the database itself while Sortie is stopped. Windows has no host socket, so stop Sortie there before you run a command.
+`sortie admin` creates the setup link, manages users, [service accounts](#service-accounts-and-api-tokens), and their API tokens, turns authentication on or off, and lets an administrator who lost access back in. On Linux and macOS it sends its request to a running Sortie over the host socket, and works on the database itself while Sortie is stopped. Windows has no host socket, so stop Sortie there before you run a command.
 
 Every command takes `--env-file PATH`, like `sortie` itself. Flags follow the command words and come before `NAME` and the workflow path, which is `./WORKFLOW.md` by default.
 
@@ -2362,8 +2404,17 @@ Every command takes `--env-file PATH`, like `sortie` itself. Flags follow the co
 | `sortie admin user disable NAME` | Disables a user and ends their sessions. |
 | `sortie admin user invite NAME` | Issues an invite link and prints it. |
 | `sortie admin user reset NAME` | Issues a password reset link and prints it. |
+| `sortie admin service-account list` | Prints the columns `NAME`, `ROLE` (`none` without one), `STATE` (`enabled`, `disabled`), `LAST USED` (`never` until the first use), and `ID`, by which a log record names the account. |
+| `sortie admin service-account create --role ROLE NAME` | Adds a service account. |
+| `sortie admin service-account set-role --role ROLE NAME` | Changes a service account's role. |
+| `sortie admin service-account disable NAME` | Disables a service account and ends its tokens. |
+| `sortie admin token list NAME` | Prints the tokens of the service account in the columns `ID`, `NAME`, `ROLE CAP` (`none` without one), `STATE` (`revoked`, else `expired`, else `active`), `EXPIRES`, and `LAST USED` (`never` without one). |
+| `sortie admin token create --name TOKEN-NAME [--role ROLE] [--expires-at TIME] NAME` | Issues a token and prints it. |
+| `sortie admin token revoke NAME TOKEN-ID` | Revokes a token. |
 
-`ROLE` is `viewer`, `operator`, or `admin`, and without `--role` the command is refused with `invalid_role`. `NAME` is matched without regard to letter case, and an unknown name is an error before any change. The exit status is `0` for success, a repeat that changes nothing included, and otherwise `1` with `sortie admin: <message>` on standard error. `-h` at any depth prints one help page for all commands and exits `0`. A missing or unknown command prints that page to standard error and exits `1`. Sortie records each change that a command makes in its audit trail under the name `host`.
+`ROLE` is `viewer`, `operator`, or `admin`. A command that lists `--role ROLE` without brackets is refused with `invalid_role` when the flag is missing, and `token create` takes it as an optional cap. `NAME` is the user in a `user` command and the service account in a `service-account` or `token` command. It is matched without regard to letter case, and an unknown name is an error before any change. The exit status is `0` for success, a repeat that changes nothing included, and otherwise `1` with `sortie admin: <message>` on standard error. A command whose output cannot be written, as on a full disk, also exits with `1`, although its change has happened. `-h` at any depth prints one help page for all commands and exits `0`. A missing or unknown command prints that page to standard error and exits `1`. Sortie records each change that a command makes in its audit trail under the name `host`.
+
+**Tokens.** `token create` prints the token alone on standard output. Notes go to standard error: the ID of the token, that Sortie does not show the token again, and its expiry when it has one. `TIME` is an RFC 3339 time, and the commands print times in that form in UTC. An empty `--role` or `--expires-at` is sent as given and refused. `TOKEN-ID` is the `ID` that `token list` prints, and it follows `NAME` and comes before the workflow path. `token revoke` refuses a value that starts with `sortie_sa_` without sending a request, because a proxy in front of Sortie can keep the path of a request.
 
 **Links.** A link stands alone on standard output, so a script can capture it, and notes about it go to standard error. Every link works once, and only while Sortie serves its HTTP port. An invite link and a reset link expire after 24 hours. A setup link replaces the one before it. On a new store it works until the next start. After that, put the token from the setup file after the `#` instead. A link that is a path alone needs the address people use in front of it, or `server.public_url`.
 
@@ -2376,16 +2427,16 @@ While Sortie is stopped and neither `--base-url` nor `server.public_url` is set,
 - Only the account that runs Sortie, and root, can use the host socket. With a missing permission, run the command as that account or as root.
 - A socket path longer than 107 bytes on Linux or 103 bytes on macOS cannot be used. Sortie runs without the socket and logs a warning, so authentication stays on until you move the database to a shorter path.
 - A command does not time out, because a start can run hooks and call the tracker for minutes before it answers. It says on standard error that it is still waiting, and you can interrupt it.
-- After a request is sent, a broken connection or an interrupt means that the change may have happened or may still happen. Repeating the command is safe: it ends in the same state, replaces a link, or is refused.
+- After a request is sent, a broken connection or an interrupt means that the change may have happened or may still happen. Repeating the command is safe: it ends in the same state, replaces a link, or is refused. `token create` is the exception, because a repeat issues another token. Run `sortie admin token list NAME` first, and revoke a token that you did not receive.
 - A command on a database that does not exist is refused, names the path, and creates nothing.
 - A command never changes the database schema. When the database belongs to an older release, start this release of Sortie once before you use the command. When it belongs to a newer one, use the command of that release.
 
-**Refusals.** The API answers with the same codes. The other refusals are those of the [user routes](#get-apiv1users).
+**Refusals.** The API answers with the same codes. The other refusals are those of the [user routes](#get-apiv1users) and the [service account and token routes](#get-apiv1service-accounts).
 
 | Error code | When | What to do |
 | --- | --- | --- |
-| `setup_required` | No administrator exists, and you run `auth on` or give a user the `admin` role (`user create --role admin` or `user set-role --role admin`). | Create the first administrator with `sortie admin setup-link`. |
-| `setup_complete` | You run `setup-link` while an administrator exists. | For an administrator who cannot sign in, run `sortie admin user reset NAME`. |
+| `setup_required` | No administrator exists, and you run `auth on` or give a user or a service account the `admin` role (`--role admin` with `user create`, `user set-role`, `service-account create`, or `service-account set-role`). | Create the first administrator with `sortie admin setup-link`. |
+| `setup_complete` | You run `setup-link` while an administrator exists. | For an administrator who cannot sign in, run `sortie admin user reset NAME`. When only a service account is an administrator, `sortie admin user create --role admin NAME` adds a person, and `sortie admin user invite NAME` prints the link. |
 | `invalid_setup_token` | `SORTIE_SETUP_TOKEN` has another form than the one above. | Fix the value. |
 | `no_link_address` | `setup-link` has no HTTP port to serve the link. On a new store this holds even with `--base-url`, unless `SORTIE_SETUP_TOKEN` holds a value that was not used before and `--base-url` or `server.public_url` gives the address. On an older store it holds when neither of those two is set. | Start Sortie on a free port first, with `server.port` or `--port`. |
 | `declared_administrator` | You run `auth off` while the `access` declaration makes a service account an administrator. | Remove that binding and restart Sortie. |
@@ -2426,18 +2477,27 @@ When the command cannot lock the database, run it as the account that runs Sorti
 | POST   | `/api/v1/users/{id}/invite` | Issue an invite link for a user. Returns 201. Needs `admin`. See [the link routes](#post-apiv1usersidinvite-and-post-apiv1usersidreset). |
 | POST   | `/api/v1/users/{id}/reset` | Issue a reset link for a user. Returns 201. Needs `admin`. See [the link routes](#post-apiv1usersidinvite-and-post-apiv1usersidreset). |
 | POST   | `/api/v1/users/{id}/disable` | Disable a user. Returns 204. Needs `admin`. See [`POST /api/v1/users/{id}/disable`](#post-apiv1usersiddisable). |
+| GET    | `/api/v1/service-accounts` | List the service accounts with their roles and last use, disabled ones included. Needs `admin`. See [`GET /api/v1/service-accounts`](#get-apiv1service-accounts). |
+| POST   | `/api/v1/service-accounts` | Add a service account with a role. Returns 201. Needs `admin`. See [`POST /api/v1/service-accounts`](#post-apiv1service-accounts). |
+| POST   | `/api/v1/service-accounts/{id}/role` | Change the role of a service account. Returns 204. Needs `admin`. See [`POST /api/v1/service-accounts/{id}/role`](#post-apiv1service-accountsidrole). |
+| POST   | `/api/v1/service-accounts/{id}/disable` | Disable a service account and end its tokens. Returns 204. Needs `admin`. See [`POST /api/v1/service-accounts/{id}/disable`](#post-apiv1service-accountsiddisable). |
+| GET    | `/api/v1/service-accounts/{id}/tokens` | List the API tokens of a service account. Needs `admin`. See [`GET /api/v1/service-accounts/{id}/tokens`](#get-apiv1service-accountsidtokens). |
+| POST   | `/api/v1/service-accounts/{id}/tokens` | Issue an API token. Returns 201 with the token. Needs `admin`. See [`POST /api/v1/service-accounts/{id}/tokens`](#post-apiv1service-accountsidtokens). |
+| POST   | `/api/v1/service-accounts/{id}/tokens/{token_id}/revoke` | Revoke an API token. Returns 204. Needs `admin`. See [`POST /api/v1/service-accounts/{id}/tokens/{token_id}/revoke`](#post-apiv1service-accountsidtokenstoken_idrevoke). |
 | GET    | `/metrics`               | Prometheus exposition-format scrape endpoint. Present only when `github.com/prometheus/client_golang` metrics are enabled (always co-located with the HTTP server). |
 
-Every route except `/livez`, `/readyz`, `/`, the dashboard document and its assets, the sign-in and exchange routes under `/api/v1/auth/`, and `/metrics` while authentication is off or `server.metrics_anonymous` is `true` resolves its caller to a principal. A `GET` route requires the `viewer` role and a state-changing route requires the `operator` role, except the routes under `/api/v1/auth/`, which act on the caller's own session, and the routes under `/api/v1/users`, `GET` included, which require the `admin` role. Sign-out admits any caller who presents a credential, one without a role included. A request that cannot be resolved to a principal answers `401`, and a principal without the role answers `403`. See [Authentication](#authentication).
+Every route except `/livez`, `/readyz`, `/`, the dashboard document and its assets, the sign-in and exchange routes under `/api/v1/auth/`, and `/metrics` while authentication is off or `server.metrics_anonymous` is `true` resolves its caller to a principal. A `GET` route requires the `viewer` role and a state-changing route requires the `operator` role, except the routes under `/api/v1/auth/`, which act on the caller's own session, and the routes under `/api/v1/users` and `/api/v1/service-accounts`, `GET` included, which require the `admin` role. Sign-out admits any caller who presents a credential, one without a role included. A request that cannot be resolved to a principal answers `401`, and a principal without the role answers `403`. See [Authentication](#authentication).
 
 Authentication refuses a request with the errors below, and every `401` carries `WWW-Authenticate: Bearer realm="sortie"`.
 
 | Status | Error code | When |
 | --- | --- | --- |
-| `401` | `authentication_required` | The request presents no valid credential, and no rule serves it without one. The message names the remedy. |
+| `401` | `authentication_required` | The request presents no valid credential, and no rule serves it without one, or it presents an [API token](#service-accounts-and-api-tokens) that is not valid. The message names the remedy. |
 | `403` | `host_not_allowed` | The request would be served without a credential, and Sortie does not accept its `Host`. See `server.allowed_hosts` under [Authentication](#authentication). |
 | `403` | `insufficient_role` | The principal does not hold the role the route requires. |
-| `503` | `authentication_unavailable` | Sortie cannot read its authentication state, so it does not serve the request, or it cannot use its authentication store for a sign-in, a sign-out, or a user request, which it then does not carry out. |
+| `503` | `authentication_unavailable` | Sortie cannot read its authentication state, so it does not serve the request, or it cannot look up the API token of the request, or it cannot use its authentication store for a sign-in, a sign-out, or a user, service account, or token request, which it then does not carry out. |
+
+For an API token that is not valid, the message of `authentication_required` is: `This API token is not known here, was revoked, or has expired, or its service account is disabled. An administrator can issue a new one.`
 
 While no administrator exists, the message of `authentication_required` is: `Sortie serves this caller only the dashboard page, the health probes, the metrics, sign-in, and the link exchange until setup is complete. Complete setup on the host with the link that sortie admin setup-link prints, or on Windows with the setup token in the setup file, and give each client a credential, or set server.trust_network: true to serve callers without one. Setup is kept in the store, so a container needs a volume for it.`
 
@@ -2445,7 +2505,7 @@ Once an administrator exists and authentication is off, a store created after au
 
 Authentication comes before every `404` and `405`. A path or a method that no route takes resolves its caller as a `viewer` route does, and a wrong method on an `/api/v1/` route needs the role of that route before it answers `405`. The probes, `/`, and the dashboard document and its assets are served without a read of the authentication state, and a request for them without a session cookie reads nothing from the store. With a session cookie, Sortie looks the session up and serves the request also when that lookup fails.
 
-Sign-in, exchange, adding a user, and changing a role take a JSON object with string members. Sortie reads an absent member as an empty string. These routes refuse a body with the errors below. The routes under `/api/v1/auth/` and `/api/v1/users` ignore the query string, so send a password or a token in the body. A route among them that takes no body ignores one that is sent.
+Sign-in, exchange, adding a user or a service account, changing a role, and issuing a token take a JSON object with string members. Sortie reads an absent member as an empty string, except `role` and `expires_at` in a [token request](#post-apiv1service-accountsidtokens): absent means no cap or no expiry, and an empty string is refused. A `null` is not a string, so leave an optional member out. These routes refuse a body with the errors below. The routes under `/api/v1/auth/`, `/api/v1/users`, and `/api/v1/service-accounts` ignore the query string, so send a password or a token in the body. A route among them that takes no body ignores one that is sent.
 
 | Status | Error code | When |
 | --- | --- | --- |
@@ -5155,11 +5215,13 @@ Leave out `name` for an invite or a reset link. A success answers `204 No Conten
 
 Ends the session of the cookie on the request and takes no body. A success answers `204 No Content` and clears the cookie. When Sortie cannot end the session, it answers `503` with `authentication_unavailable`, and the session and the cookie stay.
 
+An [API token](#service-accounts-and-api-tokens) of any role is a credential here. A sign-out with a token ends the session of a cookie in the same request and otherwise changes nothing.
+
 > **Important:** The route admits any caller who presents a credential, one without a role included. A request without one answers `401` with the error code `authentication_required`, also where Sortie serves callers without a credential. See [Authentication](#authentication).
 
 #### `GET /api/v1/users`
 
-Lists the users, ordered by name without regard to letter case. Disabled users stay in the list with the role they hold. Service accounts are not users and are not listed. `role` is `viewer`, `operator`, `admin`, or `null` for a user who holds none. The `id` of a user is what the routes under `/api/v1/users/{id}/` take.
+Lists the users, ordered by name without regard to letter case. Disabled users stay in the list with the role they hold. Service accounts are not users and are listed by [`GET /api/v1/service-accounts`](#get-apiv1service-accounts). `role` is `viewer`, `operator`, `admin`, or `null` for a user who holds none. The `id` of a user is what the routes under `/api/v1/users/{id}/` take.
 
 ```http
 HTTP/1.1 200 OK
@@ -5207,7 +5269,7 @@ Changes the role of a user to `role`, which is `viewer`, `operator`, or `admin`.
 | `409` | `last_administrator` | The change would leave no administrator. |
 | `409` | `setup_required` | `role` is `admin` and no administrator exists. See [`sortie admin` commands](#sortie-admin-commands). |
 
-An administrator can change their own role while another administrator exists. A user with the `admin` role counts as an administrator before they set a password, so make sure the other one can sign in before you give up yours.
+An administrator can change their own role while another administrator exists. A user with the `admin` role counts as an administrator before they set a password, so make sure the other one can sign in before you give up yours. A service account with `admin` counts too, and nobody signs in with it. See [First administrator and recovery](#first-administrator-and-recovery).
 
 > **Important:** The route requires the `admin` role. A request that authentication cannot resolve to a principal answers `401`, and a resolved principal without the role answers `403`. See [Authentication](#authentication).
 
@@ -5236,7 +5298,122 @@ Disables a user and takes no body. The user's sessions end, so the next request 
 | Status | Error code | When |
 | --- | --- | --- |
 | `404` | `user_not_found` | No user has this identifier. |
-| `409` | `last_administrator` | The user is the only administrator. Make another user an administrator first. |
+| `409` | `last_administrator` | This is the only administrator. Make another user or service account an administrator first. |
+
+> **Important:** The route requires the `admin` role. A request that authentication cannot resolve to a principal answers `401`, and a resolved principal without the role answers `403`. See [Authentication](#authentication).
+
+#### `GET /api/v1/service-accounts`
+
+Lists the service accounts, ordered by name without regard to letter case. Disabled accounts stay in the list with the role they hold. `role` is `viewer`, `operator`, `admin`, or `null` for an account that holds none. `last_used_at` is the latest [last use](#service-accounts-and-api-tokens) of any of its tokens, in RFC 3339 form in UTC, and `null` until the first use. The `id` of an account is what the routes under `/api/v1/service-accounts/{id}/` take. An empty list is `[]`.
+
+```http
+HTTP/1.1 200 OK
+{"service_accounts": [{"id": "M4QW9NRXB2KTD7HJC5FVGZAPSE", "name": "prometheus", "role": "viewer", "disabled": false, "last_used_at": "2026-02-24T20:15:30Z"}]}
+```
+
+Because `service-accounts` is a route of its own, `GET /api/v1/{identifier}` cannot serve an issue whose identifier is exactly `service-accounts`.
+
+> **Important:** The route requires the `admin` role. A request that authentication cannot resolve to a principal answers `401`, and a resolved principal without the role answers `403`. See [Authentication](#authentication).
+
+#### `POST /api/v1/service-accounts`
+
+Adds a service account with `name` and `role`, both required. `role` is `viewer`, `operator`, or `admin`, in lower case.
+
+```http
+POST /api/v1/service-accounts
+Content-Type: application/json
+
+{"name": "prometheus", "role": "viewer"}
+```
+
+```http
+HTTP/1.1 201 Created
+{"id": "M4QW9NRXB2KTD7HJC5FVGZAPSE", "name": "prometheus", "role": "viewer", "disabled": false, "last_used_at": null}
+```
+
+| Status | Error code | When |
+| --- | --- | --- |
+| `400` | `invalid_role` | `role` is not `viewer`, `operator`, or `admin`. |
+| `400` | `invalid_service_account_name` | The name breaks the rule under [`POST /api/v1/users`](#post-apiv1users). |
+| `409` | `service_account_name_taken` | A service account has this name. Letter case does not distinguish names, and a disabled service account keeps its name. |
+| `409` | `setup_required` | `role` is `admin` and no administrator exists. See [`sortie admin` commands](#sortie-admin-commands). |
+
+> **Important:** The route requires the `admin` role. A request that authentication cannot resolve to a principal answers `401`, and a resolved principal without the role answers `403`. See [Authentication](#authentication).
+
+#### `POST /api/v1/service-accounts/{id}/role`
+
+Changes the role of a service account to `role`, which is `viewer`, `operator`, or `admin`. A success answers `204 No Content`, also when the account already holds that role. The new role applies to the next request with any of its tokens.
+
+| Status | Error code | When |
+| --- | --- | --- |
+| `400` | `invalid_role` | `role` is not `viewer`, `operator`, or `admin`. |
+| `404` | `service_account_not_found` | No service account has this identifier. The identifier of a user answers this too. |
+| `409` | `service_account_disabled` | The service account is disabled. |
+| `409` | `last_administrator` | The change would leave no administrator. |
+| `409` | `setup_required` | `role` is `admin` and no administrator exists. See [`sortie admin` commands](#sortie-admin-commands). |
+
+> **Important:** The route requires the `admin` role. A request that authentication cannot resolve to a principal answers `401`, and a resolved principal without the role answers `403`. See [Authentication](#authentication).
+
+#### `POST /api/v1/service-accounts/{id}/disable`
+
+Disables a service account and takes no body. Its tokens end, so the next request with one of them answers `401`. No operation enables the account again. A success answers `204 No Content`, also when the account is already disabled.
+
+| Status | Error code | When |
+| --- | --- | --- |
+| `404` | `service_account_not_found` | No service account has this identifier. The identifier of a user answers this too. |
+| `409` | `last_administrator` | This is the only administrator. Make another user or service account an administrator first. |
+
+> **Important:** The route requires the `admin` role. A request that authentication cannot resolve to a principal answers `401`, and a resolved principal without the role answers `403`. See [Authentication](#authentication).
+
+#### `GET /api/v1/service-accounts/{id}/tokens`
+
+Lists the API tokens of a service account, ordered by name without regard to letter case, then by `id`. Revoked and expired tokens stay in the list, so you can see why a client gets `401` and when a revoked token was last used. `role` is the role cap. `role`, `expires_at`, `last_used_at`, and `revoked_at` are `null` when the token has no cap, has no expiry, has not been used, or is not revoked. Times are in RFC 3339 form in UTC, and an empty list is `[]`. The list never holds a token or its hash.
+
+```http
+HTTP/1.1 200 OK
+{"tokens": [{"id": "T8BN3KXQW6MRZ2HDJ9FCVA5GPE", "name": "scrape", "role": null, "expires_at": null, "last_used_at": "2026-02-24T20:15:30Z", "revoked_at": null}]}
+```
+
+| Status | Error code | When |
+| --- | --- | --- |
+| `404` | `service_account_not_found` | No service account has this identifier. The identifier of a user answers this too. |
+
+> **Important:** The route requires the `admin` role. A request that authentication cannot resolve to a principal answers `401`, and a resolved principal without the role answers `403`. See [Authentication](#authentication).
+
+#### `POST /api/v1/service-accounts/{id}/tokens`
+
+Issues an [API token](#service-accounts-and-api-tokens) with `name`, and optionally with a role cap in `role` and an expiry in `expires_at`. Leave `role` out for no cap and `expires_at` out for no expiry. `expires_at` is an RFC 3339 time. The answer is the token record with the token in `token`. Sortie serves the token this once and cannot show it again. If the answer does not reach you, the token can still exist: find it in the list and revoke it.
+
+```http
+POST /api/v1/service-accounts/M4QW9NRXB2KTD7HJC5FVGZAPSE/tokens
+Content-Type: application/json
+
+{"name": "scrape", "role": "viewer", "expires_at": "2027-06-30T00:00:00Z"}
+```
+
+```http
+HTTP/1.1 201 Created
+{"id": "T8BN3KXQW6MRZ2HDJ9FCVA5GPE", "name": "scrape", "role": "viewer", "expires_at": "2027-06-30T00:00:00Z", "last_used_at": null, "revoked_at": null, "token": "sortie_sa_<48 hexadecimal digits>"}
+```
+
+| Status | Error code | When |
+| --- | --- | --- |
+| `400` | `invalid_token_name` | The name does not have 1 to 254 characters from `A-Z`, `a-z`, `0-9`, and `._@+-`, does not start with a letter or a digit, or is `host`, `network`, `sortie`, or `system` in any letter case. |
+| `400` | `invalid_role` | `role` is not `viewer`, `operator`, or `admin`. |
+| `400` | `invalid_expiry` | `expires_at` is not an RFC 3339 time that is later than now and before the year 10000 in UTC. |
+| `404` | `service_account_not_found` | No service account has this identifier. The identifier of a user answers this too. |
+| `409` | `service_account_disabled` | The service account is disabled. |
+
+> **Important:** The route requires the `admin` role. A request that authentication cannot resolve to a principal answers `401`, and a resolved principal without the role answers `403`. See [Authentication](#authentication).
+
+#### `POST /api/v1/service-accounts/{id}/tokens/{token_id}/revoke`
+
+Revokes a token and takes no body. The next request with it answers `401`. A success answers `204 No Content`, also when the token is already revoked. `{token_id}` is the `id` of a token from [the list](#get-apiv1service-accountsidtokens) and never the token itself, because a proxy in front of Sortie can keep the path of a request.
+
+| Status | Error code | When |
+| --- | --- | --- |
+| `404` | `service_account_not_found` | No service account has this identifier. The identifier of a user answers this too. |
+| `404` | `token_not_found` | This service account has no token with this identifier. |
 
 > **Important:** The route requires the `admin` role. A request that authentication cannot resolve to a principal answers `401`, and a resolved principal without the role answers `403`. See [Authentication](#authentication).
 
@@ -5244,7 +5421,18 @@ Disables a user and takes no body. The user's sessions end, so the next request 
 
 When the HTTP server is enabled, Sortie exposes a Prometheus exposition-format endpoint at `/metrics` for integration with Prometheus, Grafana, and other monitoring stacks. The endpoint is co-located with the JSON API and dashboard on the same address and port, and it needs no port of its own.
 
-A scrape without a credential that addresses Sortie by a DNS name needs that name in `server.allowed_hosts`, or it answers `403` with `host_not_allowed`. While authentication is off, a store that predates authentication serves such a scrape until the key is set. See [Authentication](#authentication).
+A scrape without a credential gets in only while `/metrics` is anonymous. One that addresses Sortie by a DNS name then also needs that name in `server.allowed_hosts`, or it answers `403` with `host_not_allowed`. While authentication is off, a store that predates authentication serves such a scrape until the key is set. See [Authentication](#authentication).
+
+A scrape with an [API token](#service-accounts-and-api-tokens) of a service account is served under any `Host`, and `viewer` is enough. When `/metrics` is not anonymous, a listed name alone does not let a scrape in, and the scrape needs a token. Sortie reads a token on this route whether authentication is on or off, so a token that is not valid answers `401`. In Prometheus, keep the token in a file and point the scrape job at it:
+
+```yaml
+scrape_configs:
+  - job_name: sortie
+    authorization:
+      credentials_file: /etc/prometheus/sortie-token
+    static_configs:
+      - targets: ["127.0.0.1:7678"]
+```
 
 The endpoint uses a dedicated `prometheus.Registry` (not the Go default global) to prevent metric pollution. Standard Go runtime (`go_*`) and process (`process_*`) metrics are included alongside Sortie-specific metrics.
 

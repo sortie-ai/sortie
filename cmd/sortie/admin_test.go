@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"database/sql"
+	"errors"
 	"io"
 	"maps"
 	"net/http"
@@ -141,6 +142,65 @@ func TestAdminSetupLinkMadeWithSortieStopped(t *testing.T) {
 	}
 }
 
+func TestAdminTokenIssuedWithSortieStopped(t *testing.T) {
+	const chosen = "stopped-0123456789-abcdefghijklmnop"
+	wfPath := setupRunDir(t)
+	t.Setenv(setupTokenEnv, chosen)
+	stoppedStore(t, filepath.Join(filepath.Dir(wfPath), ".sortie.db"), true)
+	admin := func(args ...string) string {
+		t.Helper()
+		code, stdout, stderr := stoppedRunAdmin(t, append(args, wfPath)...)
+		if code != 0 {
+			t.Fatalf("runAdmin(%q) = %d, want 0; stderr: %s", args, code, stderr)
+		}
+		return strings.TrimSpace(stdout)
+	}
+	admin("service-account", "create", "--role", "viewer", "prometheus")
+	bearer := "Bearer " + admin("token", "create", "--name", "scrape", "prometheus")
+	port := freePort(t)
+	state := func(authorization string) int {
+		t.Helper()
+		request, err := http.NewRequestWithContext(waittest.Context(t), http.MethodGet,
+			"http://127.0.0.1:"+strconv.Itoa(port)+"/api/v1/state", http.NoBody)
+		if err != nil {
+			t.Fatalf("NewRequestWithContext() = %v, want nil", err)
+		}
+		if authorization != "" {
+			request.Header.Set("Authorization", authorization)
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err != nil {
+			t.Fatalf("GET /api/v1/state = %v, want nil", err)
+		}
+		defer response.Body.Close() //nolint:errcheck // only the status is read
+		return response.StatusCode
+	}
+	var got []int
+	useToken := func() {
+		body := `{"token":"` + chosen + `","name":"ada","password":"correct horse battery staple"}`
+		got = []int{
+			state(""), state(bearer),
+			setupStatus(t, http.MethodPost, port, "/api/v1/auth/exchange", body),
+			state(bearer), state(""),
+		}
+	}
+
+	var runStderr bytes.Buffer
+	code := runUntilStarted(t, []string{"--port", strconv.Itoa(port), wfPath}, io.Discard, &runStderr, useToken)
+
+	if code != 0 {
+		t.Fatalf("run() = %d, want 0; stderr: %s", code, runStderr.String())
+	}
+	want := []int{
+		http.StatusUnauthorized, http.StatusOK,
+		http.StatusNoContent,
+		http.StatusOK, http.StatusUnauthorized,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("statuses of state without and with the token, the exchange, state with and without the token = %v, want %v", got, want)
+	}
+}
+
 func TestAdminRefusesAStoreItCannotUse(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -229,5 +289,27 @@ func TestAdminAuthOffWithSortieStopped(t *testing.T) {
 	}
 	if mode, events := state(); mode != wantMode || events != wantEvents {
 		t.Errorf("after auth off on %s: mode %q with %d events, want %q with %d", runtime.GOOS, mode, events, wantMode, wantEvents)
+	}
+}
+
+type fullDisk struct{}
+
+func (fullDisk) Write([]byte) (int, error) { return 0, errors.New("no space left on device") }
+
+func TestAdminReportsLostOutput(t *testing.T) {
+	wfPath := setupRunDir(t)
+	stoppedStore(t, filepath.Join(filepath.Dir(wfPath), ".sortie.db"), true)
+	if code, _, stderr := stoppedRunAdmin(t, "service-account", "create", "--role", "viewer", "ci", wfPath); code != 0 {
+		t.Fatalf("service-account create = %d, want 0; stderr: %s", code, stderr)
+	}
+
+	for _, args := range [][]string{
+		{"token", "create", "--name", "deploy", "ci", wfPath},
+		{"setup-link", "--base-url", "http://localhost:7678", wfPath},
+	} {
+		var stderr bytes.Buffer
+		if code := runAdmin(waittest.Context(t), args, fullDisk{}, &stderr); code != 1 {
+			t.Errorf("runAdmin(%q) with a full disk = %d, want 1; stderr: %s", args, code, &stderr)
+		}
 	}
 }

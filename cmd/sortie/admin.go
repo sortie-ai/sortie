@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -31,10 +32,12 @@ import (
 var adminSlowNotice = 2 * time.Second
 
 type adminCommand struct {
-	takesName    bool
-	takesRole    bool
-	takesBaseURL bool
-	run          func(context.Context, *adminCall) error
+	takesName       bool
+	takesTokenID    bool
+	takesRole       bool
+	takesTokenFlags bool
+	takesBaseURL    bool
+	run             func(context.Context, *adminCall) error
 }
 
 var adminCommands = map[string]adminCommand{
@@ -42,17 +45,30 @@ var adminCommands = map[string]adminCommand{
 	"auth on":       {run: adminAuthOn},
 	"auth off":      {run: adminAuthOff},
 	"user list":     {run: adminUserList},
-	"user create":   {takesName: true, takesRole: true, run: adminUserCreate},
-	"user set-role": {takesName: true, takesRole: true, run: adminUserSetRole},
-	"user disable":  {takesName: true, run: adminUserDisable},
+	"user create":   {takesName: true, takesRole: true, run: forKind(userAccounts, adminAccountCreate)},
+	"user set-role": {takesName: true, takesRole: true, run: forKind(userAccounts, adminAccountSetRole)},
+	"user disable":  {takesName: true, run: forKind(userAccounts, adminAccountDisable)},
 	"user invite":   {takesName: true, run: adminUserInvite},
 	"user reset":    {takesName: true, run: adminUserReset},
+
+	"service-account list":     {run: adminServiceAccountList},
+	"service-account create":   {takesName: true, takesRole: true, run: forKind(serviceAccounts, adminAccountCreate)},
+	"service-account set-role": {takesName: true, takesRole: true, run: forKind(serviceAccounts, adminAccountSetRole)},
+	"service-account disable":  {takesName: true, run: forKind(serviceAccounts, adminAccountDisable)},
+
+	"token list":   {takesName: true, run: adminTokenList},
+	"token create": {takesName: true, takesTokenFlags: true, run: adminTokenCreate},
+	"token revoke": {takesName: true, takesTokenID: true, run: adminTokenRevoke},
 }
 
 type adminCall struct {
 	command      string
 	name         string
+	tokenID      string
 	role         string
+	tokenName    string
+	tokenRole    *string // nil when the flag is not given
+	expiresAt    *string // nil when the flag is not given
 	baseURL      string
 	workflowPath string
 	stdout       io.Writer
@@ -144,6 +160,19 @@ func (c *adminCall) parse(command adminCommand, args []string) error {
 	if command.takesRole {
 		flags.StringVar(&c.role, "role", "", "viewer, operator, or admin")
 	}
+	if command.takesTokenFlags {
+		// An empty value is sent as given, so that a script with an unset
+		// variable does not issue a token without its limit.
+		flags.StringVar(&c.tokenName, "name", "", "Name of the token")
+		flags.Func("role", "viewer, operator, or admin", func(value string) error {
+			c.tokenRole = &value
+			return nil
+		})
+		flags.Func("expires-at", "Time the token stops working", func(value string) error {
+			c.expiresAt = &value
+			return nil
+		})
+	}
 	if command.takesBaseURL {
 		flags.StringVar(&baseURL, "base-url", "", "Address people use to reach Sortie")
 	}
@@ -157,6 +186,16 @@ func (c *adminCall) parse(command adminCommand, args []string) error {
 			return refusef("%s needs a NAME.", c.command)
 		}
 		c.name, positional = positional[0], positional[1:]
+	}
+	if command.takesTokenID {
+		if len(positional) == 0 || positional[0] == "" {
+			return refusef("%s needs a TOKEN-ID.", c.command)
+		}
+		c.tokenID, positional = positional[0], positional[1:]
+		// The ID travels in the request path, which a proxy may keep.
+		if strings.HasPrefix(c.tokenID, auth.APITokenPrefix+"_") {
+			return refusef("%s takes the ID of a token, not the token itself, so nothing changed. Run sortie admin token list NAME to find the ID.", c.command)
+		}
 	}
 	path, err := resolveWorkflowPath(positional)
 	if err != nil {
@@ -380,12 +419,12 @@ func (c *adminCall) send(ctx context.Context, method, path string, in, out any) 
 
 	response, err := c.await(request)
 	if err != nil {
-		return unanswered(ctx, method, err)
+		return c.unanswered(ctx, method, err)
 	}
 	defer response.Body.Close() //nolint:errcheck // the body is read in full below
 	answer, err := io.ReadAll(response.Body)
 	if err != nil {
-		return unanswered(ctx, method, err)
+		return c.unanswered(ctx, method, err)
 	}
 
 	if response.StatusCode >= http.StatusMultipleChoices {
@@ -435,7 +474,7 @@ func (c *adminCall) await(request *http.Request) (*http.Response, error) {
 	}
 }
 
-func unanswered(ctx context.Context, method string, cause error) error {
+func (c *adminCall) unanswered(ctx context.Context, method string, cause error) error {
 	if sent, ok := errors.AsType[*url.Error](cause); ok {
 		cause = sent.Err
 	}
@@ -446,11 +485,19 @@ func unanswered(ctx context.Context, method string, cause error) error {
 	if method == http.MethodGet {
 		return refusef("%s. Nothing changed.", reason)
 	}
+	if c.command == "token create" {
+		return refusef("%s. The token may have been issued or may still be issued, and repeating the command issues another one. Run sortie admin token list NAME first, and revoke a token that you did not receive.", reason)
+	}
 	return refusef("%s. The change may have happened or may still happen, and repeating the command is safe.", reason)
 }
 
-func (c *adminCall) print(format string, args ...any) {
-	fmt.Fprintf(c.stdout, format+"\n", args...) //nolint:errcheck // stdout write failure is unrecoverable
+// print fails for a script that captures the output, so that lost output does
+// not pass for success.
+func (c *adminCall) print(format string, args ...any) error {
+	if _, err := fmt.Fprintf(c.stdout, format+"\n", args...); err != nil {
+		return refusef("the command succeeded, but its output could not be written: %s.", err)
+	}
+	return nil
 }
 
 func (c *adminCall) note(format string, args ...any) {
@@ -463,8 +510,10 @@ type adminLink struct {
 }
 
 // The link stands alone on standard output, so that a script can capture it.
-func (c *adminCall) printLink(link string, lifetime ...string) {
-	c.print("%s", link)
+func (c *adminCall) printLink(link string, lifetime ...string) error {
+	if err := c.print("%s", link); err != nil {
+		return err
+	}
 	for _, sentence := range lifetime {
 		c.note("%s", sentence)
 	}
@@ -472,6 +521,7 @@ func (c *adminCall) printLink(link string, lifetime ...string) {
 	if strings.HasPrefix(link, "/") {
 		c.note("This is a path alone. Put the address people use to reach Sortie in front of it, or set server.public_url.")
 	}
+	return nil
 }
 
 func worksUntil(expiresAt time.Time) string {
@@ -500,7 +550,9 @@ func adminSetupLink(ctx context.Context, c *adminCall) error {
 			lifetime = append(lifetime, "A start that reads the same "+setupTokenEnv+" keeps this link.")
 		}
 	}
-	c.printLink(issued.Link, lifetime...)
+	if err := c.printLink(issued.Link, lifetime...); err != nil {
+		return err
+	}
 
 	c.note("It replaces the setup link before it.")
 	if chosen != "" && token != chosen {
@@ -516,76 +568,124 @@ func adminAuthOn(ctx context.Context, c *adminCall) error {
 	if err := c.send(ctx, http.MethodPost, "/host/authentication/on", nil, nil); err != nil {
 		return err
 	}
-	c.print("Authentication is on.")
-	return nil
+	return c.print("Authentication is on.")
 }
 
 func adminAuthOff(ctx context.Context, c *adminCall) error {
 	if err := c.send(ctx, http.MethodPost, "/host/authentication/off", nil, nil); err != nil {
 		return err
 	}
-	c.print("Authentication is off.")
+	if err := c.print("Authentication is off."); err != nil {
+		return err
+	}
 	c.note("Callers without a credential are now served only if the database is older than authentication, or with server.trust_network: true.")
 	return nil
 }
 
-type adminUser struct {
-	ID       string  `json:"id"`
-	Name     string  `json:"name"`
-	Role     *string `json:"role"`
-	Disabled bool    `json:"disabled"`
+type adminKind struct {
+	noun string
+	path string
 }
 
-func (c *adminCall) users(ctx context.Context) ([]adminUser, error) {
-	var listed struct {
-		Users []adminUser `json:"users"`
+var (
+	userAccounts    = adminKind{noun: "user", path: "/api/v1/users"}
+	serviceAccounts = adminKind{noun: "service account", path: "/api/v1/service-accounts"}
+)
+
+func (k adminKind) pathOf(accountID, action string) string {
+	return k.path + "/" + url.PathEscape(accountID) + "/" + action
+}
+
+func forKind(kind adminKind, run func(context.Context, *adminCall, adminKind) error) func(context.Context, *adminCall) error {
+	return func(ctx context.Context, c *adminCall) error { return run(ctx, c, kind) }
+}
+
+type adminAccount struct {
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	Role       *string    `json:"role"`
+	Disabled   bool       `json:"disabled"`
+	LastUsedAt *time.Time `json:"last_used_at"` // nil for a user and until the first use
+}
+
+func (a adminAccount) state() string {
+	if a.Disabled {
+		return "disabled"
 	}
-	if err := c.send(ctx, http.MethodGet, "/api/v1/users", nil, &listed); err != nil {
+	return "enabled"
+}
+
+func orNone(role *string) string {
+	if role == nil {
+		return "none"
+	}
+	return *role
+}
+
+func orNever(at *time.Time) string {
+	if at == nil {
+		return "never"
+	}
+	return at.UTC().Format(time.RFC3339)
+}
+
+func (c *adminCall) accounts(ctx context.Context, kind adminKind) ([]adminAccount, error) {
+	var listed struct {
+		Users           []adminAccount `json:"users"`
+		ServiceAccounts []adminAccount `json:"service_accounts"`
+	}
+	if err := c.send(ctx, http.MethodGet, kind.path, nil, &listed); err != nil {
 		return nil, err
 	}
-	return listed.Users, nil
+	return slices.Concat(listed.Users, listed.ServiceAccounts), nil
 }
 
-func (c *adminCall) namedUser(ctx context.Context) (adminUser, error) {
-	users, err := c.users(ctx)
+func (c *adminCall) namedAccount(ctx context.Context, kind adminKind) (adminAccount, error) {
+	accounts, err := c.accounts(ctx, kind)
 	if err != nil {
-		return adminUser{}, err
+		return adminAccount{}, err
 	}
 	if wanted, err := storage.PrincipalNameKey(c.name); err == nil {
-		for _, user := range users {
-			if key, err := storage.PrincipalNameKey(user.Name); err == nil && key == wanted {
-				return user, nil
+		for _, account := range accounts {
+			if key, err := storage.PrincipalNameKey(account.Name); err == nil && key == wanted {
+				return account, nil
 			}
 		}
 	}
-	return adminUser{}, refusef("no user is named %q, so nothing changed.", c.name)
+	return adminAccount{}, refusef("no %s is named %q, so nothing changed.", kind.noun, c.name)
 }
 
-func (c *adminCall) sendForUser(ctx context.Context, action string, in, out any) (adminUser, error) {
-	user, err := c.namedUser(ctx)
+func (c *adminCall) sendForAccount(ctx context.Context, kind adminKind, action string, in, out any) (adminAccount, error) {
+	account, err := c.namedAccount(ctx, kind)
 	if err != nil {
-		return adminUser{}, err
+		return adminAccount{}, err
 	}
-	path := "/api/v1/users/" + url.PathEscape(user.ID) + "/" + action
-	return user, c.send(ctx, http.MethodPost, path, in, out)
+	return account, c.send(ctx, http.MethodPost, kind.pathOf(account.ID, action), in, out)
 }
 
 func adminUserList(ctx context.Context, c *adminCall) error {
-	users, err := c.users(ctx)
+	users, err := c.accounts(ctx, userAccounts)
 	if err != nil {
 		return err
 	}
 	table := tabwriter.NewWriter(c.stdout, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(table, "NAME\tROLE\tSTATE") //nolint:errcheck // stdout write failure is unrecoverable
 	for _, user := range users {
-		role, state := "none", "enabled"
-		if user.Role != nil {
-			role = *user.Role
-		}
-		if user.Disabled {
-			state = "disabled"
-		}
-		fmt.Fprintf(table, "%s\t%s\t%s\n", user.Name, role, state) //nolint:errcheck // stdout write failure is unrecoverable
+		fmt.Fprintf(table, "%s\t%s\t%s\n", user.Name, orNone(user.Role), user.state()) //nolint:errcheck // stdout write failure is unrecoverable
+	}
+	return table.Flush()
+}
+
+// The ID is listed because a log record names a service account by it.
+func adminServiceAccountList(ctx context.Context, c *adminCall) error {
+	accounts, err := c.accounts(ctx, serviceAccounts)
+	if err != nil {
+		return err
+	}
+	table := tabwriter.NewWriter(c.stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(table, "NAME\tROLE\tSTATE\tLAST USED\tID") //nolint:errcheck // stdout write failure is unrecoverable
+	for _, account := range accounts {
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\n", account.Name, orNone(account.Role), account.state(), orNever(account.LastUsedAt), account.ID) //nolint:errcheck // stdout write failure is unrecoverable
 	}
 	return table.Flush()
 }
@@ -594,35 +694,105 @@ type adminRoleRequest struct {
 	Role string `json:"role"`
 }
 
-func adminUserCreate(ctx context.Context, c *adminCall) error {
+func adminAccountCreate(ctx context.Context, c *adminCall, kind adminKind) error {
 	request := struct {
 		Name string `json:"name"`
 		Role string `json:"role"`
 	}{Name: c.name, Role: c.role}
-	var created adminUser
-	if err := c.send(ctx, http.MethodPost, "/api/v1/users", request, &created); err != nil {
+	var created adminAccount
+	if err := c.send(ctx, http.MethodPost, kind.path, request, &created); err != nil {
 		return err
 	}
-	c.print("%s has the role %s.", created.Name, c.role)
-	return nil
+	return c.print("%s has the role %s.", created.Name, c.role)
 }
 
-func adminUserSetRole(ctx context.Context, c *adminCall) error {
-	user, err := c.sendForUser(ctx, "role", adminRoleRequest{Role: c.role}, nil)
+func adminAccountSetRole(ctx context.Context, c *adminCall, kind adminKind) error {
+	account, err := c.sendForAccount(ctx, kind, "role", adminRoleRequest{Role: c.role}, nil)
 	if err != nil {
 		return err
 	}
-	c.print("%s has the role %s.", user.Name, c.role)
-	return nil
+	return c.print("%s has the role %s.", account.Name, c.role)
 }
 
-func adminUserDisable(ctx context.Context, c *adminCall) error {
-	user, err := c.sendForUser(ctx, "disable", nil, nil)
+func adminAccountDisable(ctx context.Context, c *adminCall, kind adminKind) error {
+	account, err := c.sendForAccount(ctx, kind, "disable", nil, nil)
 	if err != nil {
 		return err
 	}
-	c.print("%s is disabled.", user.Name)
+	return c.print("%s is disabled.", account.Name)
+}
+
+type adminToken struct {
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	Role       *string    `json:"role"`
+	ExpiresAt  *time.Time `json:"expires_at"`
+	LastUsedAt *time.Time `json:"last_used_at"`
+	RevokedAt  *time.Time `json:"revoked_at"`
+}
+
+func (t adminToken) state(now time.Time) string {
+	switch {
+	case t.RevokedAt != nil:
+		return "revoked"
+	case t.ExpiresAt != nil && !now.Before(*t.ExpiresAt):
+		return "expired"
+	default:
+		return "active"
+	}
+}
+
+func adminTokenList(ctx context.Context, c *adminCall) error {
+	account, err := c.namedAccount(ctx, serviceAccounts)
+	if err != nil {
+		return err
+	}
+	var listed struct {
+		Tokens []adminToken `json:"tokens"`
+	}
+	if err := c.send(ctx, http.MethodGet, serviceAccounts.pathOf(account.ID, "tokens"), nil, &listed); err != nil {
+		return err
+	}
+	now := time.Now()
+	table := tabwriter.NewWriter(c.stdout, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(table, "ID\tNAME\tROLE CAP\tSTATE\tEXPIRES\tLAST USED") //nolint:errcheck // stdout write failure is unrecoverable
+	for _, token := range listed.Tokens {
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", token.ID, token.Name, orNone(token.Role), token.state(now), orNever(token.ExpiresAt), orNever(token.LastUsedAt)) //nolint:errcheck // stdout write failure is unrecoverable
+	}
+	return table.Flush()
+}
+
+// The token stands alone on standard output, so that a script can capture it.
+func adminTokenCreate(ctx context.Context, c *adminCall) error {
+	request := struct {
+		Name      string  `json:"name"`
+		Role      *string `json:"role,omitempty"`
+		ExpiresAt *string `json:"expires_at,omitempty"`
+	}{Name: c.tokenName, Role: c.tokenRole, ExpiresAt: c.expiresAt}
+	var issued struct {
+		adminToken
+		Token string `json:"token"`
+	}
+	if _, err := c.sendForAccount(ctx, serviceAccounts, "tokens", request, &issued); err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintln(c.stdout, issued.Token); err != nil {
+		return refusef("the token was issued, but it could not be written: %s. Its ID is %s. Revoke it, then issue another one.", err, issued.ID)
+	}
+	c.note("The token has the ID %s.", issued.ID)
+	c.note("Sortie does not show it again.")
+	if issued.ExpiresAt != nil {
+		c.note("The token works until %s.", issued.ExpiresAt.UTC().Format(time.RFC3339))
+	}
 	return nil
+}
+
+func adminTokenRevoke(ctx context.Context, c *adminCall) error {
+	action := "tokens/" + url.PathEscape(c.tokenID) + "/revoke"
+	if _, err := c.sendForAccount(ctx, serviceAccounts, action, nil, nil); err != nil {
+		return err
+	}
+	return c.print("The token %s is revoked.", c.tokenID)
 }
 
 func adminUserInvite(ctx context.Context, c *adminCall) error {
@@ -635,9 +805,8 @@ func adminUserReset(ctx context.Context, c *adminCall) error {
 
 func (c *adminCall) issueUserLink(ctx context.Context, action string) error {
 	var issued adminLink
-	if _, err := c.sendForUser(ctx, action, nil, &issued); err != nil {
+	if _, err := c.sendForAccount(ctx, userAccounts, action, nil, &issued); err != nil {
 		return err
 	}
-	c.printLink(issued.Link, worksUntil(*issued.ExpiresAt))
-	return nil
+	return c.printLink(issued.Link, worksUntil(*issued.ExpiresAt))
 }

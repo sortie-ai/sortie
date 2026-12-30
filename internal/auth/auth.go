@@ -51,7 +51,7 @@ func (r Role) String() string {
 type Principal struct {
 	ID     string // as the audit trail and the log name the caller; empty for an anonymous one
 	Role   Role
-	Method string // "host", "password", "network_trust", or "anonymous"
+	Method string // "host", "api_token", "password", "network_trust", or "anonymous"
 }
 
 type principalKey struct{}

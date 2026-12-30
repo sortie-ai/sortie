@@ -16,9 +16,9 @@ const maxBodyBytes = 8 << 10
 
 const invalidBodyMessage = "The request body must be one JSON object in UTF-8 with only the members this route takes."
 
-// readBody decodes the JSON body of r into dst, which points to a
-// struct of strings. When it refuses the body, it has written the answer and
-// returns false.
+// readBody decodes the JSON body of r into dst, which points to a struct of
+// strings and, for optional members, string pointers. When it refuses the body,
+// it has written the answer and returns false.
 func (s *Server) readBody(w http.ResponseWriter, r *http.Request, dst any) (ok bool) {
 	// Parameters are ignored, so their errors are too: a type that does not
 	// parse comes back empty.
@@ -51,7 +51,8 @@ func decodeOneValue(body []byte, dst any) bool {
 	if !utf8.Valid(body) {
 		return false
 	}
-	// Decoded into dst alone, a null would pass as an empty string.
+	// Decoded into dst alone, a null would pass as an empty string or as an
+	// absent member.
 	var members map[string]*string
 	if json.Unmarshal(body, &members) != nil || members == nil {
 		return false

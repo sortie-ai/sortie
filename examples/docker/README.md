@@ -36,6 +36,15 @@ docker exec sortie sortie admin setup-link
 
 The other remedy is to serve such clients without setup: set `server.trust_network: true` in `WORKFLOW.md`. Everyone who reaches the published port is then served with the `operator` role, which includes every action on the dashboard and the API.
 
+After setup, a script and a Prometheus scrape each need an API token. These commands create a service account named `prometheus` with the role `viewer`, then print a token for it:
+
+```sh
+docker exec sortie sortie admin service-account create --role viewer prometheus
+docker exec sortie sortie admin token create --name scrape prometheus
+```
+
+Sortie shows the token only once. The client sends it as `Authorization: Bearer <token>`. Give each script a service account of its own, with the role `operator` if the script changes state.
+
 ## Available examples
 
 The agent kind and `agent.command` come from the mounted `WORKFLOW.md`, so one image serves every kind its agent speaks. Each command links to the sample workflow that uses it.

@@ -94,6 +94,60 @@ func (s *Store) GetAPIToken(ctx context.Context, hash [sha256.Size]byte, now tim
 	return token, true, nil
 }
 
+// ListAPITokens implements [storage.APITokenStore].
+func (s *Store) ListAPITokens(ctx context.Context, principalID string) ([]storage.APIToken, error) {
+	fail := func(err error) ([]storage.APIToken, error) {
+		return nil, fmt.Errorf("list api tokens of principal %q: %w", principalID, err)
+	}
+
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, principal_id, name, prefix, role_cap, expires_at, last_used_at, revoked_at, declared
+		FROM api_tokens
+		WHERE principal_id = ?
+		ORDER BY name COLLATE NOCASE ASC, id ASC`, principalID)
+	if err != nil {
+		return fail(err)
+	}
+	defer rows.Close() //nolint:errcheck // read-only query; close error is non-actionable
+
+	tokens := []storage.APIToken{}
+	for rows.Next() {
+		var token storage.APIToken
+		var expiresAt, lastUsedAt, revokedAt string
+		if err := rows.Scan(&token.ID, &token.PrincipalID, &token.Name, &token.Prefix, &token.RoleCap,
+			&expiresAt, &lastUsedAt, &revokedAt, &token.Declared); err != nil {
+			return fail(err)
+		}
+		var expiresErr, lastUsedErr, revokedErr error
+		token.ExpiresAt, expiresErr = parseIdentityTime(expiresAt)
+		token.LastUsedAt, lastUsedErr = parseIdentityTime(lastUsedAt)
+		token.RevokedAt, revokedErr = parseIdentityTime(revokedAt)
+		if err := errors.Join(expiresErr, lastUsedErr, revokedErr); err != nil {
+			return fail(fmt.Errorf("token %q: %w", token.ID, err))
+		}
+		tokens = append(tokens, token)
+	}
+	if err := rows.Err(); err != nil {
+		return fail(err)
+	}
+	return tokens, nil
+}
+
+// TouchAPIToken implements [storage.APITokenStore].
+func (s *Store) TouchAPIToken(ctx context.Context, id string, at, unusedSince time.Time) error {
+	if at.IsZero() || unusedSince.IsZero() {
+		return fmt.Errorf("touch api token %q: zero time", id)
+	}
+
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE api_tokens SET last_used_at = ? WHERE id = ? AND last_used_at <= ?`,
+		identityTime(at), id, identityTime(unusedSince),
+	); err != nil {
+		return fmt.Errorf("touch api token %q: %w", id, err)
+	}
+	return nil
+}
+
 // RevokeAPIToken implements [storage.APITokenStore].
 func (s *Store) RevokeAPIToken(ctx context.Context, principalID, id string, at time.Time, by storage.Attribution) error {
 	if err := checkWrite(at, by); err != nil {
@@ -118,6 +172,16 @@ func (s *Store) RevokeAPIToken(ctx context.Context, principalID, id string, at t
 		return fmt.Errorf("revoke api token %q of principal %q: %w", id, principalID, err)
 	}
 	if revoked == 0 {
+		var exists bool
+		if err := tx.QueryRowContext(ctx,
+			`SELECT EXISTS (SELECT 1 FROM api_tokens WHERE id = ? AND principal_id = ?)`,
+			id, principalID,
+		).Scan(&exists); err != nil {
+			return fmt.Errorf("revoke api token %q of principal %q: %w", id, principalID, err)
+		}
+		if !exists {
+			return fmt.Errorf("revoke api token %q of principal %q: %w", id, principalID, storage.ErrUnknownToken)
+		}
 		return nil
 	}
 

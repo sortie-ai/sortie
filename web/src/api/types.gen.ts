@@ -53,6 +53,19 @@ export interface AgentUsageWindowsResponse {
   windows: UsageWindowResponse[] | null;
 }
 
+export interface ApiTokenResponse {
+  id: string;
+  name: string;
+  role: "viewer" | "operator" | "admin" | null;
+  expires_at: string | null;
+  last_used_at: string | null;
+  revoked_at: string | null;
+}
+
+export interface ApiTokensResponse {
+  tokens: ApiTokenResponse[];
+}
+
 export interface AttemptsInfo {
   restart_count: number;
   current_retry_attempt: number;
@@ -188,6 +201,11 @@ export interface ConfigResponse {
   dispatch: ShapeDispatch;
   reactions: ShapeReactions;
   token_rates: Record<string, TokenRateResponse> | null;
+}
+
+export interface CreateServiceAccountRequest {
+  name: string;
+  role: "viewer" | "operator" | "admin";
 }
 
 export interface CreateUserRequest {
@@ -348,6 +366,12 @@ export interface HopDecisionResponse {
   completed_at: string;
 }
 
+export interface IssueAPITokenRequest {
+  name: string;
+  role?: "viewer" | "operator" | "admin";
+  expires_at?: string;
+}
+
 export interface IssueDetailResponse {
   issue_identifier: string;
   issue_id: string;
@@ -416,6 +440,16 @@ export interface IssueResponse {
   issue_type?: string;
   labels?: string[];
   state?: string;
+}
+
+export interface IssuedAPITokenResponse {
+  id: string;
+  name: string;
+  role: "viewer" | "operator" | "admin" | null;
+  expires_at: string | null;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  token: string;
 }
 
 export interface KindCosts {
@@ -827,6 +861,18 @@ export interface SelfReviewResponse {
   final_verdict: string;
   total_iterations: number;
   cap_reached: boolean;
+}
+
+export interface ServiceAccountResponse {
+  id: string;
+  name: string;
+  role: "viewer" | "operator" | "admin" | null;
+  disabled: boolean;
+  last_used_at: string | null;
+}
+
+export interface ServiceAccountsResponse {
+  service_accounts: ServiceAccountResponse[];
 }
 
 export interface ShapeAgent {

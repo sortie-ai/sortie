@@ -14,11 +14,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - On a new installation, Sortie now shows a one-time link for creating the first administrator account, or saves a code for it in a file when it runs as a service. ([#1504](https://github.com/sortie-ai/sortie/issues/1504))
 - The new `sortie admin` command manages users, turns sign-in on or off, and gets you back in when you have lost access, from the machine that runs Sortie. ([#1504](https://github.com/sortie-ai/sortie/issues/1504))
 - A script can now set up a new installation by choosing the code for the first administrator account in `SORTIE_SETUP_TOKEN`. ([#1504](https://github.com/sortie-ai/sortie/issues/1504))
+- Scripts, CI jobs, and tools such as Prometheus can now use Sortie with an API token of their own, which an administrator issues for a service account through `sortie admin` or the API, can limit to a role, and can revoke at any time. ([#1505](https://github.com/sortie-ai/sortie/issues/1505))
 
 ### Changed
 
-- A new installation now has to be set up with an administrator account before people or scripts can use it, unless you set `server.trust_network: true` to leave it open. A container without a volume for its database counts as new at every start. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
-- When people or tools such as Prometheus open a new installation without signing in, under a name such as `sortie.example.com`, they now get a `403` error until you add that name to `server.allowed_hosts`. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
+- A new installation now has to be set up with an administrator account before people can use it, and scripts need an API token, unless you set `server.trust_network: true` to leave it open. A container without a volume for its database counts as new at every start. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
+- While sign-in is off, people or tools such as Prometheus that open a new installation under a name such as `sortie.example.com` now get a `403` error until you add that name to `server.allowed_hosts` or give them an API token. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
 - An existing installation that other computers can reach now warns at every start that anyone who reaches it can use it without signing in. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
 - `Retry now` and `Check now` on the dashboard, and the same requests through the API, now fail with an error when Sortie cannot write to its database, instead of going ahead with no record of the request. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
 - On Linux and macOS, only the account that runs Sortie can now read a new database file, and Sortie warns at start when other accounts can read an existing one. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))

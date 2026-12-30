@@ -281,7 +281,7 @@ func TestIdentityAuditTrail(t *testing.T) {
 		{name: "sign out again", call: signOut},
 		{name: "create API token", call: createToken("tok-1"),
 			want: auditWant(userID, storage.AuditAPITokenCreated, userID, "tok-1", "")},
-		{name: "revoke naming another owner", call: revoke(adminID)},
+		{name: "revoke naming another owner", call: revoke(adminID), wantErr: storage.ErrUnknownToken},
 		{name: "revoke", call: revoke(userID), want: auditWant(userID, storage.AuditAPITokenRevoked, userID, "tok-1", "")},
 		{name: "revoke again", call: revoke(userID)},
 		{name: "sign in again", call: signIn("session-2", argonHash(password)),
