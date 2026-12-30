@@ -647,7 +647,7 @@ Unless otherwise noted, Sections 17.1 through 17.7 are `Core Conformance`. Bulle
 - Turning authentication off with Sortie stopped is refused on Linux and macOS without a change or an event, and works on Windows
 - The host socket opens over a leftover socket file, fails on a regular file at its path, names the limit for a longer path, and admits only the user of the coordinator and root
 - A second coordinator on a store, reached through a link included, exits `1` with its refusal and changes nothing, while `sortie stats` still answers
-- A coordinator that was killed while a child of it still runs leaves no guard behind and no holder in the lock file
+- A coordinator that was killed while a child of it still runs leaves no guard behind, and the next owner clears its record from the lock file
 - A start waits for a lock that its holder releases during the wait, and gives up after 5 seconds
 - Where the lock cannot be taken, a start and a command are refused with the reason, and the database gets no table
 - Each refusal of the single-writer guard matches its text in every variation, and in the JSON format is one record
