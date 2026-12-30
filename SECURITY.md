@@ -94,6 +94,7 @@ We may request an extension beyond 90 days for issues requiring coordinated fixe
 - Denial of service against the orchestrator (crash, resource exhaustion, deadlock).
 - Cross-site request forgery against the HTTP API.
 - Vulnerabilities in direct dependencies of code that ships in the binary: Go modules (see [go.mod](go.mod)) and any third-party code bundled into the embedded dashboard.
+- Known vulnerabilities that a scanner finds in a released binary or container image, including those in the Go standard library it was built with. The scanner output is enough, and you do not need to show that the vulnerability is exploitable.
 
 ### Out of Scope
 
@@ -103,7 +104,7 @@ The following are **not** security vulnerabilities in Sortie. Please report them
 - Vulnerabilities in the underlying OS, container runtime, or hosting environment.
 - Issues that require the attacker to already have write access to `WORKFLOW.md` (workflow configuration is a trusted input - see [architecture Section 15.4](docs/architecture/20-security-and-operational-safety.md#154-hook-script-safety)).
 - Misconfiguration of deployment-specific hardening (sandbox settings, network policies, credential scoping).
-- Automated scanner output without analysis demonstrating actual exploitability.
+- Any other automated scanner output without analysis demonstrating actual exploitability.
 - Issues in pre-release branches or unreleased code not present in any tagged version.
 
 If you are unsure whether an issue is in scope, report it. We would rather
