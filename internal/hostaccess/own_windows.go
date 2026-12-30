@@ -12,3 +12,7 @@ func restrictDir(*os.Root, string) error {
 func giveToDatabaseOwner(*os.File, string) error {
 	return nil
 }
+
+func checkDatabaseOwner(*os.File, string) error {
+	return nil
+}

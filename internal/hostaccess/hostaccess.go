@@ -102,13 +102,9 @@ func prepare(root *os.Root, databaseFile string) error {
 	if err := restrictDir(root, databaseFile); err != nil {
 		return fmt.Errorf("restrict directory: %w", err)
 	}
-	if err := workspacekit.ReplaceFile(root, gitignoreName, []byte("*\n")); err != nil {
+	give := func(f *os.File) error { return giveToDatabaseOwner(f, databaseFile) }
+	if err := workspacekit.ReplaceFileWith(root, gitignoreName, []byte("*\n"), give); err != nil {
 		return fmt.Errorf("write %s: %w", gitignoreName, err)
 	}
-	gitignore, err := workspacekit.OpenPlainFile(root, gitignoreName, os.O_RDONLY)
-	if err != nil {
-		return fmt.Errorf("open %s: %w", gitignoreName, err)
-	}
-	defer gitignore.Close() //nolint:errcheck // only its owner is changed
-	return giveToDatabaseOwner(gitignore, databaseFile)
+	return nil
 }

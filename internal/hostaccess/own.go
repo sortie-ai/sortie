@@ -65,7 +65,7 @@ func Own(ctx context.Context, databaseFile string, holder *Holder, wait time.Dur
 	defer root.Close() //nolint:errcheck // the handle is not needed once the lock is taken
 
 	lockPath := LockPath(databaseFile)
-	lock, err := openLockFile(root, filepath.Base(lockPath))
+	lock, err := openLockFile(root, filepath.Base(lockPath), databaseFile)
 	if err != nil {
 		return nil, fmt.Errorf("open lock file: %w", err)
 	}
@@ -79,7 +79,6 @@ func Own(ctx context.Context, databaseFile string, holder *Holder, wait time.Dur
 	err = errors.Join(
 		writeHolder(lock, holder),
 		prepare(root, databaseFile),
-		giveToDatabaseOwner(lock, databaseFile),
 	)
 	if err != nil {
 		logger.Warn("failed to prepare the lock file",
@@ -96,9 +95,13 @@ func (o *Ownership) Release() {
 	_ = o.lock.Close() //nolint:errcheck // closing drops the lock; a failure changes nothing
 }
 
-func openLockFile(root *os.Root, name string) (*os.File, error) {
+func openLockFile(root *os.Root, name, databaseFile string) (*os.File, error) {
 	f, createErr := root.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if createErr == nil {
+		if err := giveToDatabaseOwner(f, databaseFile); err != nil {
+			_ = f.Close() //nolint:errcheck // the file is not handed out
+			return nil, err
+		}
 		return f, nil
 	}
 	// Windows reports an exclusive create over a directory as EISDIR rather
@@ -107,7 +110,14 @@ func openLockFile(root *os.Root, name string) (*os.File, error) {
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, createErr
 	}
-	return f, err
+	if err != nil {
+		return nil, err
+	}
+	if err := checkDatabaseOwner(f, databaseFile); err != nil {
+		_ = f.Close() //nolint:errcheck // the file is not handed out
+		return nil, err
+	}
+	return f, nil
 }
 
 func waitForLock(ctx context.Context, lock *os.File, wait time.Duration) error {
