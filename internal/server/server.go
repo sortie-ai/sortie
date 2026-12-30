@@ -724,8 +724,12 @@ func (s *Server) Handler() http.Handler {
 
 // ListenAndServe starts the HTTP listener. Blocks until the server is
 // shut down or an unrecoverable error occurs. Returns
-// [http.ErrServerClosed] on graceful shutdown.
+// [http.ErrServerClosed] on graceful shutdown. It speaks TLS alone when
+// [Params.GetCertificate] is set.
 func (s *Server) ListenAndServe() error {
+	if s.servesTLS {
+		return s.httpServer.ListenAndServeTLS("", "")
+	}
 	return s.httpServer.ListenAndServe()
 }
 
