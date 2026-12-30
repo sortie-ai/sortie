@@ -47,6 +47,12 @@ Sortie shows the token only once. The client sends it as `Authorization: Bearer 
 
 A client on this machine that uses `localhost:7678` can send its token over plain HTTP. A token sent from another container needs HTTPS, either from `server.tls` or from a proxy that is listed in `server.trusted_proxies` and sends `X-Forwarded-Proto: https`. Without it, Sortie answers `403` with the error code `insecure_transport`. On a network that you trust, you can instead set `server.allow_insecure_transport: true` in `WORKFLOW.md` and restart the container.
 
+With `server.tls` set, the port speaks HTTPS alone, and the health check built into these images marks the container unhealthy. Replace it with this option of `docker run`:
+
+```sh
+--health-cmd 'wget -qO /dev/null --no-check-certificate https://localhost:7678/readyz || exit 1'
+```
+
 ## Available examples
 
 The agent kind and `agent.command` come from the mounted `WORKFLOW.md`, so one image serves every kind its agent speaks. Each command links to the sample workflow that uses it.
