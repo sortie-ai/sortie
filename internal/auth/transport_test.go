@@ -71,6 +71,8 @@ func TestChainTransportDecision(t *testing.T) {
 		{name: "listed headers that differ over TLS", peer: proxy, host: public, tls: true, header: http.Header{"X-Forwarded-Proto": {"https"}, "Forwarded": {"proto=http"}}, wantReport: reportOther, wantCookie: secured},
 		{name: "listed two schemes in one line", peer: proxy, host: public, header: forwardedProto("https,http"), wantReport: reportOther, wantCookie: secured},
 		{name: "listed unclosed quote with opt-out", optOut: true, peer: proxy, host: public, tls: true, header: forwarded(`for="192.0.2.1;proto=https`), wantReport: reportOther, wantAccepted: true, wantCookie: plain},
+		{name: "listed parameter without a name", peer: proxy, host: public, header: forwarded("proto=https;=http"), wantReport: reportOther, wantCookie: secured},
+		{name: "listed parameter without a value", peer: proxy, host: public, header: forwarded("proto=https;for="), wantReport: reportOther, wantCookie: secured},
 		{name: "listed proto inside quotes over TLS", peer: proxy, host: public, tls: true, header: forwarded(`for="192.0.2.1;proto=https"`), wantReport: reportNone, wantAccepted: true, wantCookie: secured},
 		{name: "listed empty header", peer: proxy, host: public, header: forwardedProto(""), wantReport: reportNone, wantCookie: secured},
 		{name: "unlisted reports https", host: public, header: forwardedProto("https"), wantReport: reportHTTPS, wantCookie: secured},

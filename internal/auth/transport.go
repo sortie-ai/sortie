@@ -163,7 +163,7 @@ func forwardedProtos(line string) (protos []string, wellFormed bool) {
 
 		name := trimBlanks(rest[:end])
 		value, after, ok := cutForwardedValue(rest[end+1:])
-		if !ok {
+		if !ok || name == "" {
 			return protos, false
 		}
 		if strings.EqualFold(name, "proto") {
@@ -186,7 +186,7 @@ func cutForwardedValue(s string) (value, rest string, ok bool) {
 		end = len(s)
 	}
 	value = trimBlanks(s[:end])
-	return value, s[end:], !strings.Contains(value, `"`)
+	return value, s[end:], value != "" && !strings.Contains(value, `"`)
 }
 
 func cutQuotedString(afterQuote string) (value, rest string, closed bool) {
