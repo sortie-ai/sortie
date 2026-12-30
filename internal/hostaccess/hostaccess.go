@@ -105,5 +105,10 @@ func prepare(root *os.Root, databaseFile string) error {
 	if err := workspacekit.ReplaceFile(root, gitignoreName, []byte("*\n")); err != nil {
 		return fmt.Errorf("write %s: %w", gitignoreName, err)
 	}
-	return nil
+	gitignore, err := workspacekit.OpenPlainFile(root, gitignoreName, os.O_RDONLY)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", gitignoreName, err)
+	}
+	defer gitignore.Close() //nolint:errcheck // only its owner is changed
+	return giveToDatabaseOwner(gitignore, databaseFile)
 }
