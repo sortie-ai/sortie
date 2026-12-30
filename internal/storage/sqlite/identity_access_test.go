@@ -150,11 +150,20 @@ func TestIdentityAccessEnds(t *testing.T) {
 	assertSessionFound(t, s, "live", now, true)
 
 	tables := auditDump(ctx, t, s)
-	if err := s.TouchAuthSession(ctx, identityHash("signed-out"), now); err != nil {
+	if err := s.TouchAuthSession(ctx, identityHash("signed-out"), now, now); err != nil {
 		t.Errorf("TouchAuthSession(deleted session) = %v, want nil", err)
 	}
 	if got := auditDump(ctx, t, s); !slices.Equal(got, tables) {
 		t.Errorf("tables after TouchAuthSession(deleted session) = %q, want %q", got, tables)
+	}
+	for _, overlap := range []time.Duration{0, time.Second} {
+		at := now.Add(overlap)
+		if err := s.TouchAuthSession(ctx, identityHash("live"), at, at.Add(-5*time.Minute)); err != nil {
+			t.Fatalf("TouchAuthSession(live, %v) = %v, want nil", at, err)
+		}
+	}
+	if got, _, err := s.GetAuthSession(ctx, identityHash("live"), now); err != nil || !got.LastUsedAt.Equal(now) {
+		t.Errorf("LastUsedAt after overlapping touches = %v, %v, want %v, nil", got.LastUsedAt, err, now)
 	}
 
 	reset := storeAccessLink(t, s, storage.PurposeReset, user, "reset-used")

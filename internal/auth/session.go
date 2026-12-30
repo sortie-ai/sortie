@@ -154,7 +154,7 @@ func (c *Chain) touch(ctx context.Context, idHash [sha256.Size]byte, session sto
 	}
 	writeCtx, cancel := context.WithTimeout(ctx, touchTimeout)
 	defer cancel()
-	if err := c.touches.TouchAuthSession(writeCtx, idHash, now); err != nil {
+	if err := c.touches.TouchAuthSession(writeCtx, idHash, now, now.Add(-touchInterval)); err != nil {
 		c.logger.WarnContext(ctx, "failed to record session use",
 			slog.String("principal_id", session.PrincipalID),
 			slog.String("auth_method", session.Method),

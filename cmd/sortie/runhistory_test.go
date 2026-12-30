@@ -40,7 +40,7 @@ func (legacyStates) ListRoleBindings(context.Context, string) ([]storage.RoleBin
 	return nil, nil
 }
 
-func (legacyStates) TouchAuthSession(context.Context, [sha256.Size]byte, time.Time) error {
+func (legacyStates) TouchAuthSession(context.Context, [sha256.Size]byte, time.Time, time.Time) error {
 	return nil
 }
 

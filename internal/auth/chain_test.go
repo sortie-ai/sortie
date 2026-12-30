@@ -35,7 +35,7 @@ func (stubStates) ListRoleBindings(context.Context, string) ([]storage.RoleBindi
 	return nil, nil
 }
 
-func (stubStates) TouchAuthSession(context.Context, [sha256.Size]byte, time.Time) error {
+func (stubStates) TouchAuthSession(context.Context, [sha256.Size]byte, time.Time, time.Time) error {
 	return nil
 }
 

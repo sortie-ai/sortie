@@ -37,7 +37,7 @@ type IdentityReader interface {
 // SessionToucher records the use of a session, with the contract of
 // [storage.AuthSessionStore].
 type SessionToucher interface {
-	TouchAuthSession(ctx context.Context, idHash [sha256.Size]byte, at time.Time) error
+	TouchAuthSession(ctx context.Context, idHash [sha256.Size]byte, at, unusedSince time.Time) error
 }
 
 // Settings is what the configuration contributes to a [Chain].

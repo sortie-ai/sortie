@@ -112,15 +112,14 @@ func (s *Store) GetAuthSession(ctx context.Context, idHash [sha256.Size]byte, no
 }
 
 // TouchAuthSession implements [storage.AuthSessionStore].
-func (s *Store) TouchAuthSession(ctx context.Context, idHash [sha256.Size]byte, at time.Time) error {
-	if at.IsZero() {
+func (s *Store) TouchAuthSession(ctx context.Context, idHash [sha256.Size]byte, at, unusedSince time.Time) error {
+	if at.IsZero() || unusedSince.IsZero() {
 		return errors.New("touch auth session: zero time")
 	}
 
-	used := identityTime(at)
 	if _, err := s.db.ExecContext(ctx,
-		`UPDATE auth_sessions SET last_used_at = ? WHERE id_hash = ? AND last_used_at < ?`,
-		used, hex.EncodeToString(idHash[:]), used,
+		`UPDATE auth_sessions SET last_used_at = ? WHERE id_hash = ? AND last_used_at <= ?`,
+		identityTime(at), hex.EncodeToString(idHash[:]), identityTime(unusedSince),
 	); err != nil {
 		return fmt.Errorf("touch auth session: %w", err)
 	}
