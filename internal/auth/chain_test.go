@@ -3,6 +3,7 @@ package auth
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,8 +12,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sortie-ai/sortie/internal/storage"
+	"github.com/sortie-ai/sortie/internal/waittest"
 )
 
 type stubStates struct {
@@ -22,6 +25,38 @@ type stubStates struct {
 
 func (s stubStates) GetAuthState(context.Context) (storage.AuthState, error) {
 	return s.state, s.err
+}
+
+func (stubStates) GetAuthSession(context.Context, [sha256.Size]byte, time.Time) (storage.AuthSession, bool, error) {
+	return storage.AuthSession{}, false, nil
+}
+
+func (stubStates) ListRoleBindings(context.Context, string) ([]storage.RoleBinding, error) {
+	return nil, nil
+}
+
+func (stubStates) TouchAuthSession(context.Context, [sha256.Size]byte, time.Time) error {
+	return nil
+}
+
+type countingStates struct {
+	stubStates
+	reads int
+}
+
+func (s *countingStates) GetAuthState(ctx context.Context) (storage.AuthState, error) {
+	s.reads++
+	return s.stubStates.GetAuthState(ctx)
+}
+
+func (s *countingStates) GetAuthSession(ctx context.Context, idHash [sha256.Size]byte, now time.Time) (storage.AuthSession, bool, error) {
+	s.reads++
+	return s.stubStates.GetAuthSession(ctx, idHash, now)
+}
+
+func (s *countingStates) ListRoleBindings(ctx context.Context, principalID string) ([]storage.RoleBinding, error) {
+	s.reads++
+	return s.stubStates.ListRoleBindings(ctx, principalID)
 }
 
 func requestFor(host string) *http.Request {
@@ -119,7 +154,8 @@ func TestChainResolve(t *testing.T) {
 
 					settings := cfg.settings
 					settings.Hosts = []string{"sortie.example.com"}
-					chain := NewChain(stubStates{state: cfg.state}, settings, slog.New(slog.DiscardHandler))
+					states := stubStates{state: cfg.state}
+					chain := NewChain(states, states, settings, slog.New(slog.DiscardHandler))
 					byAccess := cfg.required
 					if access == AllowAnyoneWhileOff {
 						byAccess = cfg.whileOff
@@ -137,7 +173,7 @@ func TestChainResolve(t *testing.T) {
 						r.RemoteAddr = h.peer
 					}
 
-					got, err := chain.Resolve(r, access)
+					got, _, err := chain.Resolve(r, access, false)
 
 					if got != want.principal || !errors.Is(err, want.err) {
 						t.Errorf("Resolve(Host %q, access %d) = %+v, %v, want %+v, %v", h.host, access, got, err, want.principal, want.err)
@@ -168,13 +204,14 @@ func TestChainResolveCredentialAuthenticator(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			chain := NewChain(stubStates{state: storage.AuthState{Mode: storage.AuthModeOff}}, Settings{}, slog.New(slog.DiscardHandler))
-			standIn := func(*http.Request, Access, storage.AuthState) (Principal, bool, error) {
+			states := stubStates{state: storage.AuthState{Mode: storage.AuthModeOff}}
+			chain := NewChain(states, states, Settings{}, slog.New(slog.DiscardHandler))
+			standIn := func(*http.Request, Access, storage.AuthState, bool) (Principal, bool, error) {
 				return tt.answer, true, tt.failure
 			}
 			chain.authenticators = append([]authenticator{standIn}, chain.authenticators...)
 
-			got, err := chain.Resolve(requestFor(tt.host), tt.access)
+			got, _, err := chain.Resolve(requestFor(tt.host), tt.access, false)
 
 			if got != tt.answer || !errors.Is(err, tt.failure) {
 				t.Errorf("Resolve(Host %q, access %d) = %+v, %v, want %+v, %v", tt.host, tt.access, got, err, tt.answer, tt.failure)
@@ -216,7 +253,7 @@ func TestChainWarnAtStart(t *testing.T) {
 			t.Parallel()
 
 			var logs bytes.Buffer
-			chain := NewChain(tt.states, tt.settings, slog.New(slog.NewTextHandler(&logs, nil)))
+			chain := NewChain(tt.states, tt.states, tt.settings, slog.New(slog.NewTextHandler(&logs, nil)))
 
 			err := chain.WarnAtStart(t.Context(), &net.TCPAddr{IP: net.ParseIP(tt.listener), Port: 7678})
 
@@ -227,5 +264,68 @@ func TestChainWarnAtStart(t *testing.T) {
 				t.Errorf("WarnAtStart(%s) logged %d Warn records, want %d", tt.listener, got, tt.wantWarns)
 			}
 		})
+	}
+}
+
+func TestSessionIdleTimeout(t *testing.T) {
+	t.Parallel()
+
+	served := Principal{ID: "ada-id", Role: RoleAdmin, Method: "password"}
+	tests := []struct {
+		name      string
+		automatic bool
+		later     time.Duration
+		want      Principal
+		wantErr   error
+	}{
+		{"only automatic requests", true, 12 * time.Hour, Principal{}, ErrCredentialRequired},
+		{"another request", false, 13 * time.Hour, served, nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			store := newAdminStore(t)
+			session := storage.AuthSession{
+				IDHash:      sha256.Sum256([]byte("session-id")),
+				PrincipalID: "ada-id",
+				Method:      "password",
+				CreatedAt:   accountsEpoch,
+				LastUsedAt:  accountsEpoch,
+				ExpiresAt:   accountsEpoch.Add(7 * 24 * time.Hour),
+			}
+			if err := store.CreateAuthSession(waittest.Context(t), session, libargon2Hash, [sha256.Size]byte{}); err != nil {
+				t.Fatalf("CreateAuthSession(ada) = %v, want nil", err)
+			}
+			chain := NewChain(store, store, Settings{}, slog.New(slog.DiscardHandler))
+			r := requestFor("localhost:7678")
+			r.AddCookie(&http.Cookie{Name: "sortie_session_7678", Value: "session-id"})
+
+			chain.now = func() time.Time { return accountsEpoch.Add(11 * time.Hour) }
+			first, _, firstErr := chain.Resolve(r, RequireViewer, tt.automatic)
+			chain.now = func() time.Time { return accountsEpoch.Add(tt.later) }
+			got, _, err := chain.Resolve(r, RequireViewer, tt.automatic)
+
+			if first != served || firstErr != nil {
+				t.Errorf("Resolve(automatic %t) at 11h = %+v, %v, want %+v, nil", tt.automatic, first, firstErr, served)
+			}
+			if got != tt.want || !errors.Is(err, tt.wantErr) {
+				t.Errorf("Resolve(automatic %t) at %v = %+v, %v, want %+v, %v", tt.automatic, tt.later, got, err, tt.want, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestSessionUnreadWithoutCookie(t *testing.T) {
+	t.Parallel()
+
+	states := &countingStates{}
+	chain := NewChain(states, states, Settings{}, slog.New(slog.DiscardHandler))
+
+	_, _, err := chain.Resolve(requestFor("localhost:7678"), AllowAnyone, false)
+
+	if err != nil || states.reads != 0 {
+		t.Errorf("Resolve(no cookie, AllowAnyone) = %v with %d store reads, want nil with 0", err, states.reads)
 	}
 }

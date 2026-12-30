@@ -14,6 +14,7 @@ type apiRoute struct {
 	summary     string
 	description string
 	method      string
+	requestBody reflect.Type
 	query       []string
 	headers     []string
 	params      map[string]apiParam // keyed by query parameter or request header name
@@ -31,7 +32,7 @@ type apiParam struct {
 
 type apiResponse struct {
 	status int
-	body   reflect.Type // the application/json body; nil for a stream
+	body   reflect.Type // the application/json body; nil for a stream or an empty response
 	events []apiEvent   // the text/event-stream frames; nil for a JSON body
 }
 
@@ -117,11 +118,17 @@ const (
 	tagRuns    = "Run history"
 	tagUsage   = "Statistics and prices"
 	tagActions = "Operator actions"
+	tagSignIn  = "Sign-in"
+	tagUsers   = "Users"
 	tagHealth  = "Health probes"
 )
 
 // apiTags lists the groups in the order a viewer shows them.
-var apiTags = []string{tagState, tagRuns, tagUsage, tagActions, tagHealth}
+var apiTags = []string{tagState, tagRuns, tagUsage, tagActions, tagSignIn, tagUsers, tagHealth}
+
+const linkTerms = "The link works once, expires after 24 hours, and replaces the unused link of that user. Sortie does not send it. `409` means that the user is disabled. " +
+	"`link` starts with the scheme and host of `server.public_url`. Without that setting it is a path on the address people use to reach Sortie. " +
+	"`{id}` is the `id` of a user from `GET /api/v1/users`."
 
 var apiRoutes = []apiRoute{
 	{
@@ -281,6 +288,103 @@ var apiRoutes = []apiRoute{
 				{name: "reset", data: reflect.TypeFor[runResetFrame]()},
 			}}},
 			errorResponses(http.StatusBadRequest),
+		),
+	},
+	{
+		pattern:     "/api/v1/auth/sign-in",
+		tag:         tagSignIn,
+		summary:     "Sign in",
+		description: "Starts a session and sets the session cookie. A successful sign-in ends the session the browser already holds. Every refused try gets `401` with one code, `sign_in_refused`, whatever the reason. After several failures in a row, every try for that user is refused for up to 5 minutes. `503` with the code `sign_in_busy` means that too many sign-ins run at once, and `Retry-After` says when to try again.",
+		method:      http.MethodPost,
+		requestBody: reflect.TypeFor[signInRequest](),
+		responses: slices.Concat(
+			jsonResponses(nil, http.StatusNoContent),
+			errorResponses(http.StatusUnauthorized, http.StatusServiceUnavailable),
+		),
+	},
+	{
+		pattern:     "/api/v1/auth/exchange",
+		tag:         tagSignIn,
+		summary:     "Set a password with a link",
+		description: "Spends an invite or reset link, sets the password of its user, ends that user's earlier sessions, and starts a new one. `token` is the part of the link after `#`. A password has 15 to 256 characters. `401` means that the link was used, was replaced, or has expired. After `400` or `503` the link still works. After `500` with the code `session_not_started` the password is set, so sign in with it.",
+		method:      http.MethodPost,
+		requestBody: reflect.TypeFor[exchangeRequest](),
+		responses: slices.Concat(
+			jsonResponses(nil, http.StatusNoContent),
+			errorResponses(http.StatusBadRequest, http.StatusUnauthorized, http.StatusInternalServerError, http.StatusServiceUnavailable),
+		),
+	},
+	{
+		pattern:     "/api/v1/auth/sign-out",
+		tag:         tagSignIn,
+		summary:     "Sign out",
+		description: "Ends the session of the cookie sent with the request and clears the cookie. Any caller with a credential may sign out, with or without a role.",
+		method:      http.MethodPost,
+		responses:   jsonResponses(nil, http.StatusNoContent),
+	},
+	{
+		pattern:     "/api/v1/users",
+		tag:         tagUsers,
+		summary:     "List users",
+		description: "Returns every user, disabled ones included, ordered by name without regard to letter case. `role` is `null` for a user who holds none.",
+		method:      http.MethodGet,
+		responses:   jsonResponses(reflect.TypeFor[usersResponse](), http.StatusOK),
+	},
+	{
+		pattern:     "/api/v1/users",
+		tag:         tagUsers,
+		summary:     "Create a user",
+		description: "Creates a user with a role and no password. Issue an invite link to let the person set one. A name has 1 to 254 characters from `A-Z`, `a-z`, `0-9`, and `._@+-`, starts with a letter or a digit, and is not `host`, `network`, `sortie`, or `system`. `409` means that the name is taken: letter case does not distinguish names, and a disabled user keeps its name.",
+		method:      http.MethodPost,
+		requestBody: reflect.TypeFor[createUserRequest](),
+		responses: slices.Concat(
+			jsonResponses(reflect.TypeFor[userResponse](), http.StatusCreated),
+			errorResponses(http.StatusBadRequest, http.StatusConflict),
+		),
+	},
+	{
+		pattern:     "/api/v1/users/{id}/role",
+		tag:         tagUsers,
+		summary:     "Change a user's role",
+		description: "Gives the user the role named in `role`, which applies from the user's next request. `409` means that the user is disabled, or that the change would leave no administrator. `{id}` is the `id` of a user from `GET /api/v1/users`.",
+		method:      http.MethodPost,
+		requestBody: reflect.TypeFor[changeRoleRequest](),
+		responses: slices.Concat(
+			jsonResponses(nil, http.StatusNoContent),
+			errorResponses(http.StatusBadRequest, http.StatusNotFound, http.StatusConflict),
+		),
+	},
+	{
+		pattern:     "/api/v1/users/{id}/invite",
+		tag:         tagUsers,
+		summary:     "Issue an invite link",
+		description: "Returns a link with which the user sets a password. " + linkTerms,
+		method:      http.MethodPost,
+		responses: slices.Concat(
+			jsonResponses(reflect.TypeFor[linkResponse](), http.StatusCreated),
+			errorResponses(http.StatusNotFound, http.StatusConflict),
+		),
+	},
+	{
+		pattern:     "/api/v1/users/{id}/reset",
+		tag:         tagUsers,
+		summary:     "Issue a password reset link",
+		description: "Returns a link with which the user sets a new password, even while failed sign-ins make the user wait. The old password and the open sessions last until the link is used. " + linkTerms,
+		method:      http.MethodPost,
+		responses: slices.Concat(
+			jsonResponses(reflect.TypeFor[linkResponse](), http.StatusCreated),
+			errorResponses(http.StatusNotFound, http.StatusConflict),
+		),
+	},
+	{
+		pattern:     "/api/v1/users/{id}/disable",
+		tag:         tagUsers,
+		summary:     "Disable a user",
+		description: "Disables the user for good and ends the user's sessions and links. Disabling a disabled user changes nothing. `409` means that the user is the only administrator. `{id}` is the `id` of a user from `GET /api/v1/users`.",
+		method:      http.MethodPost,
+		responses: slices.Concat(
+			jsonResponses(nil, http.StatusNoContent),
+			errorResponses(http.StatusNotFound, http.StatusConflict),
 		),
 	},
 	{

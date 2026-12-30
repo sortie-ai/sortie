@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"errors"
@@ -135,7 +136,13 @@ func TestIdentityAuditTrail(t *testing.T) {
 	}
 	create := func(id, kind, name string, identities []storage.ExternalIdentity, by storage.Attribution) func(time.Time) error {
 		return func(at time.Time) error {
-			return s.CreatePrincipal(ctx, storage.Principal{ID: id, Kind: kind, Name: name}, identities, at, by)
+			return s.CreatePrincipal(ctx, storage.Principal{ID: id, Kind: kind, Name: name}, "", identities, at, by)
+		}
+	}
+	createWithRole := func(id, name, role string, by storage.Attribution) func(time.Time) error {
+		return func(at time.Time) error {
+			principal := storage.Principal{ID: id, Kind: storage.PrincipalUser, Name: name}
+			return s.CreatePrincipal(ctx, principal, role, nil, at, by)
 		}
 	}
 	bind := func(id, scope, role string, by storage.Attribution) func(time.Time) error {
@@ -161,7 +168,13 @@ func TestIdentityAuditTrail(t *testing.T) {
 	signIn := func(label, passwordHash string) func(time.Time) error {
 		return func(at time.Time) error {
 			session := storage.AuthSession{IDHash: secretHash(label), PrincipalID: userID, CreatedAt: at, ExpiresAt: at.Add(time.Hour)}
-			return s.CreateAuthSession(ctx, session, passwordHash)
+			return s.CreateAuthSession(ctx, session, passwordHash, [sha256.Size]byte{})
+		}
+	}
+	signInOver := func(label, replaced string, lifetime time.Duration) func(time.Time) error {
+		return func(at time.Time) error {
+			session := storage.AuthSession{IDHash: secretHash(label), PrincipalID: userID, CreatedAt: at, ExpiresAt: at.Add(lifetime)}
+			return s.CreateAuthSession(ctx, session, argonHash(password), secretHash(replaced))
 		}
 	}
 	signOut := func(at time.Time) error {
@@ -197,6 +210,7 @@ func TestIdentityAuditTrail(t *testing.T) {
 			want: auditWant(storage.HostPrincipalID, storage.AuditPrincipalCreated, serviceID, "", "")},
 		{name: "create with a bad name", call: create("p-bad", storage.PrincipalUser, "Zqx bad name", nil, host), wantErr: storage.ErrPrincipalName},
 		{name: "bind admin before setup", call: bind(serviceID, storage.RootScopeID, storage.RoleAdmin, host), wantErr: storage.ErrSetupRequired},
+		{name: "create admin before setup", call: createWithRole("p-early", "Zqx-Early", storage.RoleAdmin, host), wantErr: storage.ErrSetupRequired},
 		{name: "store first setup token without actor", call: offer(storage.PurposeSetup, "", "setup-1", storage.Attribution{}), silentChange: true},
 		{name: "store setup token by host", call: offer(storage.PurposeSetup, "", "setup-2", host),
 			want: auditWant(storage.HostPrincipalID, storage.AuditSingleUseTokenIssued, "", "", storage.PurposeSetup)},
@@ -207,6 +221,8 @@ func TestIdentityAuditTrail(t *testing.T) {
 		{name: "store a setup token after setup", call: offer(storage.PurposeSetup, "", "setup-3", host), wantErr: storage.ErrSetupComplete},
 		{name: "create user with identity", call: create(userID, storage.PrincipalUser, userName, identity, byAdmin),
 			want: auditWant(adminID, storage.AuditPrincipalCreated, userID, "", "")},
+		{name: "create user with a role", call: createWithRole("p-three", "Zqx-Viewer", storage.RoleViewer, byAdmin),
+			want: auditWant(adminID, storage.AuditPrincipalCreated, "p-three", storage.RootScopeID, storage.RoleViewer)},
 		{name: "create with a linked identity", call: create("p-twin", storage.PrincipalUser, "Zqx-Twin", identity, byAdmin), wantErr: storage.ErrIdentityLinked},
 		{name: "create with a taken name", call: create("p-twin", storage.PrincipalUser, strings.ToUpper(userName), nil, byAdmin), wantErr: storage.ErrNameTaken},
 		{name: "create without actor", call: create("p-anon", storage.PrincipalUser, "Zqx-Anon", nil, storage.Attribution{}), wantAnyErr: true},
@@ -244,6 +260,10 @@ func TestIdentityAuditTrail(t *testing.T) {
 		{name: "revoke", call: revoke(userID), want: auditWant(userID, storage.AuditAPITokenRevoked, userID, "tok-1", "")},
 		{name: "revoke again", call: revoke(userID)},
 		{name: "sign in again", call: signIn("session-2", argonHash(password)),
+			want: auditWant(userID, storage.AuditSignedIn, userID, "", "")},
+		{name: "sign in briefly", call: signInOver("session-brief", "none", time.Second),
+			want: auditWant(userID, storage.AuditSignedIn, userID, "", "")},
+		{name: "sign in over a replaced and an expired session", call: signInOver("session-3", "session-2", time.Hour),
 			want: auditWant(userID, storage.AuditSignedIn, userID, "", "")},
 		{name: "create second API token", call: createToken("tok-2"),
 			want: auditWant(userID, storage.AuditAPITokenCreated, userID, "tok-2", "")},

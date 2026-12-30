@@ -1,0 +1,523 @@
+package server
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"log/slog"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sortie-ai/sortie/internal/auth"
+	"github.com/sortie-ai/sortie/internal/orchestrator"
+	"github.com/sortie-ai/sortie/internal/storage"
+	"github.com/sortie-ai/sortie/internal/storage/sqlite"
+)
+
+const (
+	identityAdminID   = "id-admin"
+	identityAdminName = "ada.lovelace"
+	identityHost      = "localhost:8080"
+	identityCookieKey = "sortie_session_8080"
+	identityPassword  = "correct horse battery staple"
+	identityHash      = "$argon2id$v=19$m=19456,t=2,p=1$c2l4dGVlbiBieXRlIHNsdA$k81ovk8fkH1PorA/36zCkEKia28tQyMQYijfaS5RQy4"
+)
+
+var identityUserRoutes = []string{
+	"GET /api/v1/users", "POST /api/v1/users", "POST /api/v1/users/x/role",
+	"POST /api/v1/users/x/invite", "POST /api/v1/users/x/reset", "POST /api/v1/users/x/disable",
+}
+
+type identityFixture struct {
+	path    string
+	store   *sqlite.Store
+	handler http.Handler
+}
+
+func identityNewStore(t *testing.T, logger *slog.Logger) identityFixture {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "sortie.db")
+	store, err := sqlite.Open(t.Context(), path)
+	if err != nil {
+		t.Fatalf("sqlite.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.Migrate(t.Context()); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	reads, err := sqlite.OpenReadOnly(t.Context(), path)
+	if err != nil {
+		t.Fatalf("sqlite.OpenReadOnly: %v", err)
+	}
+	t.Cleanup(func() { _ = reads.Close() })
+	srv := New(Params{
+		Auth:       auth.NewChain(reads, store, auth.Settings{}, logger),
+		Accounts:   auth.NewAccounts(reads, store, ""),
+		SnapshotFn: fixedSnapshot(orchestrator.RuntimeSnapshotResult{}),
+		RefreshFn:  acceptingRefresh(),
+		Logger:     logger,
+	})
+	return identityFixture{path: path, store: store, handler: srv.Handler()}
+}
+
+func identitySeeded(t *testing.T, logger *slog.Logger) identityFixture {
+	t.Helper()
+	f := identityNewStore(t, logger)
+	f.token(t, storage.PurposeSetup, "setup", "", time.Time{})
+	admin := storage.Principal{ID: identityAdminID, Name: identityAdminName}
+	identityMust(t, f.store.ExchangeSetupToken(t.Context(), sha256.Sum256([]byte("setup")), admin, identityHash, time.Now()))
+	return f
+}
+
+func identityMust(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("test setup or read-back: %v", err)
+	}
+}
+
+func (f identityFixture) token(t *testing.T, purpose, value, owner string, expiresAt time.Time) {
+	t.Helper()
+	by := storage.Attribution{}
+	if owner != "" {
+		by.Actor = identityAdminID
+	}
+	stored := storage.SingleUseToken{Hash: sha256.Sum256([]byte(value)), Purpose: purpose, PrincipalID: owner, ExpiresAt: expiresAt}
+	identityMust(t, f.store.ReplaceSingleUseToken(t.Context(), stored, time.Now(), by))
+}
+
+func (f identityFixture) user(t *testing.T, name string) {
+	t.Helper()
+	p := storage.Principal{ID: "id-" + name, Kind: storage.PrincipalUser, Name: name}
+	identityMust(t, f.store.CreatePrincipal(t.Context(), p, storage.RoleViewer, nil, time.Now(), storage.Attribution{Actor: identityAdminID}))
+}
+
+func (f identityFixture) password(t *testing.T, name string) {
+	t.Helper()
+	f.token(t, storage.PurposeInvite, "seed-"+name, "id-"+name, time.Now().Add(time.Hour))
+	_, err := f.store.ExchangeInvite(t.Context(), sha256.Sum256([]byte("seed-"+name)), identityHash, time.Now())
+	identityMust(t, err)
+}
+
+func (f identityFixture) session(t *testing.T, sessionID, userID, method string, lastUsed time.Time) *http.Cookie {
+	t.Helper()
+	s := storage.AuthSession{IDHash: sha256.Sum256([]byte(sessionID)), PrincipalID: userID, Method: method,
+		CreatedAt: lastUsed, LastUsedAt: lastUsed, ExpiresAt: time.Now().Add(24 * time.Hour)}
+	identityMust(t, f.store.CreateAuthSession(t.Context(), s, "", [sha256.Size]byte{}))
+	return &http.Cookie{Name: identityCookieKey, Value: sessionID}
+}
+
+func identityRequest(t *testing.T, route, body string, cookies ...*http.Cookie) *http.Request {
+	t.Helper()
+	method, path, _ := strings.Cut(route, " ")
+	r := httptest.NewRequestWithContext(t.Context(), method, path, strings.NewReader(body))
+	r.Host, r.RemoteAddr = identityHost, loopbackPeer
+	if body != "" {
+		r.Header.Set("Content-Type", "application/json")
+	}
+	for _, c := range cookies {
+		r.AddCookie(c)
+	}
+	return r
+}
+
+func identityBody(members ...string) string {
+	pairs := make([]string, 0, len(members)/2)
+	for i := 0; i < len(members); i += 2 {
+		pairs = append(pairs, strconv.Quote(members[i])+":"+strconv.Quote(members[i+1]))
+	}
+	return "{" + strings.Join(pairs, ",") + "}"
+}
+
+func (f identityFixture) expect(t *testing.T, r *http.Request, status int, code string) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := serveRequest(f.handler, r)
+	var body errorResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	if rec.Code != status || body.Error.Code != code {
+		t.Errorf("%s %s Host %q = %d %q, want %d %q", r.Method, r.URL.Path, r.Host, rec.Code, rec.Body, status, code)
+	}
+	if got := rec.Header().Get("WWW-Authenticate"); status == http.StatusUnauthorized && got != `Bearer realm="sortie"` {
+		t.Errorf("%s %s WWW-Authenticate = %q, want the bearer challenge", r.Method, r.URL.Path, got)
+	}
+	return rec
+}
+
+func (f identityFixture) call(t *testing.T, route, body string, status int, code string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+	t.Helper()
+	return f.expect(t, identityRequest(t, route, body, cookies...), status, code)
+}
+
+func (f identityFixture) exchange(t *testing.T, token, password string, status int, code string) *httptest.ResponseRecorder {
+	t.Helper()
+	return f.call(t, "POST /api/v1/auth/exchange", identityBody("token", token, "password", password), status, code)
+}
+
+func identityCookie(t *testing.T, rec *httptest.ResponseRecorder) *http.Cookie {
+	t.Helper()
+	cookies := rec.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatalf("Set-Cookie = %q, want one cookie", rec.Header().Values("Set-Cookie"))
+	}
+	return cookies[0]
+}
+
+func identityAssertCookie(t *testing.T, c *http.Cookie, name string, secure, cleared bool) {
+	t.Helper()
+	deletedByBrowser := c.MaxAge < 0
+	if c.Name != name || c.Secure != secure || c.Path != "/" || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode ||
+		c.Domain != "" || c.RawExpires != "" || (c.Value == "") != cleared || deletedByBrowser != cleared || c.MaxAge > 0 {
+		t.Errorf("Set-Cookie = %q, want name %q, Secure %t, cleared %t, Path=/, HttpOnly, SameSite=Strict", c.Raw, name, secure, cleared)
+	}
+}
+
+func (f identityFixture) signIn(t *testing.T, name, password string, cookies ...*http.Cookie) *http.Cookie {
+	t.Helper()
+	body := identityBody("name", name, "password", password)
+	return identityCookie(t, f.call(t, "POST /api/v1/auth/sign-in", body, http.StatusNoContent, "", cookies...))
+}
+
+func (f identityFixture) link(t *testing.T, admin *http.Cookie, userID, kind string) string {
+	t.Helper()
+	rec := f.call(t, "POST /api/v1/users/"+userID+"/"+kind, "", http.StatusCreated, "", admin)
+	var body linkResponse
+	identityMust(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	token, ok := strings.CutPrefix(body.Link, "/ui/"+kind+"#")
+	if !ok || token == "" {
+		t.Fatalf("link = %q, want /ui/%s#<token>", body.Link, kind)
+	}
+	return token
+}
+
+func (f identityFixture) createUser(t *testing.T, admin *http.Cookie, name string) string {
+	t.Helper()
+	rec := f.call(t, "POST /api/v1/users", identityBody("name", name, "role", "viewer"), http.StatusCreated, "", admin)
+	var created userResponse
+	identityMust(t, json.Unmarshal(rec.Body.Bytes(), &created))
+	return created.ID
+}
+
+func TestIdentitySignIn(t *testing.T) {
+	t.Parallel()
+
+	f := identitySeeded(t, slog.New(slog.DiscardHandler))
+
+	for _, tt := range []struct {
+		host, cookie string
+		secure       bool
+	}{
+		{identityHost, identityCookieKey, false},
+		{"[::1]:7678", "sortie_session_7678", false},
+		{"sortie.example.com", "__Host-sortie_session_443", true},
+	} {
+		r := identityRequest(t, "POST /api/v1/auth/sign-in", identityBody("name", identityAdminName, "password", identityPassword))
+		r.Host = tt.host
+		cookie := identityCookie(t, f.expect(t, r, http.StatusNoContent, ""))
+		identityAssertCookie(t, cookie, tt.cookie, tt.secure, false)
+		read := identityRequest(t, "GET /api/v1/state", "", cookie)
+		read.Host = tt.host
+		f.expect(t, read, http.StatusOK, "")
+	}
+
+	first := f.signIn(t, identityAdminName, identityPassword)
+	second := f.signIn(t, identityAdminName, identityPassword, first)
+	if first.Value == second.Value {
+		t.Errorf("second sign-in kept the session identifier %q", second.Value)
+	}
+	f.call(t, "GET /api/v1/state", "", http.StatusUnauthorized, "authentication_required", first)
+	f.call(t, "GET /api/v1/state", "", http.StatusOK, "", second)
+
+	for _, name := range []string{"dora", "nina", "walt"} {
+		f.user(t, name)
+	}
+	f.password(t, "dora")
+	f.password(t, "walt")
+	identityMust(t, f.store.DisablePrincipal(t.Context(), "id-dora", time.Now(), storage.Attribution{Actor: identityAdminID}))
+	for failures := range 12 {
+		_, err := f.store.CountFailedSignIn(t.Context(), "id-walt", failures, time.Now())
+		identityMust(t, err)
+	}
+	var want *httptest.ResponseRecorder
+	for _, refused := range [][2]string{
+		{"not a name", identityPassword}, {"nobody", identityPassword}, {identityAdminName, "a wrong password entirely"},
+		{"dora", identityPassword}, {"nina", identityPassword}, {"walt", identityPassword},
+	} {
+		body := identityBody("name", refused[0], "password", refused[1])
+		got := f.call(t, "POST /api/v1/auth/sign-in", body, http.StatusUnauthorized, "sign_in_refused")
+		if want == nil {
+			want = got
+		}
+		if got.Body.String() != want.Body.String() || !maps.EqualFunc(got.Header(), want.Header(), slices.Equal) {
+			t.Errorf("sign-in of %q = %v %q, want %v %q", refused[0], got.Header(), got.Body, want.Header(), want.Body)
+		}
+	}
+
+	session := func(id, method string, idle time.Duration) *http.Cookie {
+		return f.session(t, id, identityAdminID, method, time.Now().Add(-idle))
+	}
+	for _, tt := range []struct {
+		name    string
+		cookies []*http.Cookie
+	}{
+		{"unknown", []*http.Cookie{{Name: identityCookieKey, Value: "unknown"}}},
+		{"idle", []*http.Cookie{session("idle", "password", 13*time.Hour)}},
+		{"doubled", []*http.Cookie{session("live", "password", 0), session("other", "password", 0)}},
+		{"another method", []*http.Cookie{session("oidc", "oidc", 0)}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			for _, automatic := range []bool{false, true} {
+				page := identityRequest(t, "GET /ui/", "", tt.cookies...)
+				state := identityRequest(t, "GET /api/v1/state", "", tt.cookies...)
+				if automatic {
+					page.Header.Set("Sortie-Automatic", "1")
+					state.Header.Set("Sortie-Automatic", "1")
+				}
+				for _, rec := range []*httptest.ResponseRecorder{
+					f.expect(t, page, http.StatusOK, ""),
+					f.expect(t, state, http.StatusUnauthorized, "authentication_required"),
+				} {
+					identityAssertCookie(t, identityCookie(t, rec), identityCookieKey, false, true)
+				}
+			}
+		})
+	}
+}
+
+func TestIdentityLinks(t *testing.T) {
+	t.Parallel()
+
+	f := identitySeeded(t, slog.New(slog.DiscardHandler))
+	admin := f.session(t, "admin", identityAdminID, "password", time.Now())
+
+	f.user(t, "ivy")
+	token := f.link(t, admin, "id-ivy", "invite")
+	f.exchange(t, token, "fourteen chars", http.StatusBadRequest, "invalid_password_length")
+	session := identityCookie(t, f.exchange(t, token, identityPassword, http.StatusNoContent, ""))
+	f.call(t, "GET /api/v1/state", "", http.StatusOK, "", session)
+	f.signIn(t, "ivy", identityPassword)
+	f.exchange(t, token, identityPassword, http.StatusUnauthorized, "link_not_valid")
+	f.token(t, storage.PurposeInvite, "expired", "id-ivy", time.Now().Add(-time.Hour))
+	f.exchange(t, "expired", identityPassword, http.StatusUnauthorized, "link_not_valid")
+
+	fresh := identityNewStore(t, slog.New(slog.DiscardHandler))
+	fresh.token(t, storage.PurposeSetup, "setup-token", "", time.Time{})
+	fresh.exchange(t, "setup-token", identityPassword, http.StatusUnauthorized, "link_not_valid")
+	owner := storage.Principal{ID: identityAdminID, Name: identityAdminName}
+	if err := fresh.store.ExchangeSetupToken(t.Context(), sha256.Sum256([]byte("setup-token")), owner, identityHash, time.Now()); err != nil {
+		t.Errorf("ExchangeSetupToken after the refused exchange = %v, want nil", err)
+	}
+}
+
+func TestIdentityRoles(t *testing.T) {
+	t.Parallel()
+
+	f := identitySeeded(t, slog.New(slog.DiscardHandler))
+	admin := f.session(t, "admin", identityAdminID, "password", time.Now())
+
+	id := f.createUser(t, admin, "vera")
+	vera := identityCookie(t, f.exchange(t, f.link(t, admin, id, "invite"), identityPassword, http.StatusNoContent, ""))
+	f.call(t, "GET /api/v1/state", "", http.StatusOK, "", vera)
+	f.call(t, "POST /api/v1/refresh", "", http.StatusForbidden, "insufficient_role", vera)
+	f.call(t, "POST /api/v1/users/"+id+"/role", identityBody("role", "operator"), http.StatusNoContent, "", admin)
+	f.call(t, "POST /api/v1/refresh", "", http.StatusAccepted, "", vera)
+
+	for _, name := range []string{"анна", "host"} {
+		got := f.call(t, "POST /api/v1/users", identityBody("name", name, "role", "viewer"), http.StatusBadRequest, "invalid_user_name", admin).Body.String()
+		if !strings.Contains(got, "1 to 254 characters") || !strings.Contains(got, "network") {
+			t.Errorf("create %q = %q, want the name rule", name, got)
+		}
+	}
+	f.call(t, "POST /api/v1/users", identityBody("name", "VERA", "role", "viewer"), http.StatusConflict, "user_name_taken", admin)
+
+	f.call(t, "POST /api/v1/users/"+id+"/disable", "", http.StatusNoContent, "", admin)
+	rec := f.call(t, "GET /api/v1/state", "", http.StatusUnauthorized, "authentication_required", vera)
+	identityAssertCookie(t, identityCookie(t, rec), identityCookieKey, false, true)
+	var list usersResponse
+	identityMust(t, json.Unmarshal(f.call(t, "GET /api/v1/users", "", http.StatusOK, "", admin).Body.Bytes(), &list))
+	if !slices.ContainsFunc(list.Users, func(u userResponse) bool {
+		return u.ID == id && u.Disabled && u.Role != nil && *u.Role == "operator"
+	}) {
+		t.Errorf("GET /api/v1/users = %+v, want %q disabled with role operator", list.Users, id)
+	}
+
+	self := "POST /api/v1/users/" + identityAdminID
+	f.call(t, self+"/role", identityBody("role", "viewer"), http.StatusConflict, "last_administrator", admin)
+	f.call(t, self+"/disable", "", http.StatusConflict, "last_administrator", admin)
+}
+
+func TestIdentityRouteAccess(t *testing.T) {
+	t.Parallel()
+
+	quiet := slog.New(slog.DiscardHandler)
+	fresh := identityNewStore(t, quiet)
+	for _, route := range append([]string{"POST /api/v1/auth/sign-out"}, identityUserRoutes...) {
+		fresh.call(t, route, "", http.StatusUnauthorized, "authentication_required")
+	}
+	fresh.call(t, "POST /api/v1/auth/sign-in", identityBody("name", "nobody", "password", identityPassword), http.StatusUnauthorized, "sign_in_refused")
+	fresh.exchange(t, "unknown", identityPassword, http.StatusUnauthorized, "link_not_valid")
+
+	legacy := identityNewStore(t, quiet)
+	db, err := sql.Open("sqlite", legacy.path)
+	identityMust(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	_, err = db.ExecContext(t.Context(), "UPDATE auth_state SET legacy_trust = 1")
+	identityMust(t, err)
+	for _, route := range identityUserRoutes {
+		legacy.call(t, route, "", http.StatusForbidden, "insufficient_role")
+	}
+	legacy.call(t, "POST /api/v1/auth/sign-out", "", http.StatusUnauthorized, "authentication_required")
+
+	f := identitySeeded(t, quiet)
+	admin := f.session(t, "admin", identityAdminID, "password", time.Now())
+	f.user(t, "vic")
+	viewer := f.session(t, "viewer", "id-vic", "password", time.Now())
+	for _, route := range append([]string{"DELETE /api/v1/users"}, identityUserRoutes...) {
+		f.call(t, route, "", http.StatusForbidden, "insufficient_role", viewer)
+	}
+	rec := f.call(t, "DELETE /api/v1/users", "", http.StatusMethodNotAllowed, "method_not_allowed", admin)
+	if got := rec.Header().Get("Allow"); got != "GET, POST" {
+		t.Errorf("DELETE /api/v1/users Allow = %q, want %q", got, "GET, POST")
+	}
+	f.call(t, "GET /api/v1/state?"+identityCookieKey+"="+admin.Value, "", http.StatusUnauthorized, "authentication_required")
+}
+
+type identityLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *identityLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *identityLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+func TestIdentitySecrets(t *testing.T) {
+	t.Parallel()
+
+	const chosen, wrong = "a passphrase chosen by grace", "a mistyped passphrase of hers"
+	logs := &identityLog{}
+	f := identitySeeded(t, slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+
+	admin := f.signIn(t, identityAdminName, identityPassword)
+	f.call(t, "POST /api/v1/auth/sign-in", identityBody(identityPassword, identityAdminName), http.StatusBadRequest, "invalid_body")
+	id := f.createUser(t, admin, "grace.hopper")
+	invite := f.link(t, admin, id, "invite")
+	f.exchange(t, invite, "fourteen chars", http.StatusBadRequest, "invalid_password_length")
+	exchanged := identityCookie(t, f.exchange(t, invite, chosen, http.StatusNoContent, ""))
+	signedIn := f.signIn(t, "grace.hopper", chosen)
+	f.call(t, "POST /api/v1/auth/sign-in", identityBody("name", "grace.hopper", "password", wrong), http.StatusUnauthorized, "sign_in_refused")
+	f.call(t, "GET /api/v1/state", "", http.StatusOK, "", signedIn)
+	reset := f.link(t, admin, id, "reset")
+	f.call(t, "POST /api/v1/auth/sign-out", "", http.StatusNoContent, "", signedIn)
+	f.call(t, "POST /api/v1/users/"+id+"/disable", "", http.StatusNoContent, "", admin)
+
+	files, err := filepath.Glob(f.path + "*")
+	identityMust(t, err)
+	var stored []byte
+	for _, file := range files {
+		content, err := os.ReadFile(file)
+		identityMust(t, err)
+		stored = append(stored, content...)
+	}
+	logged := logs.String()
+	storeSearched := bytes.Contains(stored, []byte("grace.hopper"))
+	logsSearched := strings.Contains(logged, "request served") && strings.Contains(logged, "invalid_body")
+	if !storeSearched || !logsSearched {
+		t.Fatalf("the searched database files or logs miss the flow: %s", logged)
+	}
+	for _, secret := range []string{identityPassword, chosen, wrong, "fourteen chars", admin.Value, exchanged.Value, signedIn.Value, invite, reset} {
+		if strings.Contains(logged, secret) {
+			t.Errorf("log holds the secret %q", secret)
+		}
+		if bytes.Contains(stored, []byte(secret)) {
+			t.Errorf("database files hold the secret %q", secret)
+		}
+	}
+	for _, name := range []string{identityAdminName, "grace.hopper"} {
+		if strings.Contains(logged, name) {
+			t.Errorf("log holds the user name %q", name)
+		}
+	}
+}
+
+func TestIdentityAudit(t *testing.T) {
+	t.Parallel()
+
+	f := identitySeeded(t, slog.New(slog.DiscardHandler))
+	admin := f.session(t, "admin", identityAdminID, "password", time.Now())
+	db, err := sql.Open("sqlite", f.path)
+	identityMust(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	var last int64
+	newEvents := func() []string {
+		t.Helper()
+		rows, err := db.QueryContext(t.Context(),
+			"SELECT id, action, COALESCE(actor, ''), principal_id, object_id, detail FROM audit_events WHERE id > ? ORDER BY id", last)
+		identityMust(t, err)
+		defer func() { _ = rows.Close() }()
+		var events []string
+		for rows.Next() {
+			var action, actor, principal, object, detail string
+			identityMust(t, rows.Scan(&last, &action, &actor, &principal, &object, &detail))
+			event := action + " by " + actor + " on " + principal
+			if action == storage.AuditPrincipalCreated {
+				event += " " + object + " " + detail
+			}
+			events = append(events, event)
+		}
+		identityMust(t, rows.Err())
+		return events
+	}
+	wantEvents := func(step string, want ...string) {
+		t.Helper()
+		if got := newEvents(); !slices.Equal(got, want) {
+			t.Errorf("events of %s = %q, want %q", step, got, want)
+		}
+	}
+	newEvents()
+	byAdmin := func(action, id string) string { return action + " by " + identityAdminID + " on " + id }
+
+	id := f.createUser(t, admin, "eve")
+	wantEvents("create", byAdmin("principal_created", id)+" root viewer")
+	user := "POST /api/v1/users/" + id
+	f.call(t, user+"/role", identityBody("role", "operator"), http.StatusNoContent, "", admin)
+	wantEvents("role change", byAdmin("role_binding_saved", id))
+	f.call(t, user+"/role", identityBody("role", "operator"), http.StatusNoContent, "", admin)
+	wantEvents("unchanged role")
+	invite := f.link(t, admin, id, "invite")
+	wantEvents("invite", byAdmin("single_use_token_issued", id))
+	self := " by " + id + " on " + id
+	f.exchange(t, invite, identityPassword, http.StatusNoContent, "")
+	wantEvents("exchange", "single_use_token_exchanged"+self, "signed_in"+self)
+	session := f.signIn(t, "eve", identityPassword)
+	wantEvents("sign-in", "signed_in"+self)
+	f.call(t, "POST /api/v1/auth/sign-in", identityBody("name", "eve", "password", "not the password"), http.StatusUnauthorized, "sign_in_refused")
+	wantEvents("refused sign-in")
+	f.call(t, "POST /api/v1/auth/sign-out", "", http.StatusNoContent, "", session)
+	wantEvents("sign-out", "signed_out"+self)
+	f.link(t, admin, id, "reset")
+	wantEvents("reset", byAdmin("single_use_token_issued", id))
+	f.call(t, user+"/disable", "", http.StatusNoContent, "", admin)
+	wantEvents("disable", byAdmin("principal_disabled", id))
+	f.call(t, user+"/disable", "", http.StatusNoContent, "", admin)
+	wantEvents("repeated disable")
+}

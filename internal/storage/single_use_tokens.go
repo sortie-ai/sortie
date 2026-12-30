@@ -35,6 +35,9 @@ type SingleUseTokenStore interface {
 	// that password and RoleAdmin on RootScopeID, and turns mode on, all or
 	// nothing. It returns ErrTokenSpent, ErrPrincipalName, or ErrNameTaken.
 	ExchangeSetupToken(ctx context.Context, hash [sha256.Size]byte, admin Principal, passwordHash string, at time.Time) error
+	// GetSingleUseToken returns the invite or reset that ExchangeInvite would
+	// accept at now. It never returns a setup token.
+	GetSingleUseToken(ctx context.Context, hash [sha256.Size]byte, now time.Time) (SingleUseToken, bool, error)
 	// ExchangeInvite spends an invite or a reset, sets the user's password,
 	// and ends the user's sessions, all or nothing. It returns the user's ID,
 	// or ErrTokenSpent.

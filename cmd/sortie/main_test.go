@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"log/slog"
 	"maps"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -25,16 +27,23 @@ import (
 	"time"
 
 	"github.com/sortie-ai/sortie/internal/orchestrator"
+	"github.com/sortie-ai/sortie/internal/storage"
+	"github.com/sortie-ai/sortie/internal/storage/sqlite"
 	"github.com/sortie-ai/sortie/internal/waittest"
 )
 
 // runUntilStarted runs run() and cancels it once startup has finished. It
 // fails t when startup does not finish within waittest.HangGuard.
-func runUntilStarted(t *testing.T, args []string, stdout, stderr io.Writer) int {
+func runUntilStarted(t *testing.T, args []string, stdout, stderr io.Writer, started ...func()) int {
 	t.Helper()
 	ctx, cancel := context.WithCancel(waittest.Context(t))
 	defer cancel()
-	startupDone = cancel
+	startupDone = func() {
+		defer cancel()
+		for _, f := range started {
+			f()
+		}
+	}
 	defer func() { startupDone = nil }()
 	code := run(ctx, args, stdout, stderr)
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -307,6 +316,94 @@ func TestRunPortFlagLogged(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "http server listening") {
 		t.Errorf("stderr = %q, want to contain %q", stderr.String(), "http server listening")
+	}
+}
+
+func seedPasswordSession(t *testing.T, dbPath string, idHash [sha256.Size]byte, lastUsed time.Time) {
+	t.Helper()
+	ctx := waittest.Context(t)
+	store, err := sqlite.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("sqlite.Open(%q) = %v, want nil", dbPath, err)
+	}
+	defer store.Close() //nolint:errcheck // the writes are committed by then
+
+	const hash = "$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$dGFn"
+	setup := storage.SingleUseToken{Hash: sha256.Sum256([]byte("setup")), Purpose: storage.PurposeSetup}
+	admin := storage.Principal{ID: "admin-1", Kind: storage.PrincipalUser, Name: "admin"}
+	session := storage.AuthSession{
+		IDHash: idHash, PrincipalID: admin.ID, Method: "password",
+		CreatedAt: lastUsed, LastUsedAt: lastUsed, ExpiresAt: lastUsed.Add(7 * 24 * time.Hour),
+	}
+	if err := errors.Join(
+		store.Migrate(ctx),
+		store.ReplaceSingleUseToken(ctx, setup, lastUsed, storage.Attribution{}),
+		store.ExchangeSetupToken(ctx, setup.Hash, admin, hash, lastUsed),
+		store.CreateAuthSession(ctx, session, hash, [sha256.Size]byte{}),
+	); err != nil {
+		t.Fatalf("seeding %q = %v, want nil", dbPath, err)
+	}
+}
+
+func TestRunSessionUse(t *testing.T) {
+	wfPath := setupRunDir(t)
+	dbPath := filepath.Join(filepath.Dir(wfPath), ".sortie.db")
+	idHash := sha256.Sum256([]byte("seeded-session"))
+	seeded := time.Now().Add(-11 * time.Hour).UTC().Truncate(time.Microsecond)
+	seedPasswordSession(t, dbPath, idHash, seeded)
+	port := strconv.Itoa(freePort(t))
+
+	useSession := func() {
+		ctx := waittest.Context(t)
+		states, err := sqlite.OpenReadOnly(ctx, dbPath)
+		if err != nil {
+			t.Errorf("sqlite.OpenReadOnly(%q) = %v, want nil", dbPath, err)
+			return
+		}
+		defer states.Close() //nolint:errcheck // read-only handle
+		lastUsed := func() time.Time {
+			session, found, err := states.GetAuthSession(ctx, idHash, time.Now())
+			if err != nil || !found {
+				t.Errorf("GetAuthSession() = found %v, %v, want the seeded session", found, err)
+			}
+			return session.LastUsedAt
+		}
+		get := func(path string, header http.Header) {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:"+port+path, http.NoBody)
+			if err != nil {
+				t.Errorf("NewRequestWithContext(%q) = %v, want nil", path, err)
+				return
+			}
+			req.Header = header
+			req.AddCookie(&http.Cookie{Name: "sortie_session_" + port, Value: "seeded-session"})
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Errorf("GET %s = %v, want nil", path, err)
+				return
+			}
+			resp.Body.Close() //nolint:errcheck,gosec // closing is what ends the event stream
+			if resp.StatusCode != http.StatusOK {
+				t.Errorf("GET %s status = %d, want %d", path, resp.StatusCode, http.StatusOK)
+			}
+		}
+
+		get("/api/v1/state", http.Header{"Sortie-Automatic": {"1"}})
+		get("/api/v1/state", http.Header{"Sortie-Automatic": {""}})
+		get("/api/v1/events", http.Header{})
+		if got := lastUsed(); !got.Equal(seeded) {
+			t.Errorf("LastUsedAt after the automatic requests = %v, want %v", got, seeded)
+		}
+
+		before := time.Now().UTC().Truncate(time.Microsecond)
+		get("/api/v1/state", http.Header{})
+		if got, after := lastUsed(), time.Now().UTC(); got.Before(before) || got.After(after) {
+			t.Errorf("LastUsedAt after GET /api/v1/state = %v, want between %v and %v", got, before, after)
+		}
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := runUntilStarted(t, []string{"--port", port, wfPath}, &stdout, &stderr, useSession); code != 0 {
+		t.Fatalf("run() = %d, want 0; stderr: %s", code, stderr.String())
 	}
 }
 

@@ -34,9 +34,9 @@ var anyoneRoutes = []string{"GET /{$}", "GET /ui/", "GET /favicon.ico", "GET /li
 
 var pathWildcard = regexp.MustCompile(`\{\w+\}`)
 
-func gateServer(states auth.StateReader, settings auth.Settings) *Server {
+func gateServer(states auth.IdentityReader, settings auth.Settings) *Server {
 	return New(Params{
-		Auth:            auth.NewChain(states, settings, slog.New(slog.DiscardHandler)),
+		Auth:            auth.NewChain(states, &stubStates{}, settings, slog.New(slog.DiscardHandler)),
 		SnapshotFn:      fixedSnapshot(orchestrator.RuntimeSnapshotResult{}),
 		RefreshFn:       acceptingRefresh(),
 		Logger:          slog.New(slog.DiscardHandler),

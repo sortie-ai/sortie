@@ -15,7 +15,7 @@ import (
 var _ storage.AuthSessionStore = (*Store)(nil)
 
 // CreateAuthSession implements [storage.AuthSessionStore].
-func (s *Store) CreateAuthSession(ctx context.Context, session storage.AuthSession, passwordHash string) error {
+func (s *Store) CreateAuthSession(ctx context.Context, session storage.AuthSession, passwordHash string, replaced [sha256.Size]byte) error {
 	if session.CreatedAt.IsZero() {
 		return fmt.Errorf("create auth session for principal %q: zero creation time", session.PrincipalID)
 	}
@@ -45,6 +45,13 @@ func (s *Store) CreateAuthSession(ctx context.Context, session storage.AuthSessi
 		if !matches {
 			return fmt.Errorf("create auth session for principal %q: %w", session.PrincipalID, storage.ErrPasswordChanged)
 		}
+	}
+
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM auth_sessions WHERE id_hash = ? OR expires_at <= ?`,
+		hex.EncodeToString(replaced[:]), identityTime(session.CreatedAt),
+	); err != nil {
+		return fmt.Errorf("delete replaced and expired auth sessions for principal %q: %w", session.PrincipalID, err)
 	}
 
 	if _, err := tx.ExecContext(ctx,
@@ -102,6 +109,22 @@ func (s *Store) GetAuthSession(ctx context.Context, idHash [sha256.Size]byte, no
 		return storage.AuthSession{}, false, fmt.Errorf("get auth session of principal %q: %w", session.PrincipalID, err)
 	}
 	return session, true, nil
+}
+
+// TouchAuthSession implements [storage.AuthSessionStore].
+func (s *Store) TouchAuthSession(ctx context.Context, idHash [sha256.Size]byte, at time.Time) error {
+	if at.IsZero() {
+		return errors.New("touch auth session: zero time")
+	}
+
+	used := identityTime(at)
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE auth_sessions SET last_used_at = ? WHERE id_hash = ? AND last_used_at < ?`,
+		used, hex.EncodeToString(idHash[:]), used,
+	); err != nil {
+		return fmt.Errorf("touch auth session: %w", err)
+	}
+	return nil
 }
 
 // DeleteAuthSession implements [storage.AuthSessionStore].

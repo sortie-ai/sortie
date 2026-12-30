@@ -356,6 +356,10 @@ type Params struct {
 	// Auth resolves the caller of every request. Required.
 	Auth *auth.Chain
 
+	// Accounts carries out sign-in and user administration. When nil, the
+	// routes under /api/v1/auth/ and /api/v1/users are not registered.
+	Accounts *auth.Accounts
+
 	// SnapshotFn returns the current runtime state. Called on each
 	// GET /api/v1/state, GET /api/v1/runs/issues, and
 	// GET /api/v1/{identifier}.
@@ -479,6 +483,7 @@ type Server struct {
 	mux             *http.ServeMux
 	access          map[string]auth.Access // keyed by mux pattern; written only by [Server.handle]
 	chain           *auth.Chain
+	accounts        *auth.Accounts
 	handler         http.Handler
 	logger          *slog.Logger
 	snapshotFn      SnapshotFunc
@@ -540,6 +545,7 @@ func New(params Params) *Server {
 		mux:              http.NewServeMux(),
 		access:           make(map[string]auth.Access),
 		chain:            params.Auth,
+		accounts:         params.Accounts,
 		logger:           logger,
 		snapshotFn:       params.SnapshotFn,
 		refreshFn:        params.RefreshFn,
@@ -598,8 +604,19 @@ func New(params Params) *Server {
 	s.handle("/api/v1/retries/{identifier}/run", auth.RequireOperator, s.routeRetryNow)
 	s.handle("/api/v1/attention/{id}/acknowledge", auth.RequireOperator, s.routeAcknowledge)
 	s.handle("/api/v1/reactions/{identifier}/{kind}/check", auth.RequireOperator, s.routeCheckNow)
-	s.handle("/api/v1/events", auth.RequireViewer, s.routeEvents)
+	s.handle(eventsPattern, auth.RequireViewer, s.routeEvents)
 	s.handle("/api/v1/{identifier}", auth.RequireViewer, s.routeIssueDetail)
+
+	if params.Accounts != nil {
+		s.handle("/api/v1/auth/sign-in", auth.AllowAnyone, s.routeSignIn)
+		s.handle("/api/v1/auth/exchange", auth.AllowAnyone, s.routeExchange)
+		s.handle("/api/v1/auth/sign-out", auth.RequireCredential, s.routeSignOut)
+		s.handle("/api/v1/users", auth.RequireAdmin, s.routeUsers)
+		s.handle("/api/v1/users/{id}/role", auth.RequireAdmin, s.routeUserRole)
+		s.handle("/api/v1/users/{id}/invite", auth.RequireAdmin, s.routeUserInvite)
+		s.handle("/api/v1/users/{id}/reset", auth.RequireAdmin, s.routeUserReset)
+		s.handle("/api/v1/users/{id}/disable", auth.RequireAdmin, s.routeUserDisable)
+	}
 
 	if params.MetricsRegistry != nil {
 		s.handle("GET /metrics", auth.AllowAnyoneWhileOff, promhttp.InstrumentMetricHandler(
