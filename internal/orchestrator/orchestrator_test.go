@@ -2205,13 +2205,18 @@ func TestMakeWorkerFn(t *testing.T) {
 			t.Error("OnEvent was not invoked")
 		}
 
-		select {
-		case msg := <-o.agentEventCh:
+		delivered := false
+		for len(o.agentEventCh) > 0 {
+			msg := <-o.agentEventCh
 			if msg.IssueID != issue.ID {
 				t.Errorf("agentEventMsg.IssueID = %q, want %q", msg.IssueID, issue.ID)
 			}
-		default:
-			t.Error("agentEventCh is empty, expected an event")
+			if msg.Event.Type == domain.EventNotification && msg.Event.Message == "test event" {
+				delivered = true
+			}
+		}
+		if !delivered {
+			t.Error("agentEventCh does not hold the agent's event")
 		}
 	})
 
