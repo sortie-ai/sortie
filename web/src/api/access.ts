@@ -19,6 +19,7 @@ const NO_ROLE_MESSAGE = "Your account has no access to Sortie. Ask your administ
 
 let access: Access = { kind: "checking" };
 let isSignOutUnderWay = false;
+let signOutCount = 0;
 const listeners = new Set<() => void>();
 
 function enter(next: Access): void {
@@ -83,7 +84,13 @@ export function reportUnanswered(): void {
   }
 }
 
+/** Counts the sign-outs of this tab, by which a state read tells that its answer predates one. */
+export function getSignOutCount(): number {
+  return signOutCount;
+}
+
 export function reportSignedOut(): void {
+  signOutCount += 1;
   enter({ kind: "sign-in", hasEnded: false, message: null });
 }
 

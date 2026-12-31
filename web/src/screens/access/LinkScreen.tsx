@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, Navigate, useNavigate } from "react-router";
 
 import { ApiError, exchange, getState } from "@/api/client";
@@ -113,7 +113,15 @@ function LinkForm({ kind, token, userName, onEnd }: LinkFormProps) {
   const [problem, setProblem] = useState<string>();
   const [isBusy, setIsBusy] = useState(false);
   const [answer, setAnswer] = useState<FormAnswer>();
+  const isShown = useRef(true);
   const isSetup = kind === "setup";
+
+  useEffect(() => {
+    isShown.current = true;
+    return () => {
+      isShown.current = false;
+    };
+  }, []);
 
   const nameError = () => {
     if (name === "") {
@@ -170,7 +178,10 @@ function LinkForm({ kind, token, userName, onEnd }: LinkFormProps) {
     }
     // A failed read still moves the access of the tab, which the dashboard route then draws.
     await checkAccess().catch(() => undefined);
-    await navigate("/", { replace: true });
+    // Another link opened meanwhile has its own form, which this answer must not take away.
+    if (isShown.current) {
+      await navigate("/", { replace: true });
+    }
   };
 
   return (

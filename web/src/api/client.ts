@@ -1,5 +1,6 @@
 import { reportRefusal } from "@/api/access";
 import { actedRecently } from "@/lib/activity";
+import { isProtectedOrigin } from "@/lib/setup-address";
 
 import type {
   AcknowledgeResponse,
@@ -104,6 +105,22 @@ async function postJson<T, S extends number>(
   return { status, body: (await response.json()) as T };
 }
 
+// Over plain HTTP a secret has crossed the network by the time Sortie refuses it. The transport rule
+// comes before the body is read, so an exchange of no token asks about it with nothing to lose.
+async function requireAcceptedTransport(): Promise<void> {
+  if (isProtectedOrigin()) {
+    return;
+  }
+  try {
+    await postCredential("auth/exchange", { token: "", password: "" });
+  } catch (error) {
+    const isAnswered = error instanceof ApiError && error.code !== null;
+    if (!isAnswered || error.code === "insecure_transport") {
+      throw error;
+    }
+  }
+}
+
 async function postCredential(path: string, body?: SignInRequest | ExchangeRequest): Promise<void> {
   const response = await send(path, {
     method: "POST",
@@ -126,12 +143,14 @@ function withQuery(path: string, query: Record<string, string | number | undefin
   return text === "" ? path : `${path}?${text}`;
 }
 
-export function signIn(name: string, password: string): Promise<void> {
+export async function signIn(name: string, password: string): Promise<void> {
+  await requireAcceptedTransport();
   return postCredential("auth/sign-in", { name, password });
 }
 
 /** Spends a setup, invite, or reset token; an empty password spends nothing and is refused. */
-export function exchange(body: ExchangeRequest): Promise<void> {
+export async function exchange(body: ExchangeRequest): Promise<void> {
+  await requireAcceptedTransport();
   return postCredential("auth/exchange", body);
 }
 

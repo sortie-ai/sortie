@@ -11,6 +11,8 @@ import { failureMessage } from "@/components/use-attention-actions";
 
 import type { CallerResponse } from "@/api/types.gen";
 
+const UNCONFIRMED = "Sortie did not answer. You may still be signed in.";
+
 const ROLE_WORDS: Record<CallerResponse["role"], string> = {
   admin: "Administrator",
   operator: "Operator",
@@ -27,7 +29,8 @@ export function useSignOut(): () => Promise<void> {
     } catch (error) {
       // A 401 means the session is already gone, which the client has reported.
       if (!(error instanceof ApiError && error.status === 401)) {
-        toast(failureMessage(error), "", { variant: "error" });
+        const isAnswered = error instanceof ApiError && error.status !== 0;
+        toast(isAnswered ? failureMessage(error) : UNCONFIRMED, "", { variant: "error" });
       }
     } finally {
       setSigningOut(false);

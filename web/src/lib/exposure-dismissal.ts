@@ -57,6 +57,7 @@ export function dismissExposure(hosts: readonly string[]): void {
   const next = [...new Set([...(dismissedHosts() ?? []), ...hosts])];
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify({ v: STORAGE_VERSION, hosts: next }));
+    unstored = null;
   } catch {
     unstored = next;
   }

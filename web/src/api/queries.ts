@@ -1,6 +1,6 @@
 import { QueryClient, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 
-import { isSigningOut, reportServed, reportUnanswered } from "@/api/access";
+import { getSignOutCount, isSigningOut, reportServed, reportUnanswered } from "@/api/access";
 import {
   ApiError,
   getIssue,
@@ -131,9 +131,12 @@ async function fetchIssueLookup(query: string, signal: AbortSignal): Promise<Iss
 }
 
 async function fetchState(signal?: AbortSignal): Promise<StateResponse> {
+  const signOutsBefore = getSignOutCount();
   const state = await getState(signal);
   setServerOffset(state.generated_at);
-  reportServed(state.caller.user_name);
+  if (getSignOutCount() === signOutsBefore) {
+    reportServed(state.caller.user_name);
+  }
   return state;
 }
 

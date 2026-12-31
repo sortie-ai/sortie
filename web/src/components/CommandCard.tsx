@@ -48,6 +48,10 @@ export function CommandCard({ label, text, action }: CommandCardProps) {
         >
           {isCopied ? "Copied" : "Copy"}
         </Button>
+        {/* The button keeps its name, so a screen reader hears of the copy here. */}
+        <span role="status" className="sr-only">
+          {isCopied ? "Copied" : ""}
+        </span>
       </div>
       <pre ref={textRef} className="overflow-x-auto pr-xs pb-xxs font-mono text-body-md text-ink">
         {text}

@@ -185,6 +185,7 @@ export function AuthField({
       spellCheck={false}
       autoFocus={hasAutoFocus}
       readOnly={isReadOnly}
+      required={!isReadOnly}
       maxLength={maxLength}
       value={value}
       onChange={(event) => onChange?.(event.target.value)}
