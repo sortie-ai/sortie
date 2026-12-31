@@ -58,8 +58,8 @@ func computeCIPendingDelay(base time.Duration, attempts int) time.Duration {
 // warning is logged, unless an escalation stands, which the window never ages
 // out. A zero or negative CIWatchWindow disables the bound.
 //
-// The watch of a held issue has no window, and its due check decides about
-// the hold.
+// The watch of a held issue has no window until the hold ends, and its due
+// check decides about the hold.
 func reconcileCIStatus(state *State, params ReconcileParams, log *slog.Logger, ctx context.Context, metrics domain.Metrics) {
 	if params.CIProvider == nil || params.SCMAdapter == nil {
 		return
@@ -91,8 +91,11 @@ func reconcileCIStatus(state *State, params ReconcileParams, log *slog.Logger, c
 		entryLog := logging.WithIssue(log, pending.IssueID, pending.Identifier)
 		rkey := ReactionKey(pending.IssueID, ReactionKindCI)
 
-		ageBasis := watchBasis(pending)
 		hold := handoffHold(state, pending.IssueID)
+		if hold != nil {
+			pending.WatchRestartedAt = now
+		}
+		ageBasis := watchBasis(pending)
 		if hold == nil && params.CIWatchWindow > 0 && !pending.escalationStands() && now.Sub(ageBasis) > params.CIWatchWindow {
 			cancelReactionTriage(pending)
 			delete(state.ReactionAttempts, rkey)

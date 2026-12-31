@@ -648,6 +648,24 @@ func TestHandoffHold_Ends(t *testing.T) {
 			},
 			want: (*holdCycle).assertHeld,
 		},
+		{
+			name: "watch window is measured from the handoff",
+			opts: []func(*holdCycle){func(c *holdCycle) { c.params.CIWatchWindow = time.Hour }},
+			act: func(c *holdCycle) {
+				c.forge.report(newHead, running())
+				c.tick(time.Second)
+				c.tick(90 * time.Minute)
+				c.forge.report(newHead, green())
+				c.tick(10 * time.Minute)
+				c.tick(10 * time.Minute)
+			},
+			want: func(c *holdCycle) {
+				c.assertHandedOff("Human Review", HandoffReasonPassed)
+				if c.state.PendingReactions[ReactionKey(holdIssueID, ReactionKindCI)] == nil {
+					c.t.Errorf("ci watch ten minutes after the handoff = none, want it kept")
+				}
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
