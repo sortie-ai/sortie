@@ -1094,9 +1094,15 @@ func TestFetchPullRequestChecks(t *testing.T) {
 	mergedHead := mrBaselineSHA
 
 	s := newFakeServer(t)
-	s.handle(project+"/merge_requests/"+strconv.Itoa(testPRNumber), staticJSONHandler(mr))
+	s.handle(project+"/merge_requests/"+strconv.Itoa(testPRNumber), func(w http.ResponseWriter, r *http.Request) {
+		staticJSONHandler(mr)(w, r)
+	})
 	s.handle(project+"/repository/commits/"+testCommitSHA, func(w http.ResponseWriter, r *http.Request) {
 		staticJSONHandler(fmt.Appendf(nil, `{"parent_ids":["target",%q]}`, mergedHead))(w, r)
+	})
+	headPipeline := "null"
+	s.handle(project+"/repository/commits/"+mrBaselineSHA, func(w http.ResponseWriter, r *http.Request) {
+		staticJSONHandler(fmt.Appendf(nil, `{"id":%q,"last_pipeline":%s}`, mrBaselineSHA, headPipeline))(w, r)
 	})
 	s.handle(project+"/repository/commits/"+mrBaselineSHA+"/statuses", staticJSONHandler([]byte(`[]`)))
 	withCommitStatuses(t, s, func(w http.ResponseWriter, r *http.Request) {
@@ -1129,6 +1135,19 @@ func TestFetchPullRequestChecks(t *testing.T) {
 	got, err = provider.FetchPullRequestChecks(t.Context(), query)
 	if err != nil || len(got.Result.CheckRuns) != 1 || got.Result.CheckRuns[0].Name != "pipeline" {
 		t.Errorf("FetchPullRequestChecks() with a pipeline of the previous head = %+v, %v, want one \"pipeline\" check", got.Result.CheckRuns, err)
+	}
+
+	mr = mergeRequestFixture(t, map[string]any{"head_pipeline": map[string]any{"id": testPipelineID, "sha": testCommitSHA, "source": "push"}})
+	got, err = provider.FetchPullRequestChecks(t.Context(), query)
+	if err != nil || len(got.Result.CheckRuns) != 0 || got.Total != domain.ChecksTotalEmpty {
+		t.Errorf("FetchPullRequestChecks() of a head with no pipeline = %+v, total %q, %v, want no check, total %q",
+			got.Result.CheckRuns, got.Total, err, domain.ChecksTotalEmpty)
+	}
+
+	headPipeline = `{"id":9}`
+	got, err = provider.FetchPullRequestChecks(t.Context(), query)
+	if err != nil || len(got.Result.CheckRuns) != 1 || got.Result.CheckRuns[0].Name != "pipeline" {
+		t.Errorf("FetchPullRequestChecks() of a head whose pipeline the merge request does not name yet = %+v, %v, want one \"pipeline\" check", got.Result.CheckRuns, err)
 	}
 }
 

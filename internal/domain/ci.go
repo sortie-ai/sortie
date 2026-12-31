@@ -181,11 +181,12 @@ type PullRequestChecks struct {
 	// check.
 	IgnoredSeen bool
 
-	// Total is set only when single checks cannot be read.
+	// Total is set when single checks cannot be read. It is empty too when the
+	// forge knows the head has none, so that no other reader is asked.
 	Total ChecksTotal
 }
 
-// ChecksTotal is a forge's aggregate state when it hides single checks.
+// ChecksTotal is a forge's aggregate state of a head's checks.
 type ChecksTotal string
 
 const (

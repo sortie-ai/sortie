@@ -28,7 +28,7 @@ PullRequestChecks:
   missing_required:  []string       # required names that nothing reported
   required_unread:   bool           # the list of required checks could not be read
   ignored_seen:      bool           # ignore left out a reported check
-  total:             ChecksTotal    # set only when single checks cannot be read: passed, running, failed, empty, or refused
+  total:             ChecksTotal    # set when single checks cannot be read: passed, running, failed, empty, or refused; empty also for a head known to have none
 ```
 
 - `owner` and `repo` name the repository the pull request lives in. The orchestrator takes them from the SCM metadata carried in the reaction's data, never from the tracker project, because issues may be tracked in one repository while pull requests open in another. A provider reads only the repository named on the call; any `project` in its configuration is ignored.
@@ -256,7 +256,7 @@ A refused read of commit statuses or workflow runs refuses the whole answer, and
 
 **GitLab provider.** A GitLab CI status provider registers under kind `gitlab`. Every ref is resolved to a full commit SHA first, through the commit-retrieval route, which accepts a branch or tag name where the commit-status route documents its path segment as a commit hash. The same commit response names the pipeline the read is scoped to, so a superseded pipeline's entries cannot hold a green commit at failing; the scope is applied twice, once as a query parameter and again after decoding, so a deployment that ignores the parameter cannot widen it. Each entry of that pipeline maps to one check run, with `allow_failure` folded into the conclusion. The failing-check log excerpt is a real job trace, which is the capability Gitea has no equivalent for. The trace is streamed up to the read ceiling and anchored on the runner stage in which the job stopped, found through the runner's section markers, so the stages that run after the failure (the after-script, cache and artifact uploads, and cleanup) stay out of the excerpt. A trace without section markers falls back to the end of the trace, and an entry that is an externally reported status rather than a pipeline job has no trace at all, leaving the excerpt empty.
 
-`FetchPullRequestChecks` on GitLab reads the merge request's head pipeline by that pipeline's own commit and ID, so a merged-results pipeline counts when its commit has the merge request's head as a parent. A merge-train pipeline counts without that test, because its commit can leave the head out of its parents. Without a head pipeline there are no checks. A head pipeline that describes another commit is one unfinished check named `pipeline`. Every job without `allow_failure` is required.
+`FetchPullRequestChecks` on GitLab reads the merge request's head pipeline by that pipeline's own commit and ID, so a merged-results pipeline counts when its commit has the merge request's head as a parent. A merge-train pipeline counts without that test, because its commit can leave the head out of its parents. Without a head pipeline there are no checks. A head pipeline that describes another commit is one unfinished check named `pipeline`. When that pipeline is neither a merged-results nor a merge-train one, and the head commit has no pipeline of its own, there are no checks and `total` is empty. Every job without `allow_failure` is required.
 
 ### 11A.9 The head watch and the feedback epoch
 
@@ -337,7 +337,7 @@ stop(reason):
 
 A conflict is a `dirty` mergeability (Section 11E.2). Nothing will resolve it when the issue has no `merge-conflict` watch, when that watch carries a standing escalation, or when a per-issue budget holds the issue. Otherwise the rebase runs as after a handoff and the hold goes on. The two minutes let a workflow that starts on a push register first.
 
-The merge gate is `SCMAdapter.GetCIStatus`, and a failed read of it looks again later. A `success` answer counts as reporting none, like no answer, because GitLab gives it for a skipped pipeline, which runs no check. It is not asked when `ignored_seen` is true or `total` is set, because it cannot leave names out and cannot read the checks such a token cannot see; the pass then counts it as reporting none.
+The merge gate is `SCMAdapter.GetCIStatus`, and a failed read of it looks again later. A `success` answer counts as reporting none, like no answer, because GitLab gives it for a skipped pipeline, which runs no check. It is not asked when `ignored_seen` is true or `total` is set, because it cannot leave names out, cannot read the checks such a token cannot see, and stays pending while a GitLab merge request names the pipeline of an older commit; the pass then counts it as reporting none.
 
 #### End of a hold
 

@@ -378,7 +378,8 @@ func (p *GitLabCIProvider) FetchCIStatus(ctx context.Context, owner, repo, ref s
 
 // FetchPullRequestChecks returns the head pipeline's jobs and external statuses,
 // required unless allowed to fail. A head pipeline of another commit is one
-// unfinished check named "pipeline". Context errors are returned unconverted.
+// unfinished check named "pipeline", or no check when the head has no pipeline
+// of its own. Context errors are returned unconverted.
 func (p *GitLabCIProvider) FetchPullRequestChecks(ctx context.Context, query domain.PullRequestChecksQuery) (domain.PullRequestChecks, error) {
 	project := projectPath(query.Owner, query.Repo)
 	statuses, pipelineID, err := p.headPipelineStatuses(ctx, project, query)
@@ -397,6 +398,11 @@ func (p *GitLabCIProvider) FetchPullRequestChecks(ctx context.Context, query dom
 		reported[i] = scmcore.ReportedCheck[gitlabCommitStatus]{CheckRun: runs[i], Source: statuses[i]}
 	}
 	checks, kept, _ := scmcore.AssembleChecks(query, reported, nil, nil)
+	// The merge gate stays pending while the merge request names an older
+	// pipeline, so it must not be asked about a head without one.
+	if pipelineID == 0 {
+		checks.Total = domain.ChecksTotalEmpty
+	}
 
 	if checks.Result.FailingCount > 0 && p.maxLogLines > 0 {
 		checks.Result.LogExcerpt = p.logExcerpt(ctx, project, kept, checks.Result.CheckRuns, pipelineID)
@@ -423,9 +429,10 @@ func (p *GitLabCIProvider) headPipelineStatuses(ctx context.Context, project str
 		return nil, 0, nil
 	}
 	describedSHA := pipeline.SHA
+	generated := isGeneratedMergeRefPipeline(pipeline, query.PRNumber)
 	// A pipeline generated for the merge request runs on a commit of its own,
 	// so it stands for the merge request's head.
-	if isGeneratedMergeRefPipeline(pipeline, query.PRNumber) {
+	if generated {
 		describedSHA = mr.SHA
 		// GitLab moves the head before it replaces the head pipeline. A merge
 		// train commit can leave the head out of its parents.
@@ -440,6 +447,14 @@ func (p *GitLabCIProvider) headPipelineStatuses(ctx context.Context, project str
 		}
 	}
 	if !strings.EqualFold(describedSHA, query.HeadSHA) {
+		// A generated pipeline never runs on the head itself, so the head
+		// commit cannot tell whether its successor is still coming.
+		if !generated {
+			_, own, err := p.resolveCommit(ctx, project, query.HeadSHA)
+			if err != nil || own == 0 {
+				return nil, 0, err
+			}
+		}
 		return []gitlabCommitStatus{{Name: "pipeline", Status: "running"}}, pipeline.ID, nil
 	}
 	if pipeline.SHA == "" || pipeline.ID == 0 {
