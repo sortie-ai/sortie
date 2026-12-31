@@ -322,7 +322,7 @@ func (c *holdCycle) restart() {
 		MergeConflictReactionConfigured: c.params.MergeConflictReactionConfigured,
 		RecoveryLookback:                PendingReactionRecoveryLookback,
 		MaxCandidates:                   PendingReactionRecoveryMaxCandidates,
-		NowFunc:                         c.params.NowFunc, Logger: log,
+		NowFunc:                         c.params.NowFunc, Logger: log, Store: c.store,
 	}
 	if _, err := RecoverPendingReactions(ctx, state, runs, recovery); err != nil {
 		c.t.Fatalf("RecoverPendingReactions: %v", err)

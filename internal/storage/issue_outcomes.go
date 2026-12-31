@@ -15,7 +15,8 @@ const (
 // observed it. ObservedAt is RFC 3339 in UTC. State is empty for a merged
 // outcome; MergeReactionKind, PRNumber, and PRRepository are set only for a
 // merged outcome. The Checks fields are set only for a handoff that ended a
-// handoff hold.
+// handoff hold. AnsweredCommit is the commit a person's move answered, for
+// which no CI fix starts.
 type IssueOutcome struct {
 	IssueID           string
 	Kind              string
@@ -29,6 +30,7 @@ type IssueOutcome struct {
 	ChecksNamed       []string
 	ChecksText        string
 	ChecksNeedPerson  bool
+	AnsweredCommit    string
 }
 
 // IssueOutcomeStore records the outcome observed for each issue.

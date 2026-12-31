@@ -290,6 +290,16 @@ func TestHandoffHold_PersonMove(t *testing.T) {
 			if c.queued() != tt.wantNextFix {
 				t.Errorf("queued for a later red head = %v, want %v", c.queued(), tt.wantNextFix)
 			}
+			if !tt.wantNextFix {
+				return
+			}
+			c.fireFix()
+			c.restart()
+			c.tick(time.Second)
+			c.tick(recordingLag)
+			if !c.queued() {
+				t.Errorf("queued after a restart cut that fix off = false, want true")
+			}
 		})
 	}
 

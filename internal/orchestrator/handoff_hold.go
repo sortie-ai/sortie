@@ -1199,6 +1199,9 @@ func holdEndOutcome(issueID, handoffState string, terminalStates []string, at ti
 	outcome.ChecksNamed = end.Checks
 	outcome.ChecksNeedPerson = end.needsPerson()
 	outcome.ChecksText = text
+	if end.Reason == HandoffReasonMoved {
+		outcome.AnsweredCommit = end.Commit
+	}
 	return outcome
 }
 

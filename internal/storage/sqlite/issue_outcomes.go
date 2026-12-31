@@ -12,7 +12,7 @@ import (
 var _ storage.IssueOutcomeStore = (*Store)(nil)
 
 const issueOutcomeColumns = `issue_id, kind, observed_at, state, merge_reaction_kind, pr_number, pr_repository,
-	checks_reason, checks_commit, checks_named, checks_text, checks_need_person`
+	checks_reason, checks_commit, checks_named, checks_text, checks_need_person, answered_commit`
 
 // RecordIssueOutcome stores o as the issue's outcome in one statement. An
 // existing row is replaced only when o is a handoff, when the stored row is a
@@ -22,7 +22,7 @@ const issueOutcomeColumns = `issue_id, kind, observed_at, state, merge_reaction_
 func (s *Store) RecordIssueOutcome(ctx context.Context, o storage.IssueOutcome) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO issue_outcomes (`+issueOutcomeColumns+`)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (issue_id) DO UPDATE SET
 			kind                = excluded.kind,
 			observed_at         = excluded.observed_at,
@@ -34,12 +34,13 @@ func (s *Store) RecordIssueOutcome(ctx context.Context, o storage.IssueOutcome) 
 			checks_commit       = excluded.checks_commit,
 			checks_named        = excluded.checks_named,
 			checks_text         = excluded.checks_text,
-			checks_need_person  = excluded.checks_need_person
+			checks_need_person  = excluded.checks_need_person,
+			answered_commit     = excluded.answered_commit
 		WHERE excluded.kind = 'handed_off'
 		   OR issue_outcomes.kind = 'handed_off'
 		   OR (issue_outcomes.kind = 'terminal' AND excluded.kind = 'merged')`,
 		o.IssueID, o.Kind, o.ObservedAt, o.State, o.MergeReactionKind, o.PRNumber, o.PRRepository,
-		o.ChecksReason, o.ChecksCommit, encodeChecksNamed(o.ChecksNamed), o.ChecksText, o.ChecksNeedPerson,
+		o.ChecksReason, o.ChecksCommit, encodeChecksNamed(o.ChecksNamed), o.ChecksText, o.ChecksNeedPerson, o.AnsweredCommit,
 	)
 	if err != nil {
 		return fmt.Errorf("record issue outcome %q: %w", o.IssueID, err)
@@ -92,7 +93,7 @@ func (s *Store) IssueOutcomes(ctx context.Context, issueIDs []string) (map[strin
 		var o storage.IssueOutcome
 		var checksNamed string
 		if err := rows.Scan(&o.IssueID, &o.Kind, &o.ObservedAt, &o.State, &o.MergeReactionKind, &o.PRNumber, &o.PRRepository,
-			&o.ChecksReason, &o.ChecksCommit, &checksNamed, &o.ChecksText, &o.ChecksNeedPerson); err != nil {
+			&o.ChecksReason, &o.ChecksCommit, &checksNamed, &o.ChecksText, &o.ChecksNeedPerson, &o.AnsweredCommit); err != nil {
 			return nil, fmt.Errorf("scan issue outcome: %w", err)
 		}
 		if o.ChecksNamed, err = decodeChecksNamed(checksNamed); err != nil {

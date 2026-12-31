@@ -182,6 +182,9 @@ var migration056SQL string
 //go:embed sql/057_handoff_holds.sql
 var migration057SQL string
 
+//go:embed sql/058_answered_commit.sql
+var migration058SQL string
+
 // reactionActivityMigration is the version of the migration that creates the
 // reaction_activity table.
 const reactionActivityMigration = 38
@@ -244,4 +247,5 @@ var migrations = []Migration{
 	{Version: 55, Description: "moment from which outdated review comments reach a run", SQL: migration055SQL},
 	{Version: 56, Description: "operator identity records and the audit trail", SQL: migration056SQL},
 	{Version: 57, Description: "handoff holds, check results on issue outcomes, and hold labels on reaction escalations", SQL: migration057SQL},
+	{Version: 58, Description: "commit answered by a person's move on issue outcomes", SQL: migration058SQL},
 }

@@ -397,17 +397,16 @@ func endRestartedFix(ctx context.Context, state *State, store ReconcileStore, is
 	if _, ended := state.FixEnds[key]; ended || store == nil || !isFixKind(kind) {
 		return
 	}
+	// A person who moved the issue before its checks passed marked this commit
+	// so that no fix pulls the issue back.
+	var answered string
 	if kind == ReactionKindCI {
-		// A person who moved the issue before its checks passed marked the
-		// commit so that no fix pulls the issue back.
 		outcomes, err := store.IssueOutcomes(ctx, []string{issueID})
 		if err != nil {
 			log.Warn("failed to read the outcome of a recovered issue", slog.Any("error", err))
 			return
 		}
-		if outcomes[issueID].ChecksReason == string(HandoffReasonMoved) {
-			return
-		}
+		answered = outcomes[issueID].AnsweredCommit
 	}
 
 	subject, dispatched, err := store.GetReactionFingerprint(ctx, issueID, kind)
@@ -416,7 +415,7 @@ func endRestartedFix(ctx context.Context, state *State, store ReconcileStore, is
 		state.FixEnds[key] = fixEnd{at: now}
 		return
 	}
-	if !dispatched {
+	if !dispatched || sameCommit(subject, answered) {
 		return
 	}
 	// A subject that triage handled never had a run to end.
