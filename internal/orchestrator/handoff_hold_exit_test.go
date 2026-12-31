@@ -128,6 +128,15 @@ func TestHandoffHold_NoSecondRun(t *testing.T) {
 		})
 	}
 
+	t.Run("a closed issue is not dispatched from a trailing listing", func(t *testing.T) {
+		t.Parallel()
+		c := newHoldCycle(t, withClockAtRealTimeForPoll)
+		c.endRun(newHead)
+		c.tracker.states[holdIssueID] = "Done"
+		c.poll(staleListing(c))
+		c.assertNoRun()
+	})
+
 	t.Run("a restart keeps the hold and the fixes used", func(t *testing.T) {
 		t.Parallel()
 		c := newHoldCycle(t, withClockAtRealTimeForPoll)

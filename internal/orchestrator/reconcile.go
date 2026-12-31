@@ -671,6 +671,7 @@ func reconcileTrackerState(state *State, params ReconcileParams, log *slog.Logge
 
 			watch := pendingMergeWatch(state, issueID)
 			recordIssueOutcome(ctx, params.Store, releaseReadOutcome(ctx, params.SCMAdapter, watch, issueID, stateName, now, entryLog), entryLog)
+			removeTerminalHold(ctx, state, params.Store, issueID, entryLog)
 
 			var counts issueReleaseCounts
 			if entry != nil {

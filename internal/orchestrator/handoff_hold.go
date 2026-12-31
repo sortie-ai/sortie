@@ -761,6 +761,7 @@ func (o *holdOps) releaseGone(hold *HandoffHoldEntry) {
 	o.log.Info("handoff hold ended: issue not found in the tracker")
 	releaseIssueRuntimeState(o.ctx, o.state, o.store, issueID, o.log)
 	delete(o.state.BudgetExhausted, issueID)
+	markHandoffReleased(o.state, issueID)
 }
 
 func (o *holdOps) releaseTerminal(hold *HandoffHoldEntry, stateName string) {
