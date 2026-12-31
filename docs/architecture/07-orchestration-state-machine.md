@@ -174,7 +174,7 @@ A fix kind's watch is away only while its own fix is queued or running. It comes
 - The pull request comes from `.sortie/scm.json`. A fix that reports no workspace path, or whose file names no pull request, uses the pull request it was dispatched to continue.
 - A run's comments are recorded as handed off when it exits normally, except the comments of a review or bot review fix that stopped `blocked` or whose handoff was withheld.
 
-**Marks.** When a fix ends while the kind's stored fingerprint is still marked dispatched, the orchestrator records in memory, for that issue and kind, the end time and the fingerprint. A fingerprint stored during the run is unmarked and is not recorded as the one the fix was given. A later run of the issue moves that time forward, because any run may push.
+**Marks.** When a fix ends while the kind's stored fingerprint is still marked dispatched, the orchestrator records in memory, for that issue and kind, the end time and the fingerprint. A fingerprint stored during the run is unmarked and is not recorded as the one the fix was given. When the fingerprint cannot be read at the exit, the record holds the end time alone, and its subject matches any. A later run of the issue moves that time forward, because any run may push.
 
 - For a kind with no such record, the stored mark alone decides: a marked subject is skipped.
 - For a kind with a record, the stored mark is ignored. The pass skips only the subject the recorded fix was given, while a run of the issue is in flight and until one minute has passed since the recorded time, so the forge can show a new head.
@@ -208,7 +208,7 @@ A terminal issue, a terminal `tracker.no_change_state`, and a stage hop leave ne
 | A queued fix is dropped because | Watch | Then |
 | --- | --- | --- |
 | The issue reads no state twice, or its state or an open blocker has paused the retry for 30 minutes | Back, waits as `issue_state` | It acts once the issue is back in the handoff state. An active issue gets an ordinary run, whose exit seeds every watch |
-| `agent.max_sessions`, `agent.max_tokens`, or `agent.max_cost_usd` is reached | Back, waits as `budget` | One `budget.held` notice, and an attention item until the ceiling rises or the issue leaves the active and handoff states. It acts when the ceiling rises, with the exception below for failing checks. An active issue waits as `issue_state` and gets an ordinary run then |
+| `agent.max_sessions`, `agent.max_tokens`, or `agent.max_cost_usd` is reached | Back, waits as `budget` | One `budget.held` notice, and an attention item until the ceiling rises, the issue leaves the active and handoff states, or, in the handoff state, no fix watch of the issue is left. It acts when the ceiling rises, with the exception below for failing checks. An active issue waits as `issue_state` and gets an ordinary run then |
 | The issue is parked | Back, waits as `parked` | It acts after the release |
 | A fresh run of the issue, or another run's soft stop or failed handoff write, takes its place | Back once no run of the issue is in flight | It decides again from the live subject |
 | The issue is not found, or is returned without an ID, identifier, or title | None | Nothing, because no issue is left to work on or to tell |

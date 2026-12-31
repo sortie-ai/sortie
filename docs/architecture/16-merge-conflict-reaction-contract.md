@@ -65,7 +65,7 @@ The mark holds a head, so that the entry is re-enqueued at `now + poll_interval`
 
 After that minute an unchanged conflicting head takes the next try and then the escalation. A rebase whose exit leaves the issue parked lifts the mark and keeps the fingerprint. A triage `handled` answer makes the pass forget an ended rebase, so its mark holds.
 
-The fingerprint churns on each new push: a new head SHA produces a new fingerprint with `dispatched = 0`, so a conflict that persists across a rebase re-arms a new attempt. The not-dirty branch deletes the row entirely when the PR is not dirty, so the first subsequent dirty observation always finds `dispatched = 0` and dispatches.
+The fingerprint churns on each new push: a new head SHA produces a new fingerprint with `dispatched = 0`, so a conflict that persists across a rebase re-arms a new attempt. The not-dirty branch deletes the row entirely when the PR is not dirty, so the next dirty observation finds no stored mark. It dispatches unless a guard above defers it or the head is still held by a rebase that just ended.
 
 ### 11E.5 Escalation and episode exits
 
@@ -166,8 +166,8 @@ Per-issue `merge-conflict` reaction lifecycle (the `issue_id:merge-conflict` slo
 | pending | Reconcile tick, `Mergeability == dirty`, the mark holds this head (§11E.4) | pending | Re-enqueue at `now + poll_interval`; do not increment counter. |
 | pending | Reconcile tick, `Mergeability == dirty`, a head the mark does not hold, attribution `not_orchestrator` | pending | Delete the per-episode counter before incrementing, so the reported attempt count is `1` rather than continuing to climb across successive conflicting heads; record `HeadRecordedAt`. |
 | pending | Reconcile tick, `Mergeability == dirty`, a head the mark does not hold, attribution `unknown` | pending | Leave the per-episode counter at its prior value; record `HeadRecordedAt`. |
-| pending | Reconcile tick, `Mergeability == dirty`, a head the mark does not hold, `attempts <= MaxRetries` | dispatched | Increment per-episode counter; schedule continuation; count dispatched. The mark follows when the rebase starts (§11E.6). |
-| pending | Reconcile tick, `Mergeability == dirty`, a head the mark does not hold, `attempts > MaxRetries` | escalated | Apply escalation and record it on the entry; delete the fingerprint row; leave the per-episode counter at the rebases dispatched. The entry stays pending. MUST NOT release the claim or clear sibling slots (§11E.5). |
+| pending | Reconcile tick, `Mergeability == dirty`, a head the mark does not hold, incremented `attempts <= MaxRetries` | dispatched | Increment per-episode counter; schedule continuation; count dispatched. The mark follows when the rebase starts (§11E.6). |
+| pending | Reconcile tick, `Mergeability == dirty`, a head the mark does not hold, incremented `attempts > MaxRetries` | escalated | Apply escalation and record it on the entry; delete the fingerprint row; leave the per-episode counter at the rebases dispatched. The entry stays pending. MUST NOT release the claim or clear sibling slots (§11E.5). |
 | escalated | Reconcile tick, no ending fact (the same head, or `Mergeability == unknown`) | escalated | Re-enqueue at `now + poll_interval`. No dispatch, action, or triage run. |
 | escalated | Reconcile tick, `Mergeability != dirty` | pending | End the escalation; delete the fingerprint row and the per-episode counter; re-enqueue. Episode closes. |
 | escalated | Reconcile tick, `Mergeability == dirty`, head fingerprint differs from the subject | pending | End the escalation; the pass goes on as for a new head. |

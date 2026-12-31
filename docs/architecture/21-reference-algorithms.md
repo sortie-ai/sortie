@@ -389,7 +389,7 @@ function mark_holds(state, issue_id, kind, subject, marked):
   end = state.fix_ends[reaction_key(issue_id, kind)]
   if end is absent:
     return marked                              // the stored dispatched mark decides
-  if subject != end.subject:
+  if end.subject is known and subject != end.subject:
     return false
   return issue_id in state.running or now - end.at < recording_lag   // one minute
 ```
@@ -479,12 +479,19 @@ function reconcile_ci_status(state):
   for key, pending in state.pending_reactions where pending.kind == "ci":
     delete(state.pending_reactions, key)
 
-    ref = pending.sha or pending.branch
-    # Ahead of the status read; head is the pull request's current head.
+    if now < pending.pending_retry_at:
+      state.pending_reactions[key] = pending
+      continue
+
+    head, err = scm_adapter.current_head(pending.pull_request)
+    if err or head is empty:
+      state.pending_reactions[key] = pending           # re-enqueued with backoff
+      continue
+    # Ahead of the status read, so a held head costs none.
     if pending.escalated_at is not set and mark_holds(state, pending.issue_id, "ci", head, store.is_dispatched(pending.issue_id, "ci", head)):
       state.pending_reactions[key] = pending
       continue
-    result, err = ci_provider.fetch_ci_status(ref)
+    result, err = ci_provider.fetch_ci_status(pending.pull_request, head)
 
     if err:
       log_warn("CI status fetch failed, will retry next tick")
@@ -495,6 +502,7 @@ function reconcile_ci_status(state):
       case "passing":
         delete(state.reaction_attempts, key)
         end_escalation(pending)            # a passing verdict ends a standing escalation
+        state.pending_reactions[key] = pending           # the watch goes on for a later head
       case "pending":
         state.pending_reactions[key] = pending
       case "failing":
@@ -669,7 +677,8 @@ function reconcile_review_comments(state):
       identifier: pending.identifier,
       delay_type: continuation,
       continuation_context: {"review_comments": review_context},
-      reaction_kind: "review"
+      reaction_kind: "review",
+      continuation_target: the pull request of pending     # every retry and the run of this fix carry it
     })
     state.reaction_attempts[rkey]++
     pending.fix_unstarted = true
@@ -1649,8 +1658,10 @@ function restore_reaction(state, entry, result, stopped_blocked, terminal):
     entry.at = now                                       // any run may push
   if own is empty:
     return
-  fingerprint, marked = stored fingerprint of (issue_id, own) and its dispatched mark
-  if marked:                                             // an unmarked one was stored during the run
+  fingerprint, marked, err = stored fingerprint of (issue_id, own) and its dispatched mark
+  if err:
+    state.fix_ends[reaction_key(issue_id, own)] = {at: now, subject: unknown}
+  else if marked:                                        // an unmarked one was stored during the run
     state.fix_ends[reaction_key(issue_id, own)] = {at: now, subject: fingerprint}
   rkey = reaction_key(issue_id, own)
   if rkey not in state.pending_reactions:
