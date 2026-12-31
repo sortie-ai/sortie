@@ -1178,9 +1178,10 @@ func hasNextStage(dispatch config.DispatchConfig, ruleName string) bool {
 }
 
 // releaseAfterHandoff keeps the slot and the claim for a queued fix or label
-// command. Any other retry would run finished work again.
+// command. Any other retry would run finished work again, and so would the
+// stall retry of the run that is ending, which carries that run's kind.
 func releaseAfterHandoff(ctx context.Context, state *State, store storage.RetryEntryStore, issueID string, log *slog.Logger) (retryKept bool) {
-	if incumbent := retrySlotIncumbent(state, issueID); incumbent != nil && incumbent.ReactionKind != "" {
+	if incumbent := retrySlotIncumbent(state, issueID); incumbent != nil && incumbent.ReactionKind != "" && incumbent.OriginTrigger != triggerStall {
 		logRetrySlotDeferral(log, triggerContinuation, incumbent)
 		return true
 	}

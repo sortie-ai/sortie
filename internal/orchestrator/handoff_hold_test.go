@@ -672,6 +672,16 @@ func TestHandoffHold_Ends(t *testing.T) {
 			want: (*holdCycle).assertHeld,
 		},
 		{
+			name: "holding exit drops the stall retry of a fix",
+			act: func(c *holdCycle) {
+				c.startRun()
+				c.state.Running[holdIssueID].ReactionKind = ReactionKindCI
+				ScheduleRetry(c.state, ScheduleRetryParams{IssueID: holdIssueID, ReactionKind: ReactionKindCI, Trigger: triggerStall, DelayMS: 60_000}, func(string) {})
+				c.finishRun(WorkerExitNormal, newHead)
+			},
+			want: (*holdCycle).assertNoRun,
+		},
+		{
 			name: "holding exit drops the retry of a stalled run",
 			act: func(c *holdCycle) {
 				c.startRun()

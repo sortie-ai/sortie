@@ -1645,7 +1645,8 @@ on_worker_exit(issue_id, reason, worker_result, state):
         pass
       else if hold is not null:
         # No transition, handed_off outcome, or handoff metric. A queued fix or label
-        # command keeps the slot and claim, else any retry is canceled; the stage hop count stays.
+        # command keeps the slot and claim, else any retry is canceled, as is the stall retry
+        # of this run whatever its kind; the stage hop count stays.
         if the rule of the run has next:
           save_handoff_hold(hold)                        # the hop was not made
         end any standing ci escalation of the issue
