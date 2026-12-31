@@ -1652,10 +1652,11 @@ on_worker_exit(issue_id, reason, worker_result, state):
         end any standing ci escalation of the issue
         if hold is new:
           publish handoff.held
-        if retry_slot_incumbent(state, issue_id) is nil:
-          state.claimed.remove(issue_id)
-        else:
+        if retry_slot_incumbent(state, issue_id) is a fix or a label command, not a stall retry:
           claim_protected_for_incumbent = true
+        else:
+          cancel_retry(state, issue_id)
+          state.claimed.remove(issue_id)
       else:
         result = perform_handoff_transition(issue_id, target, verification)
         if result.ok:
