@@ -402,7 +402,6 @@ func TestReconcileMergeConflict_LiveAPI_E2E(t *testing.T) {
 		t.Errorf("GetMergeability().BaseBranch = %q, want %q", status.BaseBranch, baseBranch)
 	}
 
-	// The fingerprint row was written and marked dispatched for this head.
 	fp, dispatched, fpErr := store.GetReactionFingerprint(ctx, issueID, ReactionKindMergeConflict)
 	if fpErr != nil {
 		t.Fatalf("GetReactionFingerprint: %v", fpErr)
@@ -410,7 +409,7 @@ func TestReconcileMergeConflict_LiveAPI_E2E(t *testing.T) {
 	if fp == "" {
 		t.Error("GetReactionFingerprint returned empty fingerprint after dispatch; want set")
 	}
-	if !dispatched {
-		t.Error("GetReactionFingerprint dispatched = false after dispatch; want true")
+	if dispatched {
+		t.Error("GetReactionFingerprint dispatched = true before the fix started; want false")
 	}
 }

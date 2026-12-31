@@ -24,21 +24,24 @@ const (
 	unparkTriggerEvidenceObserved = "evidence_observed"
 )
 
-// parkHoldsReactions reports whether the issue is parked for a token limit.
-// Only a person may start such an issue again, so its reactions wait too.
-func parkHoldsReactions(state *State, issueID string) bool {
-	entry := state.Parked[issueID]
-	return entry != nil && entry.Reason == parkReasonTokenLimit
+func reactionHold(state *State, issueID string) (wait string, held bool) {
+	// A park outranks a spent budget: only a release lifts it.
+	if _, parked := state.Parked[issueID]; parked {
+		return waitParked, true
+	}
+	if _, exhausted := state.BudgetExhausted[issueID]; exhausted {
+		return waitBudget, true
+	}
+	return "", false
 }
 
-// logParkDeferral records that a challenger left the issue to its park.
-func logParkDeferral(log *slog.Logger, challenger string) {
+func logHoldDeferral(log *slog.Logger, challenger, wait string) {
 	if log == nil {
 		log = slog.Default()
 	}
-	log.Debug("issue parked, deferring",
+	log.Debug("issue on hold, deferring",
 		slog.String("challenger_kind", challenger),
-		slog.String("reason", parkReasonTokenLimit),
+		slog.String("wait", wait),
 	)
 }
 

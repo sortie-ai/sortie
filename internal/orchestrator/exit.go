@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"math"
 	"strings"
 	"time"
@@ -332,9 +333,8 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 	var blockedSoftStop bool
 	var drivesIssue bool
 	var handoffPath bool
-	var observation string
-	var observationSource string
-	var terminal bool
+	observation, observationSource := resolveTerminalObservation(entry, workerResult)
+	terminal := isTerminalState(observation, params.TerminalStates)
 	var evidenceResult handoffEvidenceResult
 	var evidenceWithheld bool
 	var evidenceWorkObserved bool
@@ -344,8 +344,6 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 		blockedSoftStop = workerResult.SoftStop && workerResult.SoftStopReason == string(workspace.StatusBlocked)
 		drivesIssue = dispatchPostureForReactionKind(entry.ReactionKind).DrivesIssueState()
 		handoffPath = params.HandoffState != "" && issueIsActive && !blockedSoftStop && drivesIssue
-		observation, observationSource = resolveTerminalObservation(entry, workerResult)
-		terminal = isTerminalState(observation, params.TerminalStates)
 
 		policy := workerResult.HandoffEvidencePolicy.Effective()
 		if handoffPath && !terminal && policy != config.HandoffEvidenceOff {
@@ -736,18 +734,23 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 	claimRetainedForIncumbent := false
 	nextAttempt := 0
 
+	hopMade := false
+
 	switch workerResult.ExitKind {
 	case WorkerExitNormal:
 		state.Completed[workerResult.IssueID] = struct{}{}
 		clearUsageLimitHolds(ctx, log, params.Store, state, entry)
 
 		for kind, commentIDs := range workerResult.HandedOffComments {
+			// The fix of a blocked or withheld run has not answered its
+			// comments, so its next try is given them again.
+			if kind == entry.ReactionKind && (blockedSoftStop || evidenceWithheld) {
+				continue
+			}
 			recordHandedOffComments(ctx, state, params.Store, workerResult.IssueID, kind, commentIDs, log)
 		}
 
 		_, claimedAtExit := state.Claimed[workerResult.IssueID]
-		terminalSuppressed := false
-		hopMade := false
 
 		// A successful handoff replaces the state the run read, and a
 		// reaction waits hours or days, so it records the state the exit
@@ -793,7 +796,6 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 			if params.HandoffState != "" {
 				metrics.IncHandoffTransitions(handoffSkipped)
 			}
-			terminalSuppressed = true
 			CancelRetry(state, workerResult.IssueID)
 			delete(state.Claimed, workerResult.IssueID)
 			resetStageHop(ctx, state, params.Store, workerResult.IssueID, stageResetTerminal, log)
@@ -922,7 +924,7 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 						if params.HandoffState != "" {
 							metrics.IncHandoffTransitions(handoffSkipped)
 						}
-						terminalSuppressed = true
+						terminal = true
 						verifiedTerminal = true
 						verifiedTerminalState = verifiedState
 					}
@@ -995,6 +997,7 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 					recordIssueOutcome(ctx, params.Store, handoffOutcome(workerResult.IssueID, resolvedTarget, params.TerminalStates, now), log)
 					metrics.IncHandoffTransitions(handoffSuccess)
 					reactionIdentity.State = resolvedTarget
+					terminal = isTerminalState(resolvedTarget, params.TerminalStates)
 					log.Info("handoff transition succeeded, incumbent preserved",
 						slog.String("handoff_state", params.HandoffState),
 						slog.String("target_state", resolvedTarget),
@@ -1006,6 +1009,7 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 				} else {
 					recordIssueOutcome(ctx, params.Store, handoffOutcome(workerResult.IssueID, resolvedTarget, params.TerminalStates, now), log)
 					reactionIdentity.State = resolvedTarget
+					terminal = isTerminalState(resolvedTarget, params.TerminalStates)
 					log.Info("handoff transition succeeded, releasing claim",
 						slog.String("handoff_state", params.HandoffState),
 						slog.String("target_state", resolvedTarget),
@@ -1093,12 +1097,13 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 		}
 		// A made hop leaves the issue active on its next stage, which owns any
 		// reaction from here on, so the run that hopped seeds none.
-		reactionEnqueueAllowed := claimedAtExit && (handoffPath || stillClaimed) && !terminalSuppressed && !hopMade
-		// A fix session leaves the issue in the handoff state and releases
-		// its claim, but its push gives the pull request a new head, so the
-		// watches keyed on that head must start over.
-		fixExit := claimedAtExit && dispatchPostureForReactionKind(entry.ReactionKind) == PostureFix && !blockedSoftStop && !terminalSuppressed
-		headWatchesAllowed := reactionEnqueueAllowed || fixExit
+		reactionEnqueueAllowed := claimedAtExit && (handoffPath || stillClaimed) && !terminal && !hopMade
+		// A reaction continuation runs in the handoff state and releases its
+		// claim at exit, yet its push can move the head, so the head watches
+		// must start over. A read-only review pushes nothing.
+		reactionExit := claimedAtExit && isKnownReactionKind(entry.ReactionKind) && dispatchPostureForReactionKind(entry.ReactionKind) != PostureReview &&
+			!blockedSoftStop && !terminal && !hopMade
+		headWatchesAllowed := reactionEnqueueAllowed || reactionExit
 		var seededKinds []string
 
 		if headWatchesAllowed {
@@ -1374,26 +1379,16 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 				slog.Any("error", workerResult.Error),
 			)
 			agentErr, isAgentErr := errors.AsType[*domain.AgentError](workerResult.Error)
-			observed, _ := resolveTerminalObservation(entry, workerResult)
 			if isAgentErr && agentErr.Kind == domain.ErrTurnTokenLimit &&
 				dispatchPostureForReactionKind(entry.ReactionKind).DrivesIssueState() &&
-				!isTerminalState(observed, params.TerminalStates) {
-				interrupted := []string{entry.ReactionKind}
-				if queued := retrySlotIncumbent(state, workerResult.IssueID); queued != nil {
-					interrupted = append(interrupted, queued.ReactionKind)
-					// The queued run never started, so it gives back the try its
-					// scheduling counted.
-					if key := ReactionKey(workerResult.IssueID, queued.ReactionKind); state.ReactionAttempts[key] > 0 {
-						state.ReactionAttempts[key]--
-					}
-				}
+				!terminal {
 				parkIssue(state, parkIssueParams{
 					IssueID:        workerResult.IssueID,
 					Identifier:     workerResult.Identifier,
 					DisplayID:      entry.Issue.DisplayID,
 					IssueIdentity:  issueIdentityOf(entry.Issue),
 					Run:            followedRun,
-					ObservedState:  observed,
+					ObservedState:  observation,
 					Reason:         parkReasonTokenLimit,
 					Label:          params.HandoffParkingLabel,
 					Store:          params.Store,
@@ -1402,9 +1397,6 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 					Logger:         log,
 					Ctx:            ctx,
 				})
-				for _, kind := range interrupted {
-					restoreReaction(ctx, state, params, entry, workerResult, kind, now, log)
-				}
 			} else {
 				delete(state.Claimed, workerResult.IssueID)
 			}
@@ -1426,6 +1418,10 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 				}
 			}
 		}
+	}
+
+	if !hopMade {
+		restoreReaction(ctx, state, params, entry, workerResult, blockedSoftStop, terminal, now, log)
 	}
 
 	deleteLivePass(ctx, params.Store, workerResult.IssueID, storage.LivePassRunning, log)
@@ -1501,12 +1497,9 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 	return outcome
 }
 
-// seedPullRequestReaction puts the pending reaction of kind for the run's
-// pull request into state, recording identity as its issue, and reports
-// whether it did. A new CI entry replaces a pending one and carries its
-// escalation over. A pending entry of another kind is kept, so that its
-// in-progress debounce survives. Only the CI, review, bot review, and merge
-// conflict kinds seed.
+// seedPullRequestReaction reports whether it seeded a watch. A pending entry
+// stays, so that its debounce survives, except a CI one: its replacement is
+// due at once, with a full window and this run's data.
 func seedPullRequestReaction(
 	state *State,
 	params HandleWorkerExitParams,
@@ -1530,12 +1523,22 @@ func seedPullRequestReaction(
 	case ReactionKindMergeConflict:
 		configured = params.MergeConflictReactionConfigured
 	}
-	if !configured || params.SCMAdapter == nil || workerResult.WorkspacePath == "" {
+	if !configured || params.SCMAdapter == nil {
 		return false
 	}
 
-	scm := workspace.ReadSCMMetadata(workerResult.WorkspacePath, log)
-	if scm.PRNumber <= 0 || scm.Owner == "" || scm.Repo == "" || scm.Branch == "" {
+	var scm domain.SCMMetadata
+	if workerResult.WorkspacePath != "" {
+		scm = workspace.ReadSCMMetadata(workerResult.WorkspacePath, log)
+	}
+	pr := pullRequestRef{Number: scm.PRNumber, Owner: scm.Owner, Repo: scm.Repo, Branch: scm.Branch, HeadSHA: scm.SHA}
+	if !canBeWatched(pr) && kind == entry.ReactionKind {
+		// A run cancelled in preparation reports no workspace, and a hook can
+		// write no pull request number.
+		target := entry.Continuation
+		pr = pullRequestRef{Number: target.PRNumber, Owner: target.Owner, Repo: target.Repo, Branch: target.Branch}
+	}
+	if !canBeWatched(pr) {
 		if kind == ReactionKindCI && scm.Branch != "" {
 			log.Debug("ci watch not seeded: workspace metadata missing pull request identity",
 				slog.Int("pr_number", scm.PRNumber),
@@ -1555,13 +1558,13 @@ func seedPullRequestReaction(
 	var kindData any
 	switch kind {
 	case ReactionKindCI:
-		kindData = &CIReactionData{PRNumber: scm.PRNumber, Owner: scm.Owner, Repo: scm.Repo, Branch: scm.Branch, SHA: scm.SHA}
+		kindData = &CIReactionData{PRNumber: pr.Number, Owner: pr.Owner, Repo: pr.Repo, Branch: pr.Branch, SHA: pr.HeadSHA}
 	case ReactionKindReview:
-		kindData = &ReviewReactionData{PRNumber: scm.PRNumber, Owner: scm.Owner, Repo: scm.Repo, Branch: scm.Branch, SHA: scm.SHA}
+		kindData = &ReviewReactionData{PRNumber: pr.Number, Owner: pr.Owner, Repo: pr.Repo, Branch: pr.Branch, SHA: pr.HeadSHA}
 	case ReactionKindBotReview:
-		kindData = &BotReviewReactionData{PRNumber: scm.PRNumber, Owner: scm.Owner, Repo: scm.Repo, Branch: scm.Branch, SHA: scm.SHA}
+		kindData = &BotReviewReactionData{PRNumber: pr.Number, Owner: pr.Owner, Repo: pr.Repo, Branch: pr.Branch, SHA: pr.HeadSHA}
 	case ReactionKindMergeConflict:
-		kindData = &MergeConflictReactionData{PRNumber: scm.PRNumber, Owner: scm.Owner, Repo: scm.Repo, Branch: scm.Branch, SHA: scm.SHA}
+		kindData = &MergeConflictReactionData{PRNumber: pr.Number, Owner: pr.Owner, Repo: pr.Repo, Branch: pr.Branch, SHA: pr.HeadSHA}
 	}
 
 	createdAt := time.Now().UTC()
@@ -1587,42 +1590,92 @@ func seedPullRequestReaction(
 		IssueIdentity: identity,
 	}
 	carryEscalation(seeded, pending)
+	if exists {
+		cancelReactionTriage(pending)
+	}
 	state.PendingReactions[rkey] = seeded
 	return true
 }
 
-// restoreReaction undoes what scheduling a run of the reaction kind consumed:
-// the pending reaction and the undispatched state of its fingerprint. Without
-// both, nothing returns to that work after the park is released. An empty kind
-// consumed neither.
+func canBeWatched(pr pullRequestRef) bool {
+	return pr.Number > 0 && pr.Owner != "" && pr.Repo != "" && pr.Branch != ""
+}
+
+// restoreReaction must run after the exit has parked the issue and filled the
+// retry slot, because both decide where the watch goes and whether its mark
+// stays.
 func restoreReaction(
 	ctx context.Context,
 	state *State,
 	params HandleWorkerExitParams,
 	entry *RunningEntry,
 	workerResult WorkerResult,
-	kind string,
+	stoppedBlocked bool,
+	terminal bool,
 	now time.Time,
 	log *slog.Logger,
 ) {
-	if kind == "" {
+	issueID := workerResult.IssueID
+	if terminal {
+		prefix := issueID + ":"
+		maps.DeleteFunc(state.ReactionAttempts, func(key string, _ int) bool {
+			return strings.HasPrefix(key, prefix)
+		})
+		maps.DeleteFunc(state.ReactionReportedComments, func(key string, _ map[string]struct{}) bool {
+			return strings.HasPrefix(key, prefix)
+		})
+		releaseQueuedFixes(state, issueID)
 		return
-	}
-	if seedPullRequestReaction(state, params, entry, workerResult, kind, issueIdentityOf(entry.Issue), log) {
-		recordReactionActivity(ctx, params.Store, workerResult.IssueID, entry.StageLineage,
-			storage.ReactionActivityWatch, []string{kind}, now, log)
 	}
 
-	fingerprint, dispatched, err := params.Store.GetReactionFingerprint(ctx, workerResult.IssueID, kind)
-	if err != nil {
-		log.Warn("failed to read the fingerprint of a reaction the park interrupted",
-			slog.String("reaction_kind", kind),
-			slog.Any("error", err),
-		)
+	// Any run can push, so every ended fix waits for the forge anew.
+	for _, kind := range fixKinds {
+		key := ReactionKey(issueID, kind)
+		if end, ended := state.FixEnds[key]; ended {
+			end.at = now
+			state.FixEnds[key] = end
+		}
+	}
+
+	own := entry.ReactionKind
+	if !isFixKind(own) {
 		return
 	}
-	if dispatched {
-		clearDispatchedMark(ctx, params.Store, workerResult.IssueID, kind, fingerprint, log)
+	ownKey := ReactionKey(issueID, own)
+
+	fingerprint, dispatched, err := params.Store.GetReactionFingerprint(ctx, issueID, own)
+	switch {
+	case err != nil:
+		log.Warn("failed to read the fingerprint of an ended fix",
+			slog.String("reaction_kind", own),
+			slog.Any("error", err),
+		)
+		state.FixEnds[ownKey] = fixEnd{at: now}
+	case dispatched:
+		// An unmarked fingerprint is one a pass stored during the run, not
+		// the subject this fix was given.
+		state.FixEnds[ownKey] = fixEnd{at: now, subject: fingerprint}
+	}
+
+	if _, watched := state.PendingReactions[ownKey]; !watched &&
+		seedPullRequestReaction(state, params, entry, workerResult, own, issueIdentityOf(entry.Issue), log) {
+		recordReactionActivity(ctx, params.Store, issueID, entry.StageLineage,
+			storage.ReactionActivityWatch, []string{own}, now, log)
+	}
+
+	if retry := retrySlotIncumbent(state, issueID); retry != nil && retry.ReactionKind == own {
+		if watch, watched := state.PendingReactions[ownKey]; watched {
+			delete(state.PendingReactions, ownKey)
+			state.QueuedWatches[ownKey] = watch
+		}
+		return
+	}
+	if stoppedBlocked && state.ReactionAttempts[ownKey] > 0 {
+		state.ReactionAttempts[ownKey]--
+	}
+	// The release of the park must find this work again.
+	if _, parked := state.Parked[issueID]; parked && dispatched {
+		clearDispatchedMark(ctx, params.Store, issueID, own, fingerprint, log)
 	}
 }
 

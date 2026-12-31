@@ -61,16 +61,7 @@ func reconcileBotReviewComments(state *State, params ReconcileParams, log *slog.
 		// A standing escalation is never aged out; its own facts end it.
 		if ttl > 0 && !pending.escalationStands() && now.Sub(watchWindowStart(pending)) > ttl {
 			cancelReactionTriage(pending)
-			// A spent counter outlives the drop, as it outlives a budget
-			// escalation, so the next seeded entry cannot reopen the
-			// budget or re-report comments already reported. The
-			// handed-off cache key goes at any counter value because the
-			// stored rows are the record and the next check reloads them.
-			if state.ReactionAttempts[rkey] < params.BotReviewConfig.MaxContinuationTurns {
-				delete(state.ReactionAttempts, rkey)
-				delete(state.ReactionReportedComments, rkey)
-			}
-			delete(state.ReactionHandedOffComments, rkey)
+			forgetWatchCounts(state, rkey, ReactionKindBotReview, params)
 			entryLog.Warn("bot review watch window elapsed, dropping",
 				slog.Int64("window_ms", int64(ttl/time.Millisecond)),
 				slog.Int64("age_ms", int64(now.Sub(watchWindowStart(pending))/time.Millisecond)),
@@ -173,12 +164,12 @@ func reconcileBotReviewComments(state *State, params ReconcileParams, log *slog.
 			entryLog.Warn("failed to get bot review reaction fingerprint, proceeding without dedup",
 				slog.Any("error", fpErr),
 			)
-		} else if storedFP == fingerprint && dispatched {
+		} else if markHolds(state, pending.IssueID, ReactionKindBotReview, fingerprint, storedFP == fingerprint && dispatched, now) {
 			pending.PendingRetryAt = now.Add(pollInterval)
 			pending.LastCheck = commentReactionCheck(now, len(actionable), 0)
 			pending.LastCheck.Comments.Handled = triageHandledFor(ctx, params.Store, pending, fingerprint, entryLog)
 			requeueReaction(state, key, pending, waitPollInterval)
-			entryLog.Debug("bot review comments already dispatched for this fingerprint")
+			entryLog.Debug("not acting on bot review comments for this fingerprint")
 			continue
 		}
 
@@ -197,11 +188,11 @@ func reconcileBotReviewComments(state *State, params ReconcileParams, log *slog.
 		pending.LastCheck = commentReactionCheck(now, len(actionable),
 			newCommentCount(state, pending.IssueID, ReactionKindBotReview, actionable))
 
-		if parkHoldsReactions(state, pending.IssueID) {
-			logParkDeferral(entryLog, ReactionKindBotReview)
+		if wait, held := reactionHold(state, pending.IssueID); held {
+			logHoldDeferral(entryLog, ReactionKindBotReview, wait)
 			pending.PendingRetryAt = now.Add(pollInterval)
 			pending.WatchRestartedAt = pending.PendingRetryAt
-			requeueReaction(state, key, pending, waitParked)
+			holdReaction(state, key, pending, wait, params, now, entryLog)
 			continue
 		}
 
@@ -298,7 +289,7 @@ func reconcileBotReviewComments(state *State, params ReconcileParams, log *slog.
 			Logger:              entryLog,
 
 			IssueIdentity: pending.IssueIdentity,
-		}, params.OnRetryFire, now)
+		}, params.OnRetryFire, now, pending)
 
 		state.ReactionAttempts[rkey]++
 

@@ -1163,6 +1163,7 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
 		MergeCompletionConfig:             o.mergeCompletionConfig,
 		MergeCompletionReactionConfigured: o.mergeCompletionReactionConfigured,
 		WorkspaceRoot:                     cfg.Workspace.Root,
+		RetentionDays:                     cfg.Workspace.RetentionDays,
 		CITriage:                          o.ciTriage,
 		SkipReactions:                     o.once != nil,
 	})
@@ -2120,13 +2121,12 @@ var ceilingSettingByBudgetReason = map[string]string{
 }
 
 // rebuildBudgetExhausted replaces the BudgetExhausted set once per tick from
-// run_history, as the union of the session-count, token-sum, and money gates
-// scoped to the candidate set. Money budget takes precedence, then token
-// budget. On a query error for one axis, the prior entries for that axis are
-// folded back in so a transient error never drops an issue mid-tick. An issue entering the set
-// for the first time under a given reason produces one log record and one
-// counter increment; a hold the memory already knows produces neither. Must
-// run on the event loop.
+// run_history, as the union of the session-count, token-sum, and money gates.
+// Money budget takes precedence, then token budget. On a query error for one
+// axis, the prior entries for that axis are folded back in so a transient error
+// never drops an issue mid-tick. An issue entering the set for the first time
+// under a given reason produces one log record and one counter increment; a
+// hold the memory already knows produces neither. Must run on the event loop.
 func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.ServiceConfig, sorted []domain.Issue) {
 	if cfg.Agent.MaxSessions == 0 && cfg.Agent.MaxTokens == 0 && cfg.Agent.MaxCostUSD == 0 {
 		prior := o.state.BudgetExhausted
@@ -2150,6 +2150,22 @@ func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.Se
 	}
 
 	prior := o.state.BudgetExhausted
+	// An issue in the handoff state is no candidate, yet its watch still
+	// waits for the ceiling to rise.
+	for _, pending := range o.state.PendingReactions {
+		held := prior[pending.IssueID]
+		if held == nil || !isFixKind(pending.Kind) || pending.Wait == waitIssueState {
+			continue
+		}
+		if _, listed := identifierByID[pending.IssueID]; listed {
+			continue
+		}
+		candidateIDs = append(candidateIDs, pending.IssueID)
+		identifierByID[pending.IssueID] = held.Identifier
+		displayIDByID[pending.IssueID] = held.DisplayID
+		identityByID[pending.IssueID] = held.IssueIdentity
+	}
+
 	fresh := make(map[string]*BudgetExhaustedEntry)
 	now := time.Now().UTC()
 

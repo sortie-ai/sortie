@@ -35,9 +35,11 @@ type Spend struct {
 	CostUSD  float64
 }
 
-// debounceWait is the Wait value of a review row that waits for comments to
-// settle.
-const debounceWait = "debounce"
+const (
+	debounceWait   = "debounce"
+	issueStateWait = "issue_state"
+	budgetWait     = "budget"
+)
 
 // pairedKinds is the order in which pending reactions yield outcomes.
 var pairedKinds = []string{
@@ -99,11 +101,13 @@ func selectOutcomes(s Situation, c Context) []outcomePair {
 		}
 	}
 	for _, kind := range pairedKinds {
-		if _, fixes := fixVocabulary[kind]; fixes && s.ReactionsHeld {
+		_, fixes := fixVocabulary[kind]
+		if fixes && s.ReactionsHeld {
 			continue
 		}
 		for _, row := range s.PendingReactions {
-			if row.Kind != kind {
+			held := fixes && (row.Wait == issueStateWait || row.Wait == budgetWait)
+			if row.Kind != kind || held {
 				continue
 			}
 			if pair, ok := reactionPair(row, s, c); ok {

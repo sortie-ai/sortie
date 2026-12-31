@@ -167,6 +167,8 @@ on_tick(state, once):
 
   sorted = sort_for_dispatch(issues)
 
+  # Also re-evaluates an issue it already holds that has a pending fix reaction
+  # (ci, review, bot-review, merge-conflict) not waiting as "issue_state".
   state = rebuild_budget_exhausted(state, sorted)
   # A release by a person's gesture moves the park from state.parked to
   # state.park_releases and keeps its persisted row; a release by a worker
@@ -289,24 +291,30 @@ function confirmed_park_state(park, issue_id, listed_state):
 
 ```text
 function reconcile_running_issues(state):
+  state = return_dropped_watches(state)
   state = reconcile_stalled_runs(state)
 
-  running_ids = keys(state.running)
-  if running_ids is empty:
+  read_ids = keys(state.running) and keys(state.stage_hops) plus the issue IDs of state.pending_reactions
+  if read_ids is empty:
     state = reconcile_ci_status(state)
     state = reconcile_review_comments(state)
     return state
 
   read_started_at = now()                              // kept as taken, so reads compare by elapsed time
-  refreshed = tracker.fetch_issue_states_and_labels_by_ids(running_ids)
+  refreshed = tracker.fetch_issue_states_and_labels_by_ids(read_ids)
   if refreshed failed:
     log_debug("keep workers running")
+    state = defer_elsewhere(state, covers=(pending -> pending.wait == "issue_state"))
     state = reconcile_ci_status(state)
     state = reconcile_review_comments(state)
     return state
 
   for issue in refreshed:
     entry = state.running[issue.id]
+    if entry is absent:
+      if issue.state in terminal_states:
+        release_issue_runtime_state(state, issue.id)
+      continue
     if issue.state is empty:                           // the issue reads no configured state
       if confirm_no_state(entry.no_state_observed):    // sets an unset flag and returns false; true when already set
         state = terminate_running_issue(state, issue.id, cleanup_workspace=false)
@@ -321,9 +329,69 @@ function reconcile_running_issues(state):
     else:
       state = terminate_running_issue(state, issue.id, cleanup_workspace=false)
 
+  state = defer_elsewhere(state, covers=(pending ->
+      pending.issue_id in refreshed
+      and refreshed[pending.issue_id].state is not handoff_state   // every state, when none is configured
+      and not issue_is_driven(state, pending.issue_id)))           // running, retrying, claimed, or parked
   state = reconcile_ci_status(state)
   state = reconcile_review_comments(state)
   return state
+```
+
+A fix kind is `ci`, `review`, `bot-review`, or `merge-conflict`. The watch of a scheduled fix waits in `state.queued_watches` (Section 7.3):
+
+```text
+function return_dropped_watches(state):
+  for key, watch in state.queued_watches:
+    if watch.issue_id in state.running or the retry slot of watch.issue_id holds a retry of watch.kind:
+      continue
+    forget_queued_fix(state, watch.issue_id, watch.kind)
+    if key not in state.pending_reactions:
+      watch.head_recorded_at = zero           // an unchanged head is not someone else's push
+      watch.watch_restarted_at = now
+      state.pending_reactions[key] = watch
+      log_info("watch restored", watch.kind)
+  return state
+
+function forget_queued_fix(state, issue_id, kind):
+  watch = state.queued_watches.pop(reaction_key(issue_id, kind))
+  if watch is present and watch.fix_unstarted:
+    watch.fix_unstarted = false
+    give back one of state.reaction_attempts for (issue_id, kind), not below zero
+
+function defer_elsewhere(state, covers):
+  for key, pending in state.pending_reactions where pending.kind is a fix kind:
+    if pending.escalated_at is set or now < pending.pending_retry_at or not covers(pending):
+      continue
+    pending.pending_retry_at = now + poll_interval_ms
+    pending.watch_restarted_at = pending.pending_retry_at
+    delete(state.pending_reactions, key)
+    hold_reaction(state, key, pending, "issue_state")          // no forge call
+  return state
+
+function reaction_hold(state, issue_id):
+  if issue_id in state.parked:
+    return "parked", true
+  if issue_id in state.budget_exhausted:
+    return "budget", true
+  return "", false
+
+function hold_reaction(state, key, pending, wait):
+  if pending.held_since is zero or pending.wait not in ("issue_state", "parked", "budget"):
+    pending.held_since = now                   // scheduling a fix zeroes it
+  if retention_days > 0 and now - pending.held_since > retention_days:
+    end the watch as an elapsed watch window does, and log_warn with wait
+    return
+  pending.wait = wait
+  state.pending_reactions[key] = pending
+
+function mark_holds(state, issue_id, kind, subject, marked):
+  end = state.fix_ends[reaction_key(issue_id, kind)]
+  if end is absent:
+    return marked                              // the stored dispatched mark decides
+  if end.subject is known and subject != end.subject:
+    return false
+  return issue_id in state.running or now - end.at < recording_lag   // one minute
 ```
 
 ```text
@@ -403,6 +471,8 @@ function end_outside_handoff(state, issue_id, listed_state):
   return state
 ```
 
+The CI pass, without its watch window, triage, and retry-slot checks (Section 11A.4):
+
 ```text
 function reconcile_ci_status(state):
   if ci_provider is nil:
@@ -411,8 +481,34 @@ function reconcile_ci_status(state):
   for key, pending in state.pending_reactions where pending.kind == "ci":
     delete(state.pending_reactions, key)
 
-    ref = pending.sha or pending.branch
-    result, err = ci_provider.fetch_ci_status(ref)
+    if now < pending.pending_retry_at:
+      state.pending_reactions[key] = pending
+      continue
+
+    # Every re-enqueue below first backs off pending.pending_retry_at.
+    pr, err = scm_adapter.get_mergeability(pending.pull_request)
+    if err is not_found or pr.merged or pr.closed:
+      end_escalation(pending)
+      delete(state.reaction_attempts, key)
+      continue                                           # the watch ends
+    head = pr.head_sha
+    if err or head is empty:
+      state.pending_reactions[key] = pending
+      continue
+    stored_head, dispatched, err = store.get_reaction_fingerprint(pending.issue_id, "ci")
+    if err:
+      stored_head, dispatched = head, false              # a failed read is not a head change
+    if stored_head != head:
+      err = store.upsert_reaction_fingerprint(pending.issue_id, "ci", head)   # clears the mark
+      if err:
+        state.pending_reactions[key] = pending
+        continue
+      start a new feedback epoch for head (Section 11A.9)
+    # Ahead of the status read, so a held head costs none. A new head is never held.
+    else if pending.escalated_at is not set and mark_holds(state, pending.issue_id, "ci", head, dispatched):
+      state.pending_reactions[key] = pending
+      continue
+    result, err = ci_provider.fetch_ci_status(pending.pull_request, head)
 
     if err:
       log_warn("CI status fetch failed, will retry next tick")
@@ -423,6 +519,7 @@ function reconcile_ci_status(state):
       case "passing":
         delete(state.reaction_attempts, key)
         end_escalation(pending)            # a passing verdict ends a standing escalation
+        state.pending_reactions[key] = pending           # the watch goes on for a later head
       case "pending":
         state.pending_reactions[key] = pending
       case "failing":
@@ -432,10 +529,10 @@ function reconcile_ci_status(state):
           else:
             state.pending_reactions[key] = pending   # a standing escalation dispatches nothing
             continue
-        if park_holds_reactions(state, pending.issue_id):
-          back off pending.pending_retry_at as a deferral does
+        wait, held = reaction_hold(state, pending.issue_id)
+        if held:
           pending.watch_restarted_at = pending.pending_retry_at   # the window is measured from here
-          state.pending_reactions[key] = pending       # waits as "parked"; runs no triage, records no run
+          hold_reaction(state, key, pending, wait)     # "parked" or "budget"; runs no triage, records no run
           continue
         handle_ci_failure(state, pending, result)
 
@@ -456,8 +553,8 @@ function reconcile_review_comments(state):
 
     # Watch window; a spent counter survives the drop. The cached
     # handed-off set is dropped at any counter value, its rows are kept.
-    # watch_start is watch_restarted_at when a retry-slot deferral or a wait
-    # under a park set it, else created_at. A standing escalation is never
+    # watch_start is watch_restarted_at when a retry-slot deferral, a hold, or
+    # the return of a dropped fix's watch set it, else created_at. A standing escalation is never
     # aged out.
     if review_config.watch_window_ms > 0 and pending.escalated_at is not set and now - watch_start(pending) > review_config.watch_window_ms:
       cancel_triage(pending)
@@ -511,7 +608,7 @@ function reconcile_review_comments(state):
     # Dedup via reaction_fingerprints table
     store.upsert_reaction_fingerprint(pending.issue_id, "review", fingerprint)
     stored_fp, dispatched = store.get_reaction_fingerprint(pending.issue_id, "review")
-    if stored_fp == fingerprint and dispatched:
+    if mark_holds(state, pending.issue_id, "review", fingerprint, stored_fp == fingerprint and dispatched):
       pending.pending_retry_at = now + poll_interval
       state.pending_reactions[key] = pending
       continue
@@ -555,11 +652,12 @@ function reconcile_review_comments(state):
       state.pending_reactions[key] = pending
       continue
 
-    # A token-limit park holds the reaction until a person releases it
-    if park_holds_reactions(state, pending.issue_id):
+    # A park or a budget ceiling holds the reaction until it ends
+    wait, held = reaction_hold(state, pending.issue_id)
+    if held:
       pending.pending_retry_at = now + poll_interval   # not the next poll, unlike a retry-slot deferral
       pending.watch_restarted_at = pending.pending_retry_at   # an interval past the window cannot expire the watch first
-      state.pending_reactions[key] = pending        # waits as "parked"
+      hold_reaction(state, key, pending, wait)      # waits as "parked" or "budget"
       continue
 
     # Retry slot arbitration
@@ -579,6 +677,8 @@ function reconcile_review_comments(state):
 
     # Triage gate, above the dispatch counter
     verdict = triage_gate(state, pending, review_config.triage, review_context)
+    if verdict == "handled":
+      delete(state.fix_ends, rkey)                  # the answer keeps its mark
     if verdict in ("wait", "handled"):
       pending.pending_retry_at = now + poll_interval
       state.pending_reactions[key] = pending
@@ -593,16 +693,20 @@ function reconcile_review_comments(state):
       identifier: pending.identifier,
       delay_type: continuation,
       continuation_context: {"review_comments": review_context},
-      reaction_kind: "review"
+      reaction_kind: "review",
+      continuation_target: the pull request of pending     # every retry and the run of this fix carry it
     })
     state.reaction_attempts[rkey]++
+    pending.fix_unstarted = true
+    pending.held_since = zero
+    state.queued_watches[rkey] = pending           # the watch waits here until the run starts or the fix is dropped
     # The comments join the handed-off set when the run exits normally,
     # not here (Section 16.6)
 
   return state
 ```
 
-`park_holds_reactions` is true exactly when the issue is parked with the reason `turn_token_limit`. The bot review and merge conflict passes apply the same check ahead of their retry-slot arbitration, each setting its next check one of its own poll intervals ahead (Sections 11D and 11E).
+The bot review and merge conflict passes apply `mark_holds` to their own subject and `reaction_hold` ahead of their retry-slot arbitration, each setting its next check one of its own poll intervals ahead (Sections 11D and 11E). Every pass that schedules a fix of a fix kind counts the try and moves its entry to `state.queued_watches` as the review pass does.
 
 ### 16.4 Dispatch One Issue
 
@@ -1174,6 +1278,11 @@ on_worker_exit(issue_id, reason, worker_result, state):
   evidence_withheld = false
   evidence_work_observed = false
   absence_parked = false
+  stage_hop_made = false
+  # Judged once, for every exit kind. The withheld-handoff read, the handoff
+  # verification read, and a written terminal target also set it.
+  terminal = is_terminal_state(resolve_terminal_observation(running_entry, worker_result),
+      cfg.tracker.terminal_states)
 
   # A normal exit resolves the conditions of its handoff disposition
   # here, ahead of the persist, because a withheld handoff is what
@@ -1186,7 +1295,6 @@ on_worker_exit(issue_id, reason, worker_result, state):
     # common non-active state at a normal exit is the handoff state
     # itself, applied by the agent through its own tracker calls.
     observation = resolve_terminal_observation(running_entry, worker_result)
-    terminal = is_terminal_state(observation, cfg.tracker.terminal_states)
     is_active = is_active_state(running_entry.issue.state, cfg.tracker.active_states)
     drives_state = dispatch_drives_issue_state(running_entry)
     blocked_soft_stop = is_blocked_soft_stop(running_entry, worker_result)
@@ -1290,10 +1398,11 @@ on_worker_exit(issue_id, reason, worker_result, state):
     # The comments the first prompt presented join the handed-off set, in
     # the cache and as rows, ahead of the reaction seeding below
     for kind, ids in worker_result.handed_off_comments:
+      if kind == running_entry.reaction_kind and (blocked_soft_stop or evidence_withheld):
+        continue                                   # they stay new for a later fix
       record_handed_off_comments(state, issue_id, kind, ids)
     was_claimed = issue_id in state.claimed
     claim_protected_for_incumbent = false
-    stage_hop_made = false
 
     # Exactly one of six dispositions applies, evaluated in this order;
     # the first match wins and overrides every later one.
@@ -1309,6 +1418,7 @@ on_worker_exit(issue_id, reason, worker_result, state):
       else:
         cancel_retry(state, issue_id)
         state.claimed.remove(issue_id)
+      restore_reaction(state, running_entry, worker_result, stopped_blocked=true, terminal)
       delete_live_pass(issue_id, "running")           // a failure is logged
       notify_observers()
       return state
@@ -1323,6 +1433,7 @@ on_worker_exit(issue_id, reason, worker_result, state):
       state.claimed.remove(issue_id)
       reset_stage_hop(state, issue_id, "terminal")
       log_info("handoff suppressed for terminal issue", observation)
+      restore_reaction(state, running_entry, worker_result, stopped_blocked=false, terminal)
       delete_live_pass(issue_id, "running")           // a failure is logged
       notify_observers()
       return state
@@ -1358,6 +1469,7 @@ on_worker_exit(issue_id, reason, worker_result, state):
       # existing suppression and ends the issue's hop count.
       verification = verify_exit_state(issue_id, observation)
       if verification.terminal:
+        terminal = true
         reset_stage_hop(state, issue_id, "terminal")
       else:
         hop = advance_stage(state, running_entry, worker_result, declared)
@@ -1374,6 +1486,7 @@ on_worker_exit(issue_id, reason, worker_result, state):
       else:
         result = perform_handoff_transition(issue_id, target, verification)
         if result.ok:
+          terminal = is_terminal_state(target, cfg.tracker.terminal_states)
           reset_stage_hop(state, issue_id, "handoff")
           if retry_slot_incumbent(state, issue_id) is nil:
             state.claimed.remove(issue_id)
@@ -1441,14 +1554,28 @@ on_worker_exit(issue_id, reason, worker_result, state):
     # exactly as an ordinary released claim would. An exit that made a stage
     # hop seeds no reaction of any kind: the hop released the previous
     # stage's reactions and the next stage owns the issue.
+    #
+    # A reaction continuation other than a label review, a label-fix run
+    # included, runs while the issue sits in the handoff state and releases its
+    # claim, and its push may give the pull request a new head. When it was
+    # claimed, did not stop blocked, and is neither terminal nor hopped, it
+    # also seeds the head watches: ci, review, bot-review, merge-conflict, and
+    # merge. The predicate above alone seeds the label-command and
+    # merge-completion kinds.
     still_claimed = (issue_id in state.claimed) and not claim_protected_for_incumbent
-    if was_claimed and not stage_hop_made and (handoff_path or still_claimed):
+    enqueue_allowed = was_claimed and not stage_hop_made and not terminal and (handoff_path or still_claimed)
+    reaction_exit = was_claimed and not stage_hop_made and not terminal and not blocked_soft_stop
+        and running_entry.reaction_kind is a known kind other than "label-review"
+    if enqueue_allowed or reaction_exit:
       scm = read_scm_metadata(workspace_path) if workspace_path is not empty else nil
+      # For the run's own fix kind, a pull request the workspace does not
+      # name is taken from the run's continuation target.
 
       # CI is rewritten on every exit so it always carries the ref the
       # latest run pushed.
       if ci_provider is not nil and scm is not nil and scm.branch is not empty:
         rkey = reaction_key(issue_id, "ci")
+        cancel_triage(state.pending_reactions[rkey])   # the replaced entry's run, if any
         state.pending_reactions[rkey] = {
           issue_id, identifier, display_id, attempt,
           kind: "ci", branch: scm.branch, sha: scm.sha
@@ -1473,6 +1600,8 @@ on_worker_exit(issue_id, reason, worker_result, state):
       # present, when the workspace SCM metadata satisfies that kind's
       # field requirements.
       for kind in configured_reaction_kinds(cfg) - {"ci", "review"}:
+        if not enqueue_allowed and kind not in ("bot-review", "merge-conflict", "merge"):
+          continue
         rkey = reaction_key(issue_id, kind)
         if rkey not in state.pending_reactions and scm is not nil
             and satisfies_field_requirements(scm, kind):
@@ -1508,14 +1637,7 @@ on_worker_exit(issue_id, reason, worker_result, state):
       observation = resolve_terminal_observation(running_entry, worker_result)
       if run_error is a turn_token_limit error and dispatch_drives_issue_state(running_entry)
           and not is_terminal_state(observation, cfg.tracker.terminal_states):
-        interrupted = [running_entry.reaction_kind]
-        if retry_slot_incumbent(state, issue_id) is not nil:
-          queued_kind = retry_slot_incumbent(state, issue_id).reaction_kind
-          interrupted.append(queued_kind)
-          give back one of state.reaction_attempts for queued_kind, if any   # its run never started
-        park_issue(state, issue_id, reason="turn_token_limit")
-        for each kind in interrupted:
-          restore_reaction(state, running_entry, worker_result, kind)
+        park_issue(state, issue_id, reason="turn_token_limit")   # a queued fix it cancels returns on the next tick
       else:
         state.claimed.remove(issue_id)
     elif retry_slot_incumbent(state, issue_id) is nil:
@@ -1528,6 +1650,10 @@ on_worker_exit(issue_id, reason, worker_result, state):
     # else: the retry slot (Section 7.5) is occupied, so this exit defers
     # to the incumbent instead of scheduling a backoff retry.
 
+  # After the exit has parked the issue and filled the retry slot.
+  if not stage_hop_made:
+    restore_reaction(state, running_entry, worker_result, stopped_blocked=false, terminal)
+
   // After the run's row, its hop result, and any retry row the exit saved,
   // on every exit kind, so a finished pass never reads as still in its stage.
   delete_live_pass(issue_id, "running")                 // a failure is logged
@@ -1535,17 +1661,35 @@ on_worker_exit(issue_id, reason, worker_result, state):
   return state
 ```
 
-A pass drops its pending reaction when it schedules a run, and only a normal exit seeds it again, so a park for a token limit puts back what scheduling consumed, for the reaction the limited run served and for one whose run waited in the retry slot:
+A fix kind's watch is away only while its own fix is queued or running (Section 7.3). `restore_reaction` is what gives it back at the end of a run, on every exit kind unless the run made a stage hop. A label-fix run has no fix kind of its own, so this function only dates the fixes that ended earlier, and the seeding of a normal exit above restarts its head watches.
 
 ```text
-function restore_reaction(state, entry, result, kind):
-  if kind is empty:
+function restore_reaction(state, entry, result, stopped_blocked, terminal):
+  if terminal:
+    delete the issue's entries of state.reaction_attempts, state.reaction_reported_comments,
+        state.queued_watches, and state.fix_ends
     return
-  seed the pending reaction of kind as a normal exit does, when the kind is configured and the
-      workspace records the pull request; a pending entry of a kind other than "ci" is kept
-  if the stored fingerprint of (issue, kind) is marked dispatched:
-    lift the mark and keep the fingerprint
-  # state.reaction_attempts is unchanged here: the limited run stays counted
+  own = entry.reaction_kind if it is a fix kind, else empty
+  for every entry of the issue in state.fix_ends:
+    entry.at = now                                       // any run may push
+  if own is empty:
+    return
+  fingerprint, marked, err = stored fingerprint of (issue_id, own) and its dispatched mark
+  if err:
+    state.fix_ends[reaction_key(issue_id, own)] = {at: now, subject: unknown}
+  else if marked:                                        // an unmarked one was stored during the run
+    state.fix_ends[reaction_key(issue_id, own)] = {at: now, subject: fingerprint}
+  rkey = reaction_key(issue_id, own)
+  if rkey not in state.pending_reactions:
+    seed it as a normal exit does, taking the pull request from the workspace file,
+        else from entry.continuation_target; record the watch activity
+  if the retry slot holds a retry of own:
+    move state.pending_reactions[rkey] to state.queued_watches[rkey]
+    return
+  if stopped_blocked:
+    give back one of state.reaction_attempts[rkey], not below zero
+  if issue_id in state.parked and marked:
+    lift the stored dispatched mark of (issue_id, own) and keep the fingerprint
 ```
 
 A made hop replaces the handoff write. The hop runs on the event loop, synchronously, like the write it replaces:
@@ -1586,8 +1730,8 @@ function advance_stage(state, entry, result, declared) -> decision:
   persist_stage_hop(state.stage_hops[issue_id])        // a failure is logged; the runtime record stands
 
   // Cancel the previous stage's follow-ups: the queued retry and its row,
-  // the pending reactions, their attempt counters and comment caches, and
-  // the claim. The next dispatch is the poll tick's.
+  // the pending reactions and queued watches, their attempt counters, ended
+  // fixes, and comment caches, and the claim. The next dispatch is the poll tick's.
   release_issue_runtime_state(state, issue_id)
 
   left = []
@@ -1645,8 +1789,9 @@ on_retry_timer(issue_id, state, release_held=false):
       session_id: retry_entry.session_id
     })
 
-  if issue is null:
+  if issue is null or lacks an ID, identifier, or title:
     state.claimed.remove(issue_id)
+    forget_queued_fix(state, issue_id, retry_entry.reaction_kind)   // no watch returns for an issue that is gone
     return state
 
   if issue.state is empty:                             // decided before the required-field check and any stage hop routing
@@ -1724,9 +1869,14 @@ on_retry_timer(issue_id, state, release_held=false):
   if selection.rule_name == frozen.rule_name and retry_entry.rule_settings_applied and attempt_settings.settings.rule_name == "":
     log_info("rule settings no longer present, attempt runs on the kind's top-level settings")
 
-  return dispatch_issue(issue, state, attempt=retry_entry.attempt,
+  state = dispatch_issue(issue, state, attempt=retry_entry.attempt,
     resume_session_id=resume_session_id, selection=selection,
     attempt_settings=attempt_settings, stage_lineage=lineage, dispatch_read=issue.comments)
+  if the run was dispatched and retry_entry.reaction_kind is not empty:
+    store.mark_reaction_dispatched(issue_id, retry_entry.reaction_kind)   // scheduling a fix marks nothing
+    if retry_entry.reaction_kind is a fix kind:
+      delete its entry of state.queued_watches and state.pending_reactions, cancelling its triage run
+  return state
 ```
 
 A changed settings result never clears `resume_session_id`; only a changed kind or template does.

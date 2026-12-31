@@ -18,18 +18,17 @@ import (
 const mergeConflictPendingBackoffBase = 10 * time.Second
 
 // reconcileMergeConflicts polls mergeability for each merge-conflict-kind
-// entry in state.PendingReactions and dispatches a rebase-and-resolve
-// continuation on each no-conflict-to-conflict transition. Called from
-// [ReconcileRunningIssues] after [reconcileBotReviewComments] and before
-// [reconcileAutoMerge]. Skipped entirely when params.SCMAdapter is nil or
+// entry in state.PendingReactions and dispatches rebase-and-resolve
+// continuations. Called from [ReconcileRunningIssues] after
+// [reconcileBotReviewComments] and before [reconcileAutoMerge]. Skipped
+// entirely when params.SCMAdapter is nil or
 // params.MergeConflictReactionConfigured is false.
 //
 // The state machine mirrors [reconcileCIStatus]: the mergeability read
 // runs on every due tick with no retry-budget check before it, so the
 // not-dirty branch (which resets the per-episode attempt counter) is
 // always reachable. The per-episode counter is incremented only inside the
-// dirty branch on a new conflicting head, and the cap is strict
-// over-limit.
+// dirty branch, and the cap is strict over-limit.
 func reconcileMergeConflicts(state *State, params ReconcileParams, log *slog.Logger, ctx context.Context, metrics domain.Metrics) {
 	if params.SCMAdapter == nil {
 		return
@@ -158,16 +157,6 @@ func reconcileMergeConflicts(state *State, params ReconcileParams, log *slog.Log
 	}
 }
 
-// handleMergeConflictDirty processes a PR that the provider reports as
-// conflicted. It applies the precondition guards (empty head SHA, empty
-// base branch), deduplicates on the head SHA, resets the per-episode
-// attempt counter when the new conflicting head is positively not the
-// orchestrator's own work, increments the counter, and either dispatches
-// a rebase continuation or escalates when the new conflicting head
-// pushes the episode strictly over the retry budget. The
-// dedup-before-attribution-before-increment ordering means a same-head
-// re-observation returns before either the attribution query or the
-// increment runs.
 func handleMergeConflictDirty(
 	state *State,
 	params ReconcileParams,
@@ -188,11 +177,11 @@ func handleMergeConflictDirty(
 		return
 	}
 
-	if parkHoldsReactions(state, pending.IssueID) {
-		logParkDeferral(log, ReactionKindMergeConflict)
+	if wait, held := reactionHold(state, pending.IssueID); held {
+		logHoldDeferral(log, ReactionKindMergeConflict, wait)
 		pending.PendingRetryAt = now.Add(pollInterval)
 		pending.WatchRestartedAt = pending.PendingRetryAt
-		requeueReaction(state, key, pending, waitParked)
+		holdReaction(state, key, pending, wait, params, now, log)
 		return
 	}
 
@@ -236,19 +225,17 @@ func handleMergeConflictDirty(
 		)
 	}
 
-	// Head-SHA dedup before the increment so a same-head re-observation
-	// never re-increments the per-episode counter, and before the
-	// attribution query below so a same-head re-observation never
-	// reaches run_history either.
+	// Dedup precedes the increment and the attribution query, so a held head
+	// neither spends a try nor reads run_history.
 	storedFP, dispatched, fpErr := params.Store.GetReactionFingerprint(ctx, pending.IssueID, ReactionKindMergeConflict)
 	if fpErr != nil {
 		log.Warn("failed to get merge conflict reaction fingerprint, proceeding without dedup",
 			slog.Any("error", fpErr),
 		)
-	} else if storedFP == fingerprint && dispatched {
+	} else if markHolds(state, pending.IssueID, ReactionKindMergeConflict, fingerprint, storedFP == fingerprint && dispatched, now) {
 		pending.PendingRetryAt = now.Add(pollInterval)
 		requeueReaction(state, key, pending, waitPollInterval)
-		log.Debug("merge conflict already dispatched for this head, skipping",
+		log.Debug("not acting on merge conflict for this head, skipping",
 			slog.Int("pr_number", data.PRNumber),
 		)
 		return
@@ -286,7 +273,6 @@ func handleMergeConflictDirty(
 		return
 	}
 
-	// A new conflicting head this reaction has not dispatched for.
 	// Reset the per-episode counter first when the change is positively
 	// not the orchestrator's own work, so a person's push yields
 	// attempts == 1 rather than continuing to climb across successive
@@ -296,10 +282,6 @@ func handleMergeConflictDirty(
 	}
 	pending.HeadRecordedAt = now
 
-	// Per-episode increment for this new conflicting head, then the strict
-	// over-limit cap. The increment happens before the cap so the new
-	// conflicting head is what pushes the episode over budget, and the
-	// escalation reports attempts == MaxRetries + 1.
 	state.ReactionAttempts[rkey]++
 	attempts := state.ReactionAttempts[rkey]
 	if attempts > params.MergeConflictConfig.MaxRetries {
@@ -361,10 +343,8 @@ func buildMergeConflictFingerprint(headSHA string) string {
 	return fmt.Sprintf("%x", h)
 }
 
-// dispatchMergeConflictContinuation schedules a rebase-and-resolve
-// continuation turn carrying the PR's real base branch and marks the
-// merge-conflict fingerprint dispatched on the same tick. The continuation
-// reuses the same workspace identifier (no new workspace key).
+// dispatchMergeConflictContinuation leaves the head unmarked, so that a fix
+// dropped before it starts does not silence it.
 func dispatchMergeConflictContinuation(
 	state *State,
 	params ReconcileParams,
@@ -398,13 +378,7 @@ func dispatchMergeConflictContinuation(
 		Logger:              log,
 
 		IssueIdentity: pending.IssueIdentity,
-	}, params.OnRetryFire, now)
-
-	if markErr := params.Store.MarkReactionDispatched(ctx, pending.IssueID, ReactionKindMergeConflict); markErr != nil {
-		log.Warn("failed to mark merge conflict dispatched",
-			slog.Any("error", markErr),
-		)
-	}
+	}, params.OnRetryFire, now, pending)
 
 	log.Info("merge conflict detected, scheduling rebase dispatch",
 		slog.Int("pr_number", data.PRNumber),

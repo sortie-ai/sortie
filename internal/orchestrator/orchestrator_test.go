@@ -4506,6 +4506,7 @@ do {{ .issue.identifier }}
 		t.Parallel()
 
 		cfg := lifecycleConfig(t.TempDir())
+		cfg.Tracker.HandoffState = "To Do"
 		cfg.CIFeedback = config.CIFeedbackConfig{
 			Kind:          "mock",
 			MaxRetries:    2,
@@ -10031,6 +10032,31 @@ func TestHandleTick_BudgetHoldNoticeReleaseOnClear(t *testing.T) {
 
 	if got := len(tracker.commentCalls); got != 2 {
 		t.Errorf("commentCalls after the third tick = %d, want 2 (released, then re-noticed)", got)
+	}
+
+	for wait, wantHeld := range map[string]bool{"budget": true, "issue_state": false} {
+		t.Run("watched non-candidate waiting as "+wait, func(t *testing.T) {
+			t.Parallel()
+
+			store, state := &stubStore{budgetExhaustedIDs: map[string]int{issue.ID: 5}, scopeBudgetToCandidates: true}, NewState(60000, 10, 0, nil, AgentTotals{})
+			state.BudgetExhausted[issue.ID], state.BudgetHoldNoticed[issue.ID] = &BudgetExhaustedEntry{Reason: budgetReasonSession}, budgetReasonSession
+			state.PendingReactions[ReactionKey(issue.ID, ReactionKindCI)] = &PendingReaction{IssueID: issue.ID, Kind: ReactionKindCI, Wait: wait}
+			noStates := func(context.Context, []string) (map[string]string, error) { return nil, nil }
+			orch := budgetOrchestrator(state, budgetTickConfig(3), store, &candidateTrackerAdapter{mockTrackerAdapter: &mockTrackerAdapter{fetchStatesFn: noStates}})
+
+			orch.handleTick(context.Background())
+			_, held := state.BudgetExhausted[issue.ID]
+			if _, noticed := state.BudgetHoldNoticed[issue.ID]; held != wantHeld || !noticed {
+				t.Fatalf("held, noticed after a tick = %v, %v, want %v, true", held, noticed, wantHeld)
+			}
+			if wantHeld {
+				store.budgetExhaustedIDs = nil
+				orch.handleTick(context.Background())
+				if len(state.BudgetExhausted) != 0 || len(state.BudgetHoldNoticed) != 0 {
+					t.Errorf("holds, notices after the ceiling cleared = %v, %v, want none", state.BudgetExhausted, state.BudgetHoldNoticed)
+				}
+			}
+		})
 	}
 }
 

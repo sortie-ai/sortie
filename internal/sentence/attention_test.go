@@ -340,7 +340,7 @@ func TestAttentionTexts(t *testing.T) {
 		}), nil, texts{
 			"Token budget reached",
 			"The issue has used at least 2.02M tokens of its budget of 2M, and the budget stopped 1 session mid-run.",
-			"Clears on the next poll tick after `agent.max_tokens` is raised above what the issue has used or is removed, or after the issue leaves the active tracker states.",
+			"Clears on the next poll tick after `agent.max_tokens` is raised above what the issue has used or is removed, or once Sortie sees that the issue left the active tracker states and, while its pull request is watched, the handoff state.",
 		}},
 		{"token hold with a complete spend and no stopped session", budgetInput(func(r *orchestrator.SnapshotBudgetEntry) {
 			r.Reason, r.UsedTokens, r.BudgetTokens = "token_budget", new(int64(2_020_000)), 2_000_000
@@ -348,7 +348,7 @@ func TestAttentionTexts(t *testing.T) {
 		{"session hold", budgetInput(nil), nil, texts{
 			"Session budget reached",
 			"The issue has used 3 sessions of its budget of 3.",
-			"Clears on the next poll tick after `agent.max_sessions` is raised above 3 or is removed, or after the issue leaves the active tracker states.",
+			"Clears on the next poll tick after `agent.max_sessions` is raised above 3 or is removed, or once Sortie sees that the issue left the active tracker states and, while its pull request is watched, the handoff state.",
 		}},
 		{"workflow reload failure", healthInput(failingHealth(attentionAt, time.Time{}, false)), nil, texts{
 			"WORKFLOW.md failed to load",

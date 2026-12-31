@@ -555,6 +555,7 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
 		var trackerErr *domain.TrackerError
 		if errors.As(err, &trackerErr) && trackerErr.Kind == domain.ErrTrackerNotFound {
 			log.Info("issue no longer exists in tracker, releasing claim")
+			forgetQueuedFix(state, issueID, popped.ReactionKind)
 			delete(state.Claimed, issueID)
 
 			if delErr := params.Store.DeleteRetryEntry(ctx, issueID); delErr != nil {
@@ -665,6 +666,7 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
 
 	if issue.ID == "" || issue.Identifier == "" || issue.Title == "" {
 		log.Info("issue missing required fields, releasing claim")
+		forgetQueuedFix(state, issueID, popped.ReactionKind)
 		delete(state.Claimed, issueID)
 
 		if err := params.Store.DeleteRetryEntry(ctx, issueID); err != nil {
@@ -953,6 +955,17 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
 		recordRunningPass(ctx, params.Store, issueID, entry, log)
 	}
 	metrics.IncDispatches(outcomeSuccess)
+
+	// An entry seeded while the fix waited in the slot is consumed too. A
+	// label command's entry was queued again for its next label and stays.
+	if isFixKind(popped.ReactionKind) {
+		key := ReactionKey(issueID, popped.ReactionKind)
+		delete(state.QueuedWatches, key)
+		if watch, watched := state.PendingReactions[key]; watched {
+			cancelReactionTriage(watch)
+			delete(state.PendingReactions, key)
+		}
+	}
 
 	// Mark the reaction fingerprint dispatched only after dispatch
 	// succeeds. Non-reaction retries have no fingerprint row.

@@ -338,8 +338,8 @@ func TestReconcileMergeConflicts_Dispatch(t *testing.T) {
 	if metrics.escalations["label"] != 0 {
 		t.Errorf("IncMergeConflictEscalations called = %v, want none on first dirty head", metrics.escalations)
 	}
-	if store.markDispatchedCalls != 1 {
-		t.Errorf("MarkReactionDispatched calls = %d, want 1 (marked on dispatch tick)", store.markDispatchedCalls)
+	if store.markDispatchedCalls != 0 {
+		t.Errorf("MarkReactionDispatched calls = %d, want 0 (the fix has not started)", store.markDispatchedCalls)
 	}
 }
 
@@ -460,6 +460,7 @@ func TestReconcileMergeConflicts_DedupSameHead(t *testing.T) {
 	// same-head re-observation must hit the dedup branch, so re-seed the slot
 	// to model the next reconcile pass over a still-pending entry.
 	state.PendingReactions[rkey] = newMergeConflictPending("MC-DEDUP", 10)
+	_ = store.MarkReactionDispatched(context.Background(), "MC-DEDUP", ReactionKindMergeConflict)
 
 	// Tick 2: same head, already dispatched -> dedup branch, no re-dispatch,
 	// no re-increment.
@@ -1266,8 +1267,8 @@ func TestReconcileMergeConflicts_FreeSlotControlDispatches(t *testing.T) {
 	if retry.ReactionKind != ReactionKindMergeConflict {
 		t.Errorf("RetryEntry.ReactionKind = %q, want %q", retry.ReactionKind, ReactionKindMergeConflict)
 	}
-	if store.markDispatchedCalls != 1 {
-		t.Errorf("MarkReactionDispatched calls = %d, want 1", store.markDispatchedCalls)
+	if store.markDispatchedCalls != 0 {
+		t.Errorf("MarkReactionDispatched calls = %d, want 0", store.markDispatchedCalls)
 	}
 }
 
@@ -1460,8 +1461,8 @@ func TestReconcileMergeConflicts_Triage_NoConfig_BehavesAsPinned(t *testing.T) {
 	if state.ReactionAttempts[rkey] != 1 {
 		t.Errorf("ReactionAttempts[%s] = %d, want 1", rkey, state.ReactionAttempts[rkey])
 	}
-	if store.markDispatchedCalls != 1 {
-		t.Errorf("MarkReactionDispatched calls = %d, want 1 (the normal dispatch path marks it)", store.markDispatchedCalls)
+	if store.markDispatchedCalls != 0 {
+		t.Errorf("MarkReactionDispatched calls = %d, want 0", store.markDispatchedCalls)
 	}
 }
 
@@ -1697,11 +1698,8 @@ func TestReconcileMergeConflicts_Triage_DispatchAgent_HeadChangeBlockRunsOnce(t 
 	if state.ReactionAttempts[rkey] != 1 {
 		t.Errorf("ReactionAttempts[%s] = %d, want 1 (the per-episode increment ran exactly once)", rkey, state.ReactionAttempts[rkey])
 	}
-	// dispatchMergeConflictContinuation itself calls MarkReactionDispatched
-	// as part of its pre-existing dispatch path, independent of triage; the
-	// gate's own markTriageDispatched runs only on handled or escalate.
-	if store.markDispatchedCalls != 1 {
-		t.Errorf("MarkReactionDispatched calls = %d, want 1 (from the normal dispatch path)", store.markDispatchedCalls)
+	if store.markDispatchedCalls != 0 {
+		t.Errorf("MarkReactionDispatched calls = %d, want 0", store.markDispatchedCalls)
 	}
 }
 

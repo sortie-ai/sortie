@@ -12,9 +12,8 @@ import (
 	"github.com/sortie-ai/sortie/internal/scm/scmcore"
 )
 
-// recordingLag allows for a platform that records a push late: a reply
-// written in that gap looks older than the change, and the run that pushed
-// can already be over.
+// recordingLag allows for a platform that records a push late: until then it
+// shows the state from before the push, though the run that pushed may be over.
 const recordingLag = time.Minute
 
 // commentRequest names the comments of one review-family reaction kind on one

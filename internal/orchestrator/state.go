@@ -662,6 +662,12 @@ func isKnownReactionKind(kind string) bool {
 	return known
 }
 
+var fixKinds = []string{ReactionKindCI, ReactionKindReview, ReactionKindBotReview, ReactionKindMergeConflict}
+
+func isFixKind(kind string) bool {
+	return slices.Contains(fixKinds, kind)
+}
+
 // reactionKindPinsWorkspace reports whether a pending reaction entry of
 // the given kind excludes its workspace from sweep candidacy. An
 // unregistered kind returns true, the non-destructive default: retention
@@ -735,11 +741,12 @@ type PendingReaction struct {
 	attemptsBeforeRequest int
 
 	// HeadRecordedAt is when this process recorded the commit currently
-	// evaluated. Zero until first recorded, and zero for a startup-restored
-	// entry, because a head recorded by a previous process cannot bound a
-	// query over this process's activity. The exception is a restored
-	// standing escalation of a kind whose subject is the head: it takes the
-	// escalation time, which no run of the previous process can precede.
+	// evaluated. Zero until first recorded, zero again once a dropped fix's
+	// watch is put back, and zero for a startup-restored entry, because a
+	// head recorded by a previous process cannot bound a query over this
+	// process's activity. The exception is a restored standing escalation of
+	// a kind whose subject is the head: it takes the escalation time, which
+	// no run of the previous process can precede.
 	// Read only by kinds whose subject is the pull request head.
 	HeadRecordedAt time.Time
 
@@ -770,10 +777,14 @@ type PendingReaction struct {
 	escalationUnsaved bool
 
 	// WatchRestartedAt is where the entry's watch window last restarted from;
-	// zero when it never did. Outside CI, a retry-slot deferral sets the
-	// current time, and a wait under a park sets the next check, so that an
-	// interval longer than the window cannot expire the watch before it.
+	// zero when it never did. A wait that is not the pull request's doing
+	// restarts it, so that the wait cannot expire the watch.
 	WatchRestartedAt time.Time
+
+	fixUnstarted bool
+
+	// heldSince is meaningful only while Wait names a hold.
+	heldSince time.Time
 
 	// PullRequestURL is the pull request's web page as the latest read of
 	// it reported; empty until a read reports one.
@@ -1302,7 +1313,13 @@ type ContinuationTarget struct {
 	PRNumber int
 	Owner    string
 	Repo     string
+	Branch   string
 	Attempt  int // 0 for a kind that counts no tries
+}
+
+type fixEnd struct {
+	at      time.Time // when that fix, or a later run of the issue, ended
+	subject string    // the fingerprint that fix was given; empty when unknown, which matches any
 }
 
 // RuleAgent is the agent kind and configured model a dispatch of one rule
@@ -1556,6 +1573,15 @@ type State struct {
 	// per-kind reconcile functions. Runtime-only.
 	PendingReactions map[string]*PendingReaction
 
+	// QueuedWatches holds, by [ReactionKey], each watch whose fix waits in the
+	// retry slot, apart from PendingReactions so that no pass acts on it.
+	QueuedWatches map[string]*PendingReaction
+
+	// FixEnds holds, by [ReactionKey], the latest fix of each kind that ended
+	// in this process, so that a pass can act on a subject still marked
+	// dispatched.
+	FixEnds map[string]fixEnd
+
 	// AutoMergePreflightFailed disables the auto-merge subsystem for the
 	// process lifetime when startup preflight detects a missing token scope
 	// or an unrecoverable transport failure.
@@ -1693,6 +1719,8 @@ func NewState(pollIntervalMS, maxConcurrentAgents, maxTokens int, maxConcurrentB
 		ReactionHandedOffComments: make(map[string]map[string]struct{}),
 		ReactionReportedComments:  make(map[string]map[string]struct{}),
 		PendingReactions:          make(map[string]*PendingReaction),
+		QueuedWatches:             make(map[string]*PendingReaction),
+		FixEnds:                   make(map[string]fixEnd),
 		AutoMergeAuthLogged:       make(map[string]struct{}),
 		TokenBudgetIncomplete:     make(map[string]struct{}),
 		MoneyBudgetIncomplete:     make(map[string]struct{}),
@@ -1949,10 +1977,6 @@ type SnapshotParkedEntry struct {
 	LabelApplied bool      `json:"label_applied"`
 	ParkedAt     time.Time `json:"parked_at"`
 	ChainID      string    `json:"-"`
-
-	// HoldsReactions reports that the park keeps the issue's reactions from
-	// starting fix runs.
-	HoldsReactions bool `json:"-"`
 
 	RuleName        string                 `json:"rule_name,omitempty"`
 	StagePosition   *SnapshotStagePosition `json:"stage_position"`
@@ -2529,8 +2553,6 @@ func captureSnapshot(state *State) *snapshotCapture {
 			LabelApplied: entry.LabelApplied,
 			ParkedAt:     entry.ParkedAt,
 			ChainID:      entry.StageLineage.ChainID,
-
-			HoldsReactions: parkHoldsReactions(state, id),
 
 			RuleName:        entry.RuleName,
 			StagePosition:   stagePosition(state, id, entry.RuleName, entry.StageLineage.PreviousRule),

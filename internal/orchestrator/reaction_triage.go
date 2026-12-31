@@ -510,6 +510,8 @@ func triageRunFinished(run *ReactionTriageRun) bool {
 // fingerprint dispatched on a handled or escalate answer. It never
 // escalates, dispatches, or re-enqueues: those remain the pass's own
 // responsibility.
+// A handled verdict also removes the kind from state.FixEnds, so that the
+// answered subject keeps its mark.
 func reactionTriageGate(
 	state *State,
 	params ReconcileParams,
@@ -572,6 +574,7 @@ func reactionTriageGate(
 		case TriageHandled:
 			markTriageDispatched(params, run, req, log, ctx)
 			recordTriageAction(ctx, params, pending, log)
+			delete(state.FixEnds, ReactionKey(pending.IssueID, req.Kind))
 			return triageHandled
 		case TriageEscalate:
 			markTriageDispatched(params, run, req, log, ctx)
@@ -591,6 +594,7 @@ func reactionTriageGate(
 	if !run.Marked {
 		markTriageDispatched(params, run, req, log, ctx)
 	}
+	delete(state.FixEnds, ReactionKey(pending.IssueID, req.Kind))
 	return triageHandled
 }
 
