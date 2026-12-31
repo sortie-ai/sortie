@@ -464,7 +464,7 @@ One row per issue, holding current state since the last reset rather than histor
 | `pr_owner`         | TEXT NOT NULL    | Pull request owner                                                                         |
 | `pr_repo`          | TEXT NOT NULL    | Pull request repository                                                                    |
 | `pr_branch`        | TEXT NOT NULL    | Pull request head branch                                                                   |
-| `pushed_sha`       | TEXT NOT NULL    | The commit the last run pushed; empty when unknown                                         |
+| `pushed_sha`       | TEXT NOT NULL    | The commit that a run last pushed; empty when unknown                                      |
 | `previous_head`    | TEXT NOT NULL    | The head from before that run, which is not accepted as its result while `pushed_sha` is known; empty when unknown or equal to `pushed_sha` |
 | `started_at`       | TEXT NOT NULL    | RFC 3339 in UTC; the run exit that started the hold                                        |
 | `clock_started_at` | TEXT NOT NULL    | RFC 3339 in UTC; `hold_timeout_ms` counts from it. A CI fix that moved the head restarts it |

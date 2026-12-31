@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -538,6 +539,27 @@ func TestHandoffHold_Ends(t *testing.T) {
 	t.Parallel()
 
 	conflicting := func(c *holdCycle) { c.forge.mergeStatus.Mergeability = domain.MergeabilityDirty }
+	passed := func(c *holdCycle) { c.assertHandedOff("Human Review", HandoffReasonPassed) }
+	fixThatPushesNothing := func(baseline, head string) func(*holdCycle) {
+		return func(c *holdCycle) {
+			c.forge.report(fixedHead, red())
+			c.forge.mergeStatus.HeadSHA = fixedHead
+			c.tick(time.Second)
+			c.fireFix()
+			if head != "" {
+				runGit(c.t, c.ws, "init")
+				if err := os.WriteFile(filepath.Join(c.ws, ".git", "HEAD"), []byte(head+"\n"), 0o600); err != nil {
+					c.t.Fatalf("detach HEAD: %v", err)
+				}
+			}
+			c.forge.mergeStatus.HeadSHA = baseline
+			c.finishRun(WorkerExitNormal, newHead)
+			c.forge.mergeStatus.HeadSHA = fixedHead
+			c.forge.report(fixedHead, green())
+			c.tick(3 * time.Minute)
+			c.tick(3 * time.Minute)
+		}
+	}
 	tests := []struct {
 		name string
 		opts []func(*holdCycle)
@@ -674,6 +696,44 @@ func TestHandoffHold_Ends(t *testing.T) {
 				c.tick(3 * time.Minute)
 			},
 			want: (*holdCycle).assertHeld,
+		},
+		{
+			name: "fix that pushed nothing in a workspace behind the pull request",
+			act:  fixThatPushesNothing(newHead, ""),
+			want: passed,
+		},
+		{
+			name: "fix that pulled the head and left an older sha",
+			act:  fixThatPushesNothing(oldHead, strings.Repeat("c3", 20)),
+			want: passed,
+		},
+		{
+			name: "fix in a reset workspace that left an older sha",
+			act:  fixThatPushesNothing(oldHead, strings.Repeat("a1", 20)),
+			want: passed,
+		},
+		{
+			name: "run that pushes nothing keeps the commit that never showed",
+			act: func(c *holdCycle) {
+				c.forge.report(newHead, green())
+				c.startRun()
+				c.finishRun(WorkerExitError, fixedHead)
+				c.startRun()
+				c.finishRun(WorkerExitNormal, newHead)
+				c.tick(time.Second)
+				c.tick(3 * time.Minute)
+			},
+			want: func(c *holdCycle) { c.assertHandedOff("Human Review", HandoffReasonCommitMissing, holdLabel) },
+		},
+		{
+			name: "required check that the token never saw",
+			act: func(c *holdCycle) {
+				c.forge.checks[newHead] = domain.PullRequestChecks{Result: domain.CIResult{CheckRuns: []domain.CheckRun{green()}},
+					Total: domain.ChecksTotalPassed, MissingRequired: []string{"lint"}}
+				c.tick(time.Second)
+				c.tick(3 * time.Minute)
+			},
+			want: func(c *holdCycle) { c.assertHandedOff("Human Review", HandoffReasonOtherAppsUnreadable) },
 		},
 		{
 			name: "holding exit drops the stall retry of a fix",

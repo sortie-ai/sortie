@@ -911,9 +911,9 @@ func forgetUnlistedReleases(state *State, listing []domain.Issue) {
 	})
 }
 
-// runCommits is what a run left behind: the commit expected on its pull
-// request, empty when unknown, and the head the pull request had before it,
-// empty when unknown or equal to the former.
+// runCommits is what a run pushed: the commit expected on its pull request,
+// empty when it pushed none or the commit is unknown, and the head the pull
+// request had before it, empty when unknown or equal to the former.
 type runCommits struct {
 	pushed, previous string
 }
@@ -929,7 +929,13 @@ func readRunCommits(ctx context.Context, store storage.ReactionFingerprintStore,
 		stored = ""
 	}
 	previous := cmp.Or(stored, baseline)
-	pushed := pushedCommit(sha, workspaceHead(ctx, result.WorkspacePath, log), baseline, previous)
+	head := workspaceHead(ctx, result.WorkspacePath, log)
+	pushed := pushedCommit(sha, head, baseline, previous)
+	// Such a workspace can trail the pull request, and its file can still name
+	// the push of an earlier run.
+	if sameCommit(head, baseline) || sameCommit(head, previous) || sameCommit(pushed, baseline) {
+		return runCommits{}
+	}
 	if sameCommit(previous, pushed) {
 		previous = ""
 	}
@@ -993,13 +999,10 @@ func noteHeldRunEnd(ctx context.Context, state *State, store storage.ReactionFin
 
 // keepHeldPush stores the commit that a run outside the holding exit left, so
 // that the head from before it never passes for it. A CI fix stores its own at
-// its exit, which restarts the limit. An unmoved workspace can trail the pull
-// request and is no push.
+// its exit, which restarts the limit.
 func keepHeldPush(ctx context.Context, state *State, store storage.HandoffHoldStore, entry *RunningEntry, result WorkerResult, left runCommits, log *slog.Logger) {
 	hold := handoffHold(state, result.IssueID)
-	base := result.HandoffEvidenceBaseline
-	if hold == nil || entry.ReactionKind == ReactionKindCI || left.pushed == "" || left.previous == "" ||
-		base != nil && sameCommit(left.pushed, base.Commit) {
+	if hold == nil || entry.ReactionKind == ReactionKindCI || left.pushed == "" || left.previous == "" {
 		return
 	}
 	hold.Record.PushedSHA, hold.Record.PreviousHead = left.pushed, left.previous
@@ -1129,11 +1132,14 @@ func holdRecordAfter(state *State, prev *HandoffHoldEntry, entry *RunningEntry, 
 		}
 	}
 	record := prev.Record
-	if entry.ReactionKind == ReactionKindCI && left.pushed != "" && !sameCommit(left.pushed, record.PushedSHA) {
+	record.EndReason = ""
+	if left.pushed == "" {
+		return record
+	}
+	if entry.ReactionKind == ReactionKindCI && !sameCommit(left.pushed, record.PushedSHA) {
 		record.ClockStartedAt = stamp
 	}
 	record.PushedSHA, record.PreviousHead = left.pushed, left.previous
-	record.EndReason = ""
 	return record
 }
 
