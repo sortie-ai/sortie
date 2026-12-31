@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -717,6 +718,46 @@ func TestFetchIssueByID_NotFound(t *testing.T) {
 			t.Errorf("TrackerError.Message = %q, should contain issue ID 99", te.Message)
 		}
 	}
+}
+
+func TestDeletedIssueIsNotFound(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/owner/repo/issues/1":
+			writeBody(w, []byte(issueJSON(1, "backlog")))
+		case "/repos/owner/repo/issues/2":
+			http.Error(w, `{"message":"This issue was deleted"}`, http.StatusGone)
+		case "/repos/owner/repo/issues/3":
+			writeBody(w, []byte(issueJSON(3, "review")))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	a := mustAdapter(t, validConfig(srv.URL))
+
+	t.Run("FetchIssueByID", func(t *testing.T) {
+		t.Parallel()
+
+		_, err := a.FetchIssueByID(context.Background(), "2")
+
+		assertTrackerErrorKind(t, err, domain.ErrTrackerNotFound)
+	})
+
+	t.Run("batch state read", func(t *testing.T) {
+		t.Parallel()
+
+		got, err := a.FetchIssueStatesByIDs(context.Background(), []string{"1", "2", "3"})
+
+		if err != nil {
+			t.Fatalf("FetchIssueStatesByIDs: %v", err)
+		}
+		if want := map[string]string{"1": "backlog", "3": "review"}; !maps.Equal(got, want) {
+			t.Errorf("FetchIssueStatesByIDs(1, 2, 3) = %v, want %v", got, want)
+		}
+	})
 }
 
 func TestFetchIssueByID_PRReturnsNotFound(t *testing.T) {
