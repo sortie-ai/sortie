@@ -638,6 +638,16 @@ func TestHandoffHold_Ends(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "blocked label command keeps the hold",
+			act: func(c *holdCycle) {
+				c.startRun()
+				c.state.Running[holdIssueID].ReactionKind = ReactionKindLabelFix
+				HandleWorkerExit(c.state, WorkerResult{IssueID: holdIssueID, Identifier: holdIdent, ExitKind: WorkerExitNormal,
+					SoftStop: true, SoftStopReason: string(workspace.StatusBlocked)}, c.exit)
+			},
+			want: (*holdCycle).assertHeld,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

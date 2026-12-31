@@ -884,7 +884,7 @@ With `hold_handoff: true`, Sortie moves an issue to `tracker.handoff_state` only
 - A failed check starts a CI fix within `max_retries` without moving the issue. A push by someone else does not renew that budget.
 - `review_comments`, `bot_review`, `merge_conflicts`, `auto_merge`, and `label_commands` work as otherwise. `merge_completion` starts after the handoff.
 - A run that declares `no-change-needed` does not move the issue to `tracker.no_change_state`, because the checks have not passed yet.
-- A run that ends `blocked`, parks the issue for a reason other than a token limit, or makes a stage hop ends the hold, and no handoff is written. Releasing the park of a held issue also ends the hold, and the issue is dispatched as after any release.
+- A run that ends `blocked` (a label command's run excepted), parks the issue for a reason other than a token limit, or makes a stage hop ends the hold, and no handoff is written. Releasing the park of a held issue also ends the hold, and the issue is dispatched as after any release.
 - Each new hold emits `handoff.held`.
 
 **Which checks count.** The hold waits for every check on the pushed commit, or on a later one. The checks that the base branch requires decide a pass. When it requires none, or the list cannot be read, every check is required. Checks named in `ignore_checks` do not count, and a canceled optional check counts as finished. A check that failed or timed out starts a CI fix, required or not.

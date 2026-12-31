@@ -1570,8 +1570,8 @@ on_worker_exit(issue_id, reason, worker_result, state):
     # claim, so it stays out of dispatch until a later tick observes a
     # release (Section 14.2). Parking ends the issue's hop count.
     if blocked_soft_stop:
-      remove_handoff_hold(state, issue_id)
       if drives_state:
+        remove_handoff_hold(state, issue_id)
         park_issue(state, issue_id, reason="agent_blocked")
       else:
         cancel_retry(state, issue_id)

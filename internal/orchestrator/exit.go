@@ -781,13 +781,13 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 
 		switch {
 		case blockedSoftStop:
-			removeHandoffHold(ctx, state, params.Store, workerResult.IssueID, log)
 			// Blocked agents have no further work; suppress continuation and
 			// release the claim.
 			log.Info("continuation retry suppressed",
 				slog.String("reason", workerResult.SoftStopReason),
 			)
 			if drivesIssue {
+				removeHandoffHold(ctx, state, params.Store, workerResult.IssueID, log)
 				parkIssue(state, parkIssueParams{
 					IssueID:        workerResult.IssueID,
 					Identifier:     workerResult.Identifier,
