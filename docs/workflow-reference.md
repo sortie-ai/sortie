@@ -900,7 +900,7 @@ With `hold_handoff: true`, Sortie moves an issue to `tracker.handoff_state` only
 | Reason | Needs a person | When | Text |
 | ------ | -------------- | ---- | ---- |
 | `passed` | No | Every check finished and none failed. | Every required check passed on commit {commit}. |
-| `no_checks` | No | No check reported on the commit: two minutes or more after Sortie first read it, a second read of the forge also found none, or the limit ran out with none reported. Sortie skips the second read when `ignore_checks` left out a reported check, and with a token that cannot read check runs. | No checks reported on commit {commit}. |
+| `no_checks` | No | No check reported on the commit: two minutes or more after Sortie first read it, a second read of the forge found nothing running or failed, or the limit ran out with none reported. Sortie skips the second read when `ignore_checks` left out a reported check, and with a token that cannot read check runs. | No checks reported on commit {commit}. |
 | `optional_not_passed` | No | The required checks passed, and an optional check failed with no fix left, or stayed unfinished until the limit. | The required checks passed on commit {commit}. {checks} did not pass. |
 | `other_app_failed` | Unless the required checks passed | GitHub, with a token that cannot read check runs: the aggregate of the commit failed and no visible check did. | A check of another app failed or was canceled on commit {commit}. This token cannot show which one. |
 | `other_apps_unreadable` | No | GitHub, with a token that cannot read check runs: the visible checks passed, or none is visible, and the token cannot read the checks of other apps. | The visible checks passed on commit {commit}. This token cannot read the checks of other apps. |

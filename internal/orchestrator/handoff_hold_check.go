@@ -243,7 +243,9 @@ func (c *heldCheck) secondLookFindsNothing() bool {
 		c.log.Warn("held handoff second checks read failed", slog.Any("error", err))
 		return false
 	}
-	return scmcore.CIGate(gate) == scmcore.CIGateAbsent
+	// GitLab answers success for a skipped pipeline, which ran no check.
+	found := scmcore.CIGate(gate)
+	return found == scmcore.CIGateAbsent || found == scmcore.CIGateSuccess
 }
 
 // conflictStuck reports that a merge conflict keeps the checks from starting

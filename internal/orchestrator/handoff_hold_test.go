@@ -115,6 +115,7 @@ type holdForge struct {
 	checks     map[string]domain.PullRequestChecks
 	checkErrs  map[string]error
 	checkReads int
+	emptyGate  string
 }
 
 func (f *holdForge) FetchPullRequestChecks(_ context.Context, query domain.PullRequestChecksQuery) (domain.PullRequestChecks, error) {
@@ -138,7 +139,7 @@ func (f *holdForge) FetchCIStatus(_ context.Context, _, _, ref string, _ ...stri
 
 func (f *holdForge) GetCIStatus(context.Context, int, string, string) (string, error) {
 	if len(f.checks[f.mergeStatus.HeadSHA].Result.CheckRuns) == 0 {
-		return "", nil
+		return f.emptyGate, nil
 	}
 	return "passing", nil
 }
@@ -517,17 +518,20 @@ func TestHandoffHold_Limit(t *testing.T) {
 		}
 	})
 
-	t.Run("a head with no checks hands off after the grace period", func(t *testing.T) {
-		t.Parallel()
-		c := newHoldCycle(t)
-		c.endRun(fixedHead)
-		c.tick(time.Second)
-		c.assertHeld()
+	for name, gate := range map[string]string{"no gate": "", "a skipped pipeline's success": "success"} {
+		t.Run("a head with no checks and "+name+" hands off after the grace period", func(t *testing.T) {
+			t.Parallel()
+			c := newHoldCycle(t)
+			c.forge.emptyGate = gate
+			c.endRun(fixedHead)
+			c.tick(time.Second)
+			c.assertHeld()
 
-		c.tick(3 * time.Minute)
+			c.tick(3 * time.Minute)
 
-		c.assertHandedOff("Human Review", HandoffReasonNoChecks)
-	})
+			c.assertHandedOff("Human Review", HandoffReasonNoChecks)
+		})
+	}
 }
 
 func TestHandoffHold_Ends(t *testing.T) {

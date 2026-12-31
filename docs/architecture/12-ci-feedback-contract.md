@@ -321,7 +321,7 @@ running:
 none:
   if stuck: end(merge_conflict)
   if pr conflicts with its base: later(merge_conflict)
-  if settled and the merge gate reports no check either: end(no_checks)
+  if settled and the merge gate reports nothing unfinished or failed: end(no_checks)
   later(no_checks)
   (with total refused, other_apps_unreadable takes the place of no_checks)
 any other outcome:
@@ -336,7 +336,7 @@ stop(reason):
 
 A conflict is a `dirty` mergeability (Section 11E.2). Nothing will resolve it when the issue has no `merge-conflict` watch, when that watch carries a standing escalation, or when a per-issue budget holds the issue. Otherwise the rebase runs as after a handoff and the hold goes on. The two minutes let a workflow that starts on a push register first.
 
-The merge gate is `SCMAdapter.GetCIStatus`, and a failed read of it looks again later. It is not asked when `ignored_seen` is true or `total` is set, because it cannot leave names out and cannot read the checks such a token cannot see; the pass then counts it as reporting none.
+The merge gate is `SCMAdapter.GetCIStatus`, and a failed read of it looks again later. A `success` answer counts as reporting none, like no answer, because GitLab gives it for a skipped pipeline, which runs no check. It is not asked when `ignored_seen` is true or `total` is set, because it cannot leave names out and cannot read the checks such a token cannot see; the pass then counts it as reporting none.
 
 #### End of a hold
 
