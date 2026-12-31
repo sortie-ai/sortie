@@ -102,7 +102,7 @@ func reconcileAutoMerge(state *State, params ReconcileParams, log *slog.Logger, 
 		// watch. A merge under a run that can still push would leave that
 		// run's commits behind.
 		running := state.Running[pending.IssueID]
-		mayPush := running != nil && dispatchPostureForReactionKind(running.ReactionKind) != PostureReview
+		mayPush := fixWaitsForRun(state, pending.IssueID, params.HandoffState) && dispatchPostureForReactionKind(running.ReactionKind) != PostureReview
 		if mayPush && !pending.escalationStands() {
 			pending.WatchRestartedAt = now
 			requeueReaction(state, key, pending, waitRetrySlot)

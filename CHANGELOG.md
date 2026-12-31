@@ -56,7 +56,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - When the agent refuses an issue, asks for help, or stops for an unclear reason, the issue now waits for a person instead of being started again and again at your expense. ([#1773](https://github.com/sortie-ai/sortie/issues/1773))
 - When Sortie cannot start the agent, for example because it is not installed, it now tries again less and less often, and work continues by itself once you fix the problem. ([#1773](https://github.com/sortie-ai/sortie/issues/1773))
 - With `reactions.merge_completion`, an issue no longer stays open after its pull request is merged because the tracker was slow to show recent changes. ([#1670](https://github.com/sortie-ai/sortie/issues/1670))
-- Automatic merging now waits until the agent has finished working on the pull request, so the agent's latest changes are no longer left out. ([#1670](https://github.com/sortie-ai/sortie/issues/1670))
+- With `tracker.handoff_state` set, automatic merging now waits until the agent has finished working on the pull request, so the agent's latest changes are no longer left out. ([#1670](https://github.com/sortie-ai/sortie/issues/1670))
 - When you ask for a fix or a review with a label and the issue has used up its budget, the label now stays and the work starts once you raise the budget, instead of the label disappearing with nothing done. ([#1670](https://github.com/sortie-ai/sortie/issues/1670))
 - When Sortie is stopped or restarted while the agent is fixing a failed check, a merge conflict, or a review comment, the fix now starts again instead of being forgotten. ([#1688](https://github.com/sortie-ai/sortie/issues/1688))
 

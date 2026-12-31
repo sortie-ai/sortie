@@ -18,7 +18,7 @@ import (
 type stopRecord struct{ plain, handoff, why string }
 
 var recordedStops = map[string]stopRecord{
-	"State.Running":                  {"poll retry ci-retry label-retry label merge move", "poll retry ci-retry label-retry ci conflict label merge move", "a fix waits for the run only with a handoff state"},
+	"State.Running":                  {"poll retry ci-retry label-retry label move", "poll retry ci-retry label-retry ci conflict label merge move", "a fix and a merge wait for the run only with a handoff state"},
 	"State.Claimed":                  {"poll move", "poll move", "a claim only keeps the poll from starting a second run"},
 	"State.RetryAttempts":            {"ci conflict label move", "ci conflict label move", "a waiting retry holds a claim, which stops the poll; auto-merge does not wait"},
 	spentInStore:                     {"poll retry ci-retry label-retry label", "poll retry ci-retry label-retry label", "the CI and conflict passes leave it to their timer; auto-merge runs no agent"},

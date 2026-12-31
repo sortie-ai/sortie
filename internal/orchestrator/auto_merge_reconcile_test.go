@@ -1146,13 +1146,14 @@ func TestReconcileAutoMerge_WaitDoesNotAgeTheWatch(t *testing.T) {
 
 	tests := []struct {
 		name, runKind string
-		held          bool
+		held, noState bool
 		age           time.Duration
 		wantEarly     int
 	}{
 		{name: "run that can push", age: time.Hour},
 		{name: "review-only run", runKind: ReactionKindLabelReview, wantEarly: 1},
 		{name: "handoff hold", held: true, age: time.Hour},
+		{name: "run without a handoff state", noState: true, wantEarly: 1},
 	}
 
 	for _, tt := range tests {
@@ -1165,6 +1166,9 @@ func TestReconcileAutoMerge_WaitDoesNotAgeTheWatch(t *testing.T) {
 			params := autoMergeParams(&reviewReconcileStore{}, &controlledSCMAdapter{}, nil)
 			params.AutoMergePendingTTL = 5 * time.Minute
 			params.NowFunc = func() time.Time { return autoMergeBaseTime.Add(tt.age) }
+			if !tt.noState {
+				params.HandoffState = "Human Review"
+			}
 			if tt.held {
 				state.HandoffHolds["AM-WAIT"] = &HandoffHoldEntry{}
 				params.SCMAdapter = dirtyMergeabilitySCM(new(int))

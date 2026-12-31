@@ -421,7 +421,7 @@ func retrySlotOwnerLabel(reactionKind string) string {
 }
 
 // Without a handoff state every normal exit queues a continuation, so a watch
-// that waited for the run would never get the slot.
+// that waited for the run would never get its turn.
 func fixWaitsForRun(state *State, issueID, handoffState string) bool {
 	return handoffState != "" && state.Running[issueID] != nil
 }
