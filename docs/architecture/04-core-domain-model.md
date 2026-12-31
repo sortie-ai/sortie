@@ -224,10 +224,10 @@ Record rule. One store statement applies it, with no read-then-write. "Write" re
 |---|---|---|---|
 | none | write | write | write |
 | `handed_off` | write | write | write |
-| `merged` | write | keep | keep |
+| `merged` | write, keep with `checks_reason` | keep | keep |
 | `terminal` | write | write | keep |
 
-A handoff always writes, because it ends work newer than anything stored. A stored `merged` keeps against a second merge, so the first observer names the path and the time, and against a terminal read, so a merged issue that then moves to its terminal state still names its pull request. A stored `terminal` keeps against a terminal read, so the first read keeps its time.
+A handoff writes, because it ends work newer than anything stored. The exception is a `handed_off` outcome with a `checks_reason` that meets a stored `merged` one: auto-merge can merge while a handoff hold is open, so the end of the hold, or a person's move of the held issue, ends work that was already merged. A stored `merged` keeps against a second merge, so the first observer names the path and the time, and against a terminal read, so a merged issue that then moves to its terminal state still names its pull request. A stored `terminal` keeps against a terminal read, so the first read keeps its time.
 
 Pick-up. The poll tick's dispatch deletes the issue's outcome once it creates the running entry. Retries and reaction continuations fire through the retry timer and never delete it, so a CI or review fix on a handed-off issue keeps its handoff. An issue that has reached no observation site since its pick-up has no outcome, including a running issue and an issue picked up again after an earlier ending.
 

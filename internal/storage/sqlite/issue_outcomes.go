@@ -18,7 +18,9 @@ const issueOutcomeColumns = `issue_id, kind, observed_at, state, merge_reaction_
 // existing row is replaced only when o is a handoff, when the stored row is a
 // handoff, or when a stored terminal outcome meets a merged one; in every
 // other pair the stored row stays, so a merge is never replaced by a terminal
-// read and a first observation keeps its time.
+// read and a first observation keeps its time. A handoff that names a checks
+// reason does not replace a merged row either, because it ends the work that
+// was merged.
 func (s *Store) RecordIssueOutcome(ctx context.Context, o storage.IssueOutcome) error {
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO issue_outcomes (`+issueOutcomeColumns+`)
@@ -36,7 +38,8 @@ func (s *Store) RecordIssueOutcome(ctx context.Context, o storage.IssueOutcome) 
 			checks_text         = excluded.checks_text,
 			checks_need_person  = excluded.checks_need_person,
 			answered_commit     = excluded.answered_commit
-		WHERE excluded.kind = 'handed_off'
+		WHERE (excluded.kind = 'handed_off'
+		       AND NOT (issue_outcomes.kind = 'merged' AND excluded.checks_reason <> ''))
 		   OR issue_outcomes.kind = 'handed_off'
 		   OR (issue_outcomes.kind = 'terminal' AND excluded.kind = 'merged')`,
 		o.IssueID, o.Kind, o.ObservedAt, o.State, o.MergeReactionKind, o.PRNumber, o.PRRepository,

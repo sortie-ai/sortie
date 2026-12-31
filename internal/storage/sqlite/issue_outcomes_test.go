@@ -11,8 +11,12 @@ func TestRecordIssueOutcome_Rule(t *testing.T) {
 	t.Parallel()
 
 	const first, second = "2026-02-24T21:00:00Z", "2026-02-24T21:05:00Z"
+	const holdEnd = "hold end"
 	outcome := func(kind, observedAt string) storage.IssueOutcome {
 		o := storage.IssueOutcome{IssueID: "id-1", Kind: kind, ObservedAt: observedAt}
+		if kind == holdEnd {
+			o.Kind, o.State, o.ChecksReason = storage.IssueOutcomeHandedOff, "In Review", "merged"
+		}
 		switch kind {
 		case storage.IssueOutcomeMerged:
 			o.MergeReactionKind, o.PRNumber, o.PRRepository = "merge", 88, "acme/api"
@@ -35,6 +39,7 @@ func TestRecordIssueOutcome_Rule(t *testing.T) {
 		{"handed off then merged", storage.IssueOutcomeHandedOff, storage.IssueOutcomeMerged, true},
 		{"handed off then terminal", storage.IssueOutcomeHandedOff, storage.IssueOutcomeTerminal, true},
 		{"merged then handed off", storage.IssueOutcomeMerged, storage.IssueOutcomeHandedOff, true},
+		{"merged then hold end", storage.IssueOutcomeMerged, holdEnd, false},
 		{"merged then merged", storage.IssueOutcomeMerged, storage.IssueOutcomeMerged, false},
 		{"merged then terminal", storage.IssueOutcomeMerged, storage.IssueOutcomeTerminal, false},
 		{"terminal then handed off", storage.IssueOutcomeTerminal, storage.IssueOutcomeHandedOff, true},
