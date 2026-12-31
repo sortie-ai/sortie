@@ -1088,7 +1088,8 @@ func TestFetchPullRequestChecks(t *testing.T) {
 		"ref":    fmt.Sprintf("refs/merge-requests/%d/merge", testPRNumber),
 	}})
 	jobs := fmt.Appendf(nil, `[{"id":1,"name":"test","status":"running","pipeline_id":%[1]d},
-		{"id":2,"name":"audit","status":"success","allow_failure":true,"pipeline_id":%[1]d}]`, testPipelineID)
+		{"id":2,"name":"audit","status":"success","allow_failure":true,"pipeline_id":%[1]d},
+		{"id":3,"name":"approve","status":"manual","pipeline_id":%[1]d}]`, testPipelineID)
 	project := "/api/v4/projects/" + testEscapedProject
 
 	s := newFakeServer(t)
@@ -1114,6 +1115,7 @@ func TestFetchPullRequestChecks(t *testing.T) {
 	want := []domain.CheckRun{
 		{Name: "test", Status: domain.CheckRunStatusInProgress, Conclusion: domain.CheckConclusionPending, Required: true},
 		{Name: "audit", Status: domain.CheckRunStatusCompleted, Conclusion: domain.CheckConclusionSuccess},
+		{Name: "approve", Status: domain.CheckRunStatusQueued, Conclusion: domain.CheckConclusionPending, Required: true},
 	}
 	if !slices.Equal(got.Result.CheckRuns, want) {
 		t.Errorf("FetchPullRequestChecks(!%d).Result.CheckRuns = %+v, want %+v", testPRNumber, got.Result.CheckRuns, want)

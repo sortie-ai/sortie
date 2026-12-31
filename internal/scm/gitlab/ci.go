@@ -379,6 +379,10 @@ func (p *GitLabCIProvider) FetchPullRequestChecks(ctx context.Context, query dom
 	reported := make([]scmcore.ReportedCheck[gitlabCommitStatus], len(statuses))
 	for i := range statuses {
 		runs[i].Required = !statuses[i].AllowFailure
+		// A blocking manual job waits for a person, so it has not finished.
+		if runs[i].Required && statuses[i].Status == "manual" {
+			runs[i].Status, runs[i].Conclusion = domain.CheckRunStatusQueued, domain.CheckConclusionPending
+		}
 		reported[i] = scmcore.ReportedCheck[gitlabCommitStatus]{CheckRun: runs[i], Source: statuses[i]}
 	}
 	checks, kept, _ := scmcore.AssembleChecks(query, reported, nil, nil)
