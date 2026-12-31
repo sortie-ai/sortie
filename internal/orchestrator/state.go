@@ -571,7 +571,7 @@ type reactionKindSpec struct {
 	pinsWorkspace bool            // a pending entry of the kind excludes its workspace from sweep candidacy
 	attempts      attemptCounting // the kind's pass counts tries in State.ReactionAttempts
 	escalates     escalation      // the kind's pass escalates and keeps a durable escalation record
-	watch         watchRule       // how a watch of the kind is created
+	watch         watchRule
 }
 
 // reactionKinds is the single registry of reaction kinds. Presence in the
@@ -1609,18 +1609,13 @@ type State struct {
 	// table. Only the event loop may mutate this map.
 	StageHops map[string]*StageHopEntry
 
-	// HandoffHolds maps issue ID to the handoff held for the issue. The
-	// durable mirror is the handoff_holds table. Only the event loop may
-	// read or write this map.
+	// HandoffHolds is keyed by issue ID and owned by the event loop.
 	HandoffHolds map[string]*HandoffHoldEntry
 
-	// handoffReleased holds the issues whose hold ended outside the active
-	// states, until a direct read shows an active one or a listing lacks
-	// them. Only the event loop reads and writes it.
+	// handoffReleased is owned by the event loop.
 	handoffReleased map[string]struct{}
 
-	// HandoffHoldTimeoutMS mirrors the configured limit of a handoff hold,
-	// which the snapshot reports. Written only on the event-loop goroutine.
+	// Written only on the event-loop goroutine.
 	HandoffHoldTimeoutMS int
 
 	// ActiveOrder maps the ID of each issue the row lists hold to the time it
@@ -2153,8 +2148,6 @@ type SnapshotPendingReaction struct {
 	HandoffEndText   string            `json:"handoff_end_text,omitempty"`
 }
 
-// SnapshotHandoffHold is one issue whose handoff waits for the checks of its
-// pull request.
 type SnapshotHandoffHold struct {
 	IssueID     string              `json:"issue_id"`
 	Identifier  string              `json:"issue_identifier"`
@@ -2167,7 +2160,7 @@ type SnapshotHandoffHold struct {
 	Commit       string    `json:"commit,omitempty"`
 	StartedAt    time.Time `json:"started_at"`
 	LimitSeconds int64     `json:"limit_seconds"`
-	// EndsAt is when the limit runs out; nil while the issue is parked.
+	// EndsAt is nil while the issue is parked.
 	EndsAt    *time.Time     `json:"ends_at"`
 	UsedFixes int            `json:"used_fixes"`
 	LastCheck *ReactionCheck `json:"last_check"`
@@ -2819,9 +2812,7 @@ func snapshotPendingReactions(state *State) []SnapshotPendingReaction {
 	return rows
 }
 
-// snapshotHandoffHolds builds the rows of the held handoffs sorted by issue
-// identifier, then issue ID. It shares nothing with state and masks every
-// runtime-derived string.
+// The rows share nothing with state, and their runtime strings are masked.
 func snapshotHandoffHolds(state *State) []SnapshotHandoffHold {
 	limit := holdLimit(state.HandoffHoldTimeoutMS)
 	ids := heldIssueIDs(state)

@@ -120,7 +120,6 @@ func finishedStatus(f *Finished) Status {
 	return s
 }
 
-// shortCommit abbreviates a commit ID the way every served sentence names one.
 func shortCommit(commit string) string {
 	return commit[:min(len(commit), 7)]
 }
@@ -599,8 +598,6 @@ func selectPendingReaction(e *orchestrator.SnapshotPendingReaction, c Context) (
 	return "wait_reaction", data
 }
 
-// endedHandoffHold reports whether the row's standing escalation began when a
-// handoff hold ended.
 func endedHandoffHold(e *orchestrator.SnapshotPendingReaction) bool {
 	return e.Kind == orchestrator.ReactionKindCI && e.EscalatedAt != nil && e.HandoffEndText != ""
 }

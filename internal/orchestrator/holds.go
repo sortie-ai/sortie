@@ -1,6 +1,5 @@
 package orchestrator
 
-// answer is what a hold says about one act.
 type answer uint8
 
 const (
@@ -9,8 +8,7 @@ const (
 	elsewhere
 )
 
-// decidedBy marks an act that the named function decides on its own terms.
-// The argument exists so that the compiler checks the name.
+// The unused argument makes the compiler check the named function.
 func decidedBy[F any](F) answer { return elsewhere }
 
 type ownership bool
@@ -20,13 +18,10 @@ const (
 	notOwned   ownership = false
 )
 
-// holdReason is one thing that keeps an issue waiting. Entries are unkeyed so
-// that the compiler rejects a reason that leaves an act unanswered.
+// Entries are unkeyed so that the compiler rejects an unanswered act.
 type holdReason struct {
 	wait  string
 	holds func(*State, string) bool
-	// Whether a tracker reading of a held issue is Sortie's own work rather
-	// than a person's move.
 	owned ownership
 
 	newRun       answer
@@ -37,9 +32,8 @@ type holdReason struct {
 	merge        answer
 }
 
-// holdReasons is ordered: the first reason that stops an act names the wait,
-// and a park outranks a spent budget because only a release lifts it. It is a
-// function because some deciders ask the list themselves.
+// The first reason that stops an act names the wait, and a park outranks a spent
+// budget. This is a function because some deciders read the list.
 func holdReasons() []holdReason {
 	return []holdReason{
 		{waitParked, isParked, sortiesOwn, stops, stops, decidedBy(parkIssue), stops, passes, passes},
@@ -62,8 +56,6 @@ func onFix(r holdReason) answer          { return r.fix }
 func onCommand(r holdReason) answer      { return r.command }
 func onMerge(r holdReason) answer        { return r.merge }
 
-// holdOn returns the wait of the first reason that stops the act for the
-// issue.
 func holdOn(state *State, issueID string, act func(holdReason) answer) (wait string, held bool) {
 	for _, r := range holdReasons() {
 		if act(r) == stops && r.holds(state, issueID) {

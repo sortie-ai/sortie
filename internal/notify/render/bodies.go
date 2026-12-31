@@ -75,8 +75,6 @@ func ciEscalationBody(f domain.CIFailureFacts) string {
 	return b.String()
 }
 
-// handoffHeldBody returns the notice that a finished run's handoff waits for
-// the checks.
 func handoffHeldBody(f domain.HandoffHeldFacts) string {
 	subject := "the pull request"
 	if f.Ref != "" {
@@ -86,8 +84,6 @@ func handoffHeldBody(f domain.HandoffHeldFacts) string {
 		subject, wording.Span(f.Limit.Seconds()))
 }
 
-// handoffEscalationBody returns the text for a handoff hold that ended and
-// needs a person.
 func handoffEscalationBody(f domain.HandoffEscalationFacts) string {
 	headline := "Handed off without passed checks."
 	if f.Reason == domain.HandoffReasonWriteRefused {

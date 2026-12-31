@@ -271,9 +271,7 @@ func buildSnapshot(in Inputs, hasTracker bool, destinations []domain.Notifier, t
 	return snap
 }
 
-// commentsOn reports whether n is a tracker comment. The end of a handoff
-// hold is one by default although an ordinary CI escalation, the same event,
-// is not.
+// The end of a handoff hold comments by default; other CI escalations do not.
 func (s *snapshot) commentsOn(n domain.Notification) bool {
 	if s.trackerEvents.has(n.Envelope.EventType) {
 		return true

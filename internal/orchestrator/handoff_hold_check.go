@@ -16,8 +16,7 @@ import (
 // missing on it counts, so that a workflow that starts on push can register.
 const holdSettleDelay = 2 * time.Minute
 
-// holdRefusedReadLimit is how many refused check reads in a row end a hold; a
-// single refusal can be transient.
+// A single refused check read can be transient.
 const holdRefusedReadLimit = 2
 
 type heldCheck struct {
@@ -65,8 +64,6 @@ func (c *heldCheck) runAhead() bool {
 	return retry != nil && isFixKind(retry.ReactionKind)
 }
 
-// readPullRequest reads the pull request and reports whether it is open with
-// a head to judge.
 func (c *heldCheck) readPullRequest() bool {
 	status, err := c.params.SCMAdapter.GetMergeability(c.ctx, c.pr.PRNumber, c.pr.Owner, c.pr.Repo)
 	if err != nil {
@@ -170,9 +167,8 @@ func (c *heldCheck) readChecks() bool {
 	return true
 }
 
-// countRefusal tells a forge that refuses the read, which no wait repairs,
-// from any other failed read. An expired token names no permission and is the
-// latter.
+// No wait repairs a refusal. An expired token names no permission and counts as
+// any other failed read.
 func (c *heldCheck) countRefusal(err error) {
 	ciErr, ok := errors.AsType[*domain.CIError](err)
 	if !ok || ciErr.Kind != domain.ErrCIAuth || ciErr.Permission == "" {
@@ -253,8 +249,6 @@ func (c *heldCheck) secondLookFindsNothing() bool {
 	return found == scmcore.CIGateAbsent || found == scmcore.CIGateSuccess
 }
 
-// conflictStuck reports that a merge conflict keeps the checks from starting
-// and no rebase is left to resolve it.
 func (c *heldCheck) conflictStuck() bool {
 	if !c.settled() || c.status.Mergeability != domain.MergeabilityDirty {
 		return false
@@ -338,8 +332,7 @@ func (c *heldCheck) judgeFailed(markedHead bool) {
 	}
 }
 
-// answeredByTriage applies an answer triage already gave for this head. An
-// unread answer waits, because acting without it could end a handled head.
+// An unread answer waits: acting without it could end a handled head.
 func (c *heldCheck) answeredByTriage() bool {
 	disposition, found, err := c.params.Store.LatestReactionTriageDisposition(c.ctx, c.pending.IssueID, ReactionKindCI, c.head)
 	switch {
@@ -366,8 +359,7 @@ func (c *heldCheck) waitParked() {
 	holdReaction(c.state, ReactionKey(c.pending.IssueID, ReactionKindCI), c.pending, waitParked, c.params, c.now, c.log)
 }
 
-// stop ends a hold that no fix will follow. Only a failed required check ends
-// it for reason; the rest waits out what has not finished.
+// reason applies only to a failed required check; unfinished ones are waited out.
 func (c *heldCheck) stop(reason HandoffHoldReason) {
 	switch {
 	case len(c.verdict.RequiredFailed) > 0:
@@ -486,9 +478,8 @@ func storedHoldLabel(ctx context.Context, store ReconcileStore, issueID string, 
 	return record.HoldLabel
 }
 
-// A label that a park or another standing escalation of the issue uses stays on
-// the issue and is theirs from then on. A refused removal keeps the label stored
-// for the next call.
+// A label that a park or another standing escalation uses stays and becomes theirs.
+// A refused removal keeps the label stored for the next call.
 func removeHoldLabel(ctx context.Context, state *State, params ReconcileParams, issueID string, log *slog.Logger) {
 	label := storedHoldLabel(ctx, params.Store, issueID, log)
 	if label == "" {

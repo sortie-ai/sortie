@@ -59,9 +59,6 @@ func handoffOutcome(issueID, target string, terminalStates []string, at time.Tim
 	}
 }
 
-// recordWrittenHandoff records what a handoff leaves, whoever wrote it: the
-// outcome, the success count, and a new stage chain. An issue a person moved
-// counts as no handoff of Sortie's. log must carry the issue.
 func recordWrittenHandoff(ctx context.Context, state *State, store handoffRecordStore, metrics domain.Metrics, outcome storage.IssueOutcome, log *slog.Logger) {
 	recordIssueOutcome(ctx, store, outcome, log)
 	if outcome.ChecksReason != string(HandoffReasonMoved) {

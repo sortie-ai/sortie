@@ -8,7 +8,6 @@ import { attentionNavKey } from "./rows";
 import type { AttentionItemResponse } from "@/api/types.gen";
 
 export interface AttentionListProps {
-  /** The unacknowledged items, one group per heading. */
   groups: readonly (readonly AttentionItemResponse[])[];
   now: number;
   selectedKey: string | undefined;
@@ -18,7 +17,6 @@ export interface AttentionListProps {
   onAcknowledge: (item: AttentionItemResponse) => void;
 }
 
-/** Draws the groups and their items in the order given. */
 export function AttentionList({
   groups,
   now,

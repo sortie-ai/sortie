@@ -8,8 +8,6 @@ import (
 	"strings"
 )
 
-// Series joins names as prose: one as is, two with "and", more with commas and
-// a final ", and".
 func Series(names []string) string {
 	switch len(names) {
 	case 0:
@@ -47,7 +45,6 @@ func Span(seconds float64) string {
 	return unitPair(hours/24, "d", hours%24, "h")
 }
 
-// unitPair joins a major and a minor unit, dropping a minor part of zero.
 func unitPair(major int, majorUnit string, minor int, minorUnit string) string {
 	text := strconv.Itoa(major) + majorUnit
 	if minor == 0 {

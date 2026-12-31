@@ -34,9 +34,9 @@ const readAPIScope = "read_api"
 // continuation form that ends in "+" with no trailing space.
 var runnerPrefixPattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z \d{2}[OE]\+? ?`)
 
-// gitlabResolvedCommit is the commit-resolution response. Two fields are
-// consumed: the canonical full SHA, and the id of the pipeline the
-// platform reports as the commit's current one.
+// gitlabResolvedCommit is the commit-resolution response. These fields are
+// consumed: the canonical full SHA, its parents, and the id of the pipeline
+// the platform reports as the commit's current one.
 type gitlabResolvedCommit struct {
 	ID           string                `json:"id"`
 	ParentIDs    []string              `json:"parent_ids"`
@@ -376,12 +376,9 @@ func (p *GitLabCIProvider) FetchCIStatus(ctx context.Context, owner, repo, ref s
 	}, nil
 }
 
-// FetchPullRequestChecks returns the jobs and external statuses of the merge
-// request's head pipeline as checks, every one not allowed to fail marked
-// required. A merge request without a head pipeline has no checks, and a head
-// pipeline of another commit than the query's head is one unfinished check
-// named "pipeline". A failure is a [*domain.CIError], except that a context
-// cancellation or deadline error is returned as it is.
+// FetchPullRequestChecks returns the head pipeline's jobs and external statuses,
+// required unless allowed to fail. A head pipeline of another commit is one
+// unfinished check named "pipeline". Context errors are returned unconverted.
 func (p *GitLabCIProvider) FetchPullRequestChecks(ctx context.Context, query domain.PullRequestChecksQuery) (domain.PullRequestChecks, error) {
 	project := projectPath(query.Owner, query.Repo)
 	statuses, pipelineID, err := p.headPipelineStatuses(ctx, project, query)

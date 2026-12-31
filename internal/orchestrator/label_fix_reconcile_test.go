@@ -13,10 +13,6 @@ import (
 	"github.com/sortie-ai/sortie/internal/storage"
 )
 
-// labelFixDispatchedFlagStore returns a fixed mark and a hardcoded
-// dispatched flag from GetReactionFingerprint, proving
-// reconcileLabelCommands never reads the flag: a fresh event past the
-// stored mark still dispatches regardless of its value.
 type labelFixDispatchedFlagStore struct {
 	storage.RetryEntryStore
 	storage.StageHopStore
@@ -400,11 +396,6 @@ func TestReconcileLabelFixCommands_AtMostOnceAcrossRestart(t *testing.T) {
 	}
 }
 
-// TestReconcileLabelFixCommands_DispatchedFlagIgnored verifies that
-// reconcileLabelCommands never consults the dispatched flag returned by
-// GetReactionFingerprint: at-most-once rests solely on the mark, so a
-// store reporting dispatched=true does not suppress a dispatch for an
-// event past the stored mark.
 func TestReconcileLabelFixCommands_DispatchedFlagIgnored(t *testing.T) {
 	t.Parallel()
 

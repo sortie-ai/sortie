@@ -66,8 +66,7 @@ type ReconcileParams struct {
 	// Store is the SQLite persistence layer for retry entry operations.
 	Store ReconcileStore
 
-	// MaxSessions, MaxTokens, and MaxCostUSD are the per-issue budget
-	// ceilings in force now. 0 turns a ceiling off.
+	// 0 turns a ceiling off.
 	MaxSessions int
 	MaxTokens   int
 	MaxCostUSD  float64
@@ -217,8 +216,7 @@ type ReconcileParams struct {
 	// watch on hold for longer ends. Zero sets no limit.
 	RetentionDays int
 
-	// Once reports that the process runs one poll, which releases every
-	// handoff hold.
+	// Once reports a single-poll process, which releases every handoff hold.
 	Once bool
 
 	// SkipReactions stops reconciliation after the stall, overdue-retry,
@@ -589,8 +587,8 @@ func releaseIssueRuntimeState(ctx context.Context, state *State, store retryEntr
 }
 
 // reconcileTrackerState fetches current issue states for every running
-// issue, every issue holding a pending reaction entry, and every issue
-// holding a stage hop record, cancels workers whose issues are terminal or
+// issue, every held issue, and every issue with a pending reaction entry or
+// a stage hop record, cancels workers whose issues are terminal or
 // no longer active, and releases the runtime reaction bookkeeping of any
 // issue the tracker reports terminal, whether or not that issue has a
 // running worker. An issue the tracker reports outside the active states

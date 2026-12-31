@@ -24,8 +24,6 @@ func (s *Store) AppendRunHistoryWithEvents(ctx context.Context, run storage.RunH
 	return s.appendRunHistory(ctx, run, events, limits, nil)
 }
 
-// AppendRunHistoryWithHold is [Store.AppendRunHistoryWithEvents] that also
-// saves hold in the same transaction.
 func (s *Store) AppendRunHistoryWithHold(ctx context.Context, run storage.RunHistory, events []storage.RunEvent, limits storage.RunEventLimits, hold storage.HandoffHold) (storage.RunHistory, error) {
 	return s.appendRunHistory(ctx, run, events, limits, &hold)
 }

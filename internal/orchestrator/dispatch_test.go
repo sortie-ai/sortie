@@ -178,10 +178,6 @@ func TestSortForDispatch(t *testing.T) {
 	}
 }
 
-// TestEvaluateCandidate_ReopenAfterTerminalRelease verifies that releasing an
-// issue's claim through [releaseIssueRuntimeState] makes it dispatchable
-// again once the tracker reports it back in an active state, and that the
-// same evaluation returns false beforehand while the claim is still held.
 func TestEvaluateCandidate_ReopenAfterTerminalRelease(t *testing.T) {
 	t.Parallel()
 

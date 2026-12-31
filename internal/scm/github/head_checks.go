@@ -93,14 +93,11 @@ type checkSources struct {
 	singleChecksRefused bool
 }
 
-// FetchPullRequestChecks returns every check of query.HeadSHA: check runs,
-// commit statuses, and the workflow runs that no check run speaks for, each
-// marked required when the base branch requires its name. When the token
-// cannot read check runs, names and results come from workflow jobs and
-// commit statuses, and Total carries the commit's aggregate state. It only
-// reads. It fails with a [*domain.CIError], whose Permission names the
-// missing right when the forge refuses commit statuses or workflow runs; a
-// context cancellation or deadline error is returned unconverted.
+// FetchPullRequestChecks returns the check runs, statuses, and unspoken-for
+// workflow runs of the head commit. Without access to check runs, names come from
+// workflow jobs and statuses, and Total carries the aggregate state. A
+// [*domain.CIError] names the Permission a refused read lacks; context errors are
+// returned unconverted.
 func (p *GitHubCIProvider) FetchPullRequestChecks(ctx context.Context, query domain.PullRequestChecksQuery) (domain.PullRequestChecks, error) {
 	checks, err := p.readPullRequestChecks(ctx, query)
 	if err != nil {

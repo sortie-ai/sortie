@@ -29,7 +29,7 @@ export function hasSeveralTerminalStates(
   return (terminalStates ?? []).length >= 2;
 }
 
-/** Whether the issue's page shows a card that gives the reason a hold handed the issue off, acknowledged or not. */
+/** Counts an acknowledged card too. */
 export function hasHandoffReasonCard(
   attention: readonly AttentionItemResponse[],
   issueId: string,
@@ -42,8 +42,7 @@ export function hasHandoffReasonCard(
   );
 }
 
-// An issue stays watched after its handoff, so its status alone does not tell; the served texts are
-// compared whole and never parsed.
+/** An issue stays watched after its handoff, so its status alone does not tell. */
 function statesHandoff(sentence: string, outcome: IssueOutcomeResponse): boolean {
   return (
     outcome.kind === "handed_off" &&
@@ -51,7 +50,6 @@ function statesHandoff(sentence: string, outcome: IssueOutcomeResponse): boolean
   );
 }
 
-/** Gives the clock time an issue's closing line carries: when its ending was observed, once it ended or `sentence` states its handoff, else now. */
 export function closingClock(
   detail: Pick<IssueDetailResponse, "status" | "history">,
   sentence: string,

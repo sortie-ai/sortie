@@ -1,4 +1,3 @@
-# PersistentVolumeClaim for the Sortie SQLite database and the workspaces.
 # SQLite requires exclusive access - ReadWriteOnce is mandatory.
 apiVersion: v1
 kind: PersistentVolumeClaim

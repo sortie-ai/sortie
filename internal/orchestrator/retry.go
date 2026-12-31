@@ -166,7 +166,6 @@ func putBackSchedule(popped *RetryEntry, attempt int, maxRetryBackoffMS int) (in
 	return attempt, computeBackoffDelay(attempt, maxRetryBackoffMS)
 }
 
-// issueBudget is one read of an issue's spend against the budget ceilings.
 type issueBudget struct {
 	sessions    int
 	sessionsErr error
@@ -178,8 +177,7 @@ type issueBudget struct {
 	sessionsSpent, tokensSpent, moneySpent bool
 }
 
-// readIssueBudget reads what the enabled ceilings need and reports which are
-// reached. A ceiling at 0 is off, and a failed read reaches none.
+// A failed read reaches no ceiling: the budget gates fail open.
 func readIssueBudget(ctx context.Context, store storage.RunHistoryStore, issueID string, maxSessions, maxTokens int, maxCostUSD float64) issueBudget {
 	var b issueBudget
 	if maxSessions > 0 {
@@ -484,11 +482,8 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
 		return
 	}
 
-	// Effort budget gate: release the claim if a budget ceiling is reached.
-	// Runs before the tracker fetch. The session ceiling is applied first,
-	// then token, then money, so an issue exhausted on several axes reports
-	// the money budget, then the token budget; a query error fails open on
-	// its axes, leaving any other block intact.
+	// Money is applied last and token before it, so an issue exhausted on several
+	// axes reports the money budget.
 	budget := readIssueBudget(ctx, params.Store, issueID, params.MaxSessions, params.MaxTokens, params.MaxCostUSD)
 	if budget.sessionsErr != nil {
 		log.Warn("effort budget check failed, proceeding with dispatch",
@@ -527,8 +522,7 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
 				blockBudget(budgetReasonToken, usage.Sessions, &usage)
 			} else {
 				if blocked {
-					// Session gate already blocked; enrich the entry with the
-					// token fields, mirroring the rebuild's enrichment.
+					// Matches what the rebuild records for a session-blocked issue.
 					state.BudgetExhausted[issueID].setTokenUsage(usage)
 				}
 				if usage.SpendIncomplete() {

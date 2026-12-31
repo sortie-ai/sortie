@@ -57,9 +57,7 @@ func computeCIPendingDelay(base time.Duration, attempts int) time.Duration {
 // params.CIWatchWindow the entry and its attempt counter are dropped and a
 // warning is logged, unless an escalation stands, which the window never ages
 // out. A zero or negative CIWatchWindow disables the bound.
-//
-// The watch of a held issue has no window until the hold ends, and its due
-// check decides about the hold.
+// A held issue's watch has no window; its due check decides about the hold.
 func reconcileCIStatus(state *State, params ReconcileParams, log *slog.Logger, ctx context.Context, metrics domain.Metrics) {
 	if params.CIProvider == nil || params.SCMAdapter == nil {
 		return
@@ -365,17 +363,10 @@ func reconcileCIStatus(state *State, params ReconcileParams, log *slog.Logger, c
 	}
 }
 
-// recordCIHead applies a change of the pull request's head, which changed
-// reports, and reports in marked whether an unchanged head is stored as given
-// to a fix.
-//
-// The epoch record is read before it is written, because detecting a change
-// needs the previous head; an upsert-then-read ordering would always read back
-// the value just written. The durable observation helper is not used: its
-// timestamp survives a restart, and the attribution boundary maintained here
-// (PendingReaction.HeadRecordedAt) deliberately must not. The exception is a
-// restored standing escalation, whose escalation time bounds the query because
-// no run of the previous process can precede it.
+// recordCIHead reports in changed a new head, and in marked an unchanged one
+// already given to a fix. It does not use the durable observation helper, whose
+// restart-surviving timestamp must not become PendingReaction.HeadRecordedAt,
+// except on a restored standing escalation, which no earlier run can precede.
 func recordCIHead(
 	ctx context.Context,
 	state *State,
@@ -390,21 +381,17 @@ func recordCIHead(
 		log.Warn("failed to get ci reaction fingerprint, proceeding without epoch detection",
 			slog.Any("error", fpErr),
 		)
-		// A read failure suppresses epoch detection for this pass rather
-		// than fabricate one: treating it as a head change would reset the
-		// retry budget on a database error, which is the unsafe direction.
+		// Treating a read failure as a head change would renew the retry budget on a
+		// database error, so this pass detects nothing.
 		return false, false, nil
 	}
 	if storedHead == head {
 		return dispatched, false, nil
 	}
 
-	// The durable head advances before the runtime boundary does. The
-	// transition restarts the watch clock and re-arms the once-per-epoch
-	// escalation, so applying it against a record that did not advance would
-	// repeat both on every later pass: the age basis would never grow old
-	// enough to elapse, and the escalation would fire once per pass instead of
-	// once per epoch. Deferring costs one poll and keeps the entry bounded.
+	// The durable head advances first: a transition that the record missed would
+	// repeat on every pass, so the watch would never age out and would escalate
+	// on each one.
 	if err := params.Store.UpsertReactionFingerprint(ctx, pending.IssueID, ReactionKindCI, head); err != nil {
 		return false, false, err
 	}

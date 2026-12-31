@@ -1,7 +1,5 @@
 package orchestrator
 
-// watchRule answers what differs between reaction kinds when a watch is
-// created, at a worker exit or at startup.
 type watchRule struct {
 	configured func(PendingReactionRecoveryParams) bool
 	data       func(pullRequestRef) any
@@ -30,7 +28,6 @@ const (
 	notesMissing, silentWhenMissing     missingNote = true, false
 )
 
-// watchedAfter names the run endings that leave a kind watched.
 type watchedAfter uint8
 
 const (
@@ -54,15 +51,12 @@ func (a watchedAfter) includes(work, push, held bool) bool {
 	}
 }
 
-// watchedKinds is the order in which a run's watches are created and recorded.
 var watchedKinds = []string{
 	ReactionKindCI, ReactionKindReview, ReactionKindBotReview, ReactionKindMergeConflict,
 	ReactionKindAutoMerge, ReactionKindLabelReview, ReactionKindLabelFix, ReactionKindMergeCompletion,
 }
 
-// buildWatch completes run into a watch of kind. It returns nil when the kind
-// is not configured or the pull request lacks what the kind needs. It calls
-// pullRequest only for a configured kind, because reading it can warn.
+// pullRequest is called only for a configured kind, because reading it can warn.
 func buildWatch(kind string, sources PendingReactionRecoveryParams, pullRequest func() pullRequestRef, run PendingReaction) *PendingReaction {
 	if !reactionKindConfigured(sources, kind) {
 		return nil
@@ -80,7 +74,6 @@ func watchOfKind(kind string, pr pullRequestRef, run PendingReaction) *PendingRe
 	return &run
 }
 
-// watchSources returns the part of p that says which kinds are configured.
 func (p HandleWorkerExitParams) watchSources() PendingReactionRecoveryParams {
 	return PendingReactionRecoveryParams{
 		CIProvider:                        p.CIProvider,

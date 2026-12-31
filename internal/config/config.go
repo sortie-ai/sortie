@@ -1390,8 +1390,7 @@ const ciHoldTimeoutDefaultMS = 2 * 60 * 60 * 1000
 // "ci_failure" reaction kind into a CIFeedbackConfig. Provider maps to
 // Kind, MaxRetries/Escalation/EscalationLabel pass through directly,
 // and MaxLogLines is read from Extra["max_log_lines"] with a default
-// of 50. The hold settings and ignore_checks are read from Extra as
-// well. An empty Provider returns a zero CIFeedbackConfig (CI disabled).
+// of 50. An empty Provider returns a zero CIFeedbackConfig (CI disabled).
 func populateCIFeedbackFromReactions(rc ReactionConfig) (CIFeedbackConfig, error) {
 	if rc.Provider == "" {
 		return CIFeedbackConfig{}, nil
@@ -2306,16 +2305,12 @@ type CIFeedbackConfig struct {
 	// [MaxWatchWindowMS].
 	WatchWindowMS int
 
-	// HoldHandoff holds the handoff back until the checks of the pull
-	// request finish. Default false.
 	HoldHandoff bool
 
-	// HoldTimeoutMS bounds how long one handoff is held. Default
-	// 7200000 (two hours). At least 1 and at most [MaxDurationMS].
+	// HoldTimeoutMS bounds one hold: 1 to [MaxDurationMS], default two hours.
 	HoldTimeoutMS int
 
-	// IgnoreChecks names the checks that CI feedback leaves out,
-	// compared exactly with a check's name or status context.
+	// IgnoreChecks lists exact check names or status contexts CI feedback skips.
 	IgnoreChecks []string
 
 	// Triage is the parsed triage block for the ci_failure reaction,

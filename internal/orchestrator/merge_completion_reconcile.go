@@ -142,12 +142,8 @@ func warnMergeCompletionTerminalDrift(state *State, params ReconcileParams, log 
 	state.MergeCompletionTerminalDriftLogged = true
 }
 
-// processMergeCompletionEntry evaluates one due entry against the
-// tracker state read already performed for the whole due set: it drops
-// an entry whose issue is terminal, or is confirmed gone or out of the
-// handoff state; defers one still claimed by the orchestrator; and
-// otherwise observes the merge, latches on the merge commit identifier,
-// and performs the transition.
+// processMergeCompletionEntry drops an entry only on a terminal issue or a
+// confirmed departure, and defers one the orchestrator still claims.
 func processMergeCompletionEntry(
 	state *State,
 	params ReconcileParams,
@@ -294,8 +290,6 @@ func processMergeCompletionEntry(
 	)
 }
 
-// endTerminalMergeCompletion drops the entry of an issue that is already
-// terminal and records the outcome of its pull request.
 func endTerminalMergeCompletion(
 	ctx context.Context,
 	state *State,
@@ -315,9 +309,8 @@ func endTerminalMergeCompletion(
 	)
 }
 
-// confirmMergeCompletionDrop drops an entry without a standing escalation
-// only when a direct read agrees that the issue left: the batched read is a
-// search and can trail Sortie's own handoff write.
+// The batched read is a search and can trail Sortie's own handoff write, so a
+// drop needs a direct read that agrees.
 func confirmMergeCompletionDrop(
 	state *State,
 	params ReconcileParams,

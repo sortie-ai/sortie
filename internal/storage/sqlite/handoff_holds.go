@@ -43,8 +43,6 @@ func (s *Store) ListHandoffHolds(ctx context.Context) ([]storage.HandoffHold, er
 	return holds, nil
 }
 
-// SaveHandoffHold inserts hold or replaces the hold of the same issue and
-// condition.
 func (s *Store) SaveHandoffHold(ctx context.Context, hold storage.HandoffHold) error {
 	return saveHandoffHold(ctx, s.db, hold)
 }
@@ -63,8 +61,6 @@ func saveHandoffHold(ctx context.Context, ex statementExecer, hold storage.Hando
 	return nil
 }
 
-// DeleteHandoffHold removes the hold of the given issue and condition. It is
-// a no-op, not an error, when no such hold exists.
 func (s *Store) DeleteHandoffHold(ctx context.Context, issueID, condition string) error {
 	_, err := s.db.ExecContext(ctx,
 		`DELETE FROM handoff_holds WHERE issue_id = ? AND condition = ?`,

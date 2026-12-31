@@ -140,13 +140,9 @@ func (p *GiteaCIProvider) FetchCIStatus(ctx context.Context, owner, repo, ref st
 	}, nil
 }
 
-// FetchPullRequestChecks returns the commit statuses of the query's head
-// commit as checks, marking those the protection of the base branch
-// requires. A required context pattern that no status matches is listed in
-// MissingRequired. RequiredUnread is set when the base branch is empty or
-// unreadable, or a pattern uses glob syntax other than "*" and "?". A failure
-// is a [*domain.CIError], except that a context cancellation or deadline error
-// is returned as it is.
+// FetchPullRequestChecks returns the head commit's statuses as checks.
+// RequiredUnread covers an unreadable base branch and any glob syntax beyond
+// "*" and "?". Errors are [*domain.CIError], except context errors.
 func (p *GiteaCIProvider) FetchPullRequestChecks(ctx context.Context, query domain.PullRequestChecksQuery) (domain.PullRequestChecks, error) {
 	statuses, err := p.fetchStatuses(ctx, query.Owner, query.Repo, query.HeadSHA)
 	if err != nil {

@@ -394,9 +394,6 @@ type pendingReactionResponse struct {
 	StatusTextFull string `json:"status_text_full"`
 }
 
-// handoffHoldResponse is the JSON wire format for one issue whose handoff
-// waits for the checks of its pull request. Used by GET /api/v1/state and
-// GET /api/v1/{identifier}.
 type handoffHoldResponse struct {
 	IssueID           string              `json:"issue_id"`
 	IssueIdentifier   string              `json:"issue_identifier"`

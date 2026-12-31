@@ -215,8 +215,7 @@ type TickResolution struct {
 	budgetExhausted bool
 }
 
-// passesEligibilityGates applies every dispatch check except the blocker
-// arm.
+// passesEligibilityGates applies every dispatch check except the blocker arm.
 func passesEligibilityGates(issue domain.Issue, state *State, activeSet, terminalSet map[string]struct{}) bool {
 	if issue.ID == "" || issue.Identifier == "" || issue.Title == "" || issue.State == "" {
 		return false
@@ -421,9 +420,8 @@ func retrySlotOwnerLabel(reactionKind string) string {
 	return reactionKind
 }
 
-// fixWaitsForRun reports whether a fix for the issue must wait for its
-// active run. Without a handoff state every normal exit queues a
-// continuation, so a waiting watch would never get the slot.
+// Without a handoff state every normal exit queues a continuation, so a watch
+// that waited for the run would never get the slot.
 func fixWaitsForRun(state *State, issueID, handoffState string) bool {
 	return handoffState != "" && state.Running[issueID] != nil
 }

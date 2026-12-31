@@ -265,8 +265,7 @@ func (k TrackerErrorKind) RetryClassification() RetryClassification {
 	}
 }
 
-// LaunchFailure reports whether the agent could not be started on this host,
-// so that every attempt fails until the setup is repaired.
+// LaunchFailure reports a host setup error that fails every try until repaired.
 func (k AgentErrorKind) LaunchFailure() bool {
 	return k == ErrAgentNotFound || k == ErrInvalidWorkspaceCwd
 }

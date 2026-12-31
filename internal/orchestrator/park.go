@@ -27,8 +27,7 @@ const (
 	unparkTriggerEvidenceObserved = "evidence_observed"
 )
 
-// parkReasons maps an agent error that no retry can cure, and that concerns
-// the issue, to the park it causes.
+// Only errors that no retry cures and that concern the issue park it.
 var parkReasons = map[domain.AgentErrorKind]string{
 	domain.ErrTurnTokenLimit:     parkReasonTokenLimit,
 	domain.ErrTurnRefused:        parkReasonAgentRefused,

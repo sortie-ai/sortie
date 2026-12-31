@@ -49,10 +49,8 @@ spec:
           env:
             - name: SORTIE_DB_PATH
               value: /home/sortie/data/.sortie.db
-            # The example images point the workspace root and the home directory
-            # at the read-only root file system. Agents keep sessions under HOME.
-            # HOME is the mount itself, because git config --global in a hook
-            # fails when the directory does not exist.
+            # Agents keep sessions under HOME, and the root file system is read-only.
+            # HOME is the mount itself: git config --global fails in a missing directory.
             - name: SORTIE_WORKSPACE_ROOT
               value: /home/sortie/data/workspaces
             - name: HOME

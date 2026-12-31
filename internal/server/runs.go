@@ -174,8 +174,7 @@ type issueOutcomeResponse struct {
 	StatusTextFull string `json:"status_text_full"`
 }
 
-// handoffChecksResponse is why a handoff hold ended. Commit is absent when
-// Text names none.
+// Commit is absent when Text names none.
 type handoffChecksResponse struct {
 	Reason      string   `json:"reason"`
 	Text        string   `json:"text"`
@@ -532,7 +531,6 @@ func toIssueOutcomeResponse(o IssueOutcome, identifier, displayID string) *issue
 	return resp
 }
 
-// toHandoffChecksResponse returns nil for an outcome no handoff hold ended.
 func toHandoffChecksResponse(o IssueOutcome) *handoffChecksResponse {
 	if o.ChecksReason == "" {
 		return nil

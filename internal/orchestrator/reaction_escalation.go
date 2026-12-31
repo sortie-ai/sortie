@@ -279,7 +279,6 @@ func judgeCommentEscalation(
 	return commentEscalationEnded
 }
 
-// issuePlace is where a reading puts an issue against the state Sortie expects.
 type issuePlace int
 
 const (
@@ -289,11 +288,8 @@ const (
 	placeMoved
 )
 
-// readIssuePlace sorts where an issue is. A listed state equal to expected is
-// taken at its word, so pass "" where the listing proves nothing. Every other
-// reading costs a tracker call. A no-state reading is placeMoved only when
-// each mark in noState already recorded one. The error says why a failed read
-// left the place unknown, and the issue is then zero.
+// Pass listed as "" where a listing proves nothing; only the expected state costs
+// no tracker call. No state is placeMoved only once every noState mark saw one.
 func readIssuePlace(ctx context.Context, tracker domain.TrackerAdapter, issueID, listed, expected string, terminal []string, noState ...*bool) (issuePlace, domain.Issue, error) {
 	issue := domain.Issue{State: listed}
 	if listed == "" || !strings.EqualFold(listed, expected) {
@@ -518,9 +514,7 @@ func ciEscalationIssues(records []storage.ReactionEscalation) []string {
 	return issueIDs
 }
 
-// restoreHandoffEnd gives a restored escalation the reason and text of the
-// hold's end that began it, which the outcome keeps. The two began together
-// when their times agree to the second.
+// The escalation and the outcome of one hold's end agree to the second.
 func restoreHandoffEnd(entry *PendingReaction, outcome storage.IssueOutcome) {
 	observedAt, err := time.Parse(time.RFC3339, outcome.ObservedAt)
 	if err != nil || outcome.ChecksReason == "" || observedAt.Unix() != entry.EscalatedAt.Unix() {

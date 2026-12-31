@@ -26,7 +26,7 @@ var funcs = template.FuncMap{
 
 var duration, series = wording.Span, wording.Series
 
-// elapsed words a span of seconds like duration but rounds down, so a silence
+// elapsed words a span like [wording.Span] but rounds down, so a silence
 // stays a lower bound of the real one between refetches. NaN and infinite
 // spans read as unknown.
 func elapsed(seconds float64) string {

@@ -72,8 +72,6 @@ func (s *Store) EndReactionEscalation(ctx context.Context, issueID, kind string)
 	return err
 }
 
-// SetReactionEscalationHoldLabel stores label on the record of the given
-// issue and kind, creating a record that does not stand when none exists.
 func (s *Store) SetReactionEscalationHoldLabel(ctx context.Context, issueID, kind, label string) error {
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO reaction_escalations (issue_id, kind, escalation_trigger, pr_number, pr_owner, pr_repo, hold_label)

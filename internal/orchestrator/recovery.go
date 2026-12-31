@@ -101,9 +101,7 @@ func PopulateUsageLimitHolds(state *State, holds []storage.UsageLimitHold) {
 	}
 }
 
-// PopulateHandoffHolds loads the persisted handoff holds into the state.
-// Called during startup recovery, before the event loop starts and before
-// [RecoverPendingReactions].
+// PopulateHandoffHolds runs before [RecoverPendingReactions] and the event loop.
 func PopulateHandoffHolds(state *State, rows []storage.HandoffHold, log *slog.Logger) {
 	if log == nil {
 		log = slog.Default()
@@ -390,8 +388,7 @@ func recoverPendingReactionKinds(
 	return added
 }
 
-// endRestartedFix treats a dispatched subject of a fix kind as that of an ended
-// fix, because no run outlives the process that started it.
+// No run outlives its process, so a dispatched subject is that of an ended fix.
 func endRestartedFix(ctx context.Context, state *State, store ReconcileStore, issueID, kind string, now time.Time, log *slog.Logger) {
 	key := ReactionKey(issueID, kind)
 	if _, ended := state.FixEnds[key]; ended || store == nil || !isFixKind(kind) {
@@ -428,8 +425,6 @@ func endRestartedFix(ctx context.Context, state *State, store ReconcileStore, is
 	}
 }
 
-// reactionKindConfigured reports whether params carries what it takes to
-// watch a pull request under the kind.
 func reactionKindConfigured(params PendingReactionRecoveryParams, kind string) bool {
 	spec, known := reactionKinds[kind]
 	return known && spec.watch.configured(params)
@@ -441,11 +436,8 @@ func recoveredPendingReaction(run storage.RunHistory, kind string, pr pullReques
 	return watchOfKind(kind, pr, recoveredRun(run, now))
 }
 
-// recoveredRun returns what every watch restored from run carries.
-// HeadRecordedAt stays zero: a head recorded by a previous process cannot
-// bound this process's attribution query, so the first pass after a restart
-// records a baseline and classifies it unknown rather than resetting a
-// counter against a boundary this process never observed.
+// HeadRecordedAt stays zero: a previous process's head cannot bound this one's
+// attribution query, so the first pass records a baseline as unknown.
 func recoveredRun(run storage.RunHistory, now time.Time) PendingReaction {
 	return PendingReaction{
 		IssueID:    run.IssueID,

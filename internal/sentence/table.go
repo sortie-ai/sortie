@@ -52,12 +52,9 @@ const (
 		"{{else if eq .Ahead \"run\"}} after the current run ends{{end}}"
 )
 
-// handedWithoutPass heads every text about a handoff hold that ended without a
-// pass.
 const handedWithoutPass = "Handed off without passed checks"
 
-// heldForChecks words the wait of a handoff hold; a run can end without
-// Sortie learning which commit it left.
+// A run can end without Sortie learning which commit it left.
 const heldForChecks = "The handoff waits for the checks of {{if .Commit}}commit `{{.Commit}}`{{else}}the pull request{{end}}."
 
 // Fragments shared by the hold templates.

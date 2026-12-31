@@ -190,10 +190,7 @@ func continuationTargetOf(entry *PendingReaction, attempt int) ContinuationTarge
 	return ContinuationTarget{PRNumber: pr.Number, Owner: pr.Owner, Repo: pr.Repo, Branch: pr.Branch, Attempt: attempt}
 }
 
-// watchWindowElapsed reports whether entry's watch window of length ttl has
-// run out; a zero ttl and a standing escalation never age out. The window of a
-// held issue does not run: each call restarts it, so that it is measured from
-// the handoff.
+// A call restarts a held issue's window, so it is measured from the handoff.
 func watchWindowElapsed(state *State, entry *PendingReaction, ttl time.Duration, now time.Time) bool {
 	if handoffHeld(state, entry.IssueID) {
 		entry.WatchRestartedAt = now

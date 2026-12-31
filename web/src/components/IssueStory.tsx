@@ -453,7 +453,6 @@ export interface IssueStoryProps {
   progress: StageProgress | null;
   /** Whether the issue has an unacknowledged attention item, which colors the closing beat. */
   needsAttention: boolean;
-  /** The sentence under the page's title, which the closing beat repeats. */
   sentence: string;
 }
 

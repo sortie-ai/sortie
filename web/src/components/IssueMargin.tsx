@@ -224,7 +224,6 @@ function triesText(used: number | null, max: number | null): string | undefined 
   return max === null ? `${used} fixes used` : `${used} of ${max} fixes used`;
 }
 
-/** Words what the newest check of a held head found; `undefined` before the first check. */
 export function lastReadingOf(check: ReactionCheckResponse | null): ReactNode | undefined {
   if (check === null) {
     return undefined;
@@ -310,7 +309,6 @@ interface ReactionLineProps {
   row: PendingReactionResponse;
   detail: IssueDetailResponse;
   state: StateResponse | undefined;
-  /** The last reading of a held head, on its CI line. */
   reading?: ReactNode;
 }
 
@@ -357,7 +355,7 @@ interface HeldFixLineProps {
   state: StateResponse | undefined;
 }
 
-/** The CI line of a queued or running CI fix, which has no watch of its own until the run ends. */
+/** A queued or running CI fix has no watch of its own until the run ends. */
 function HeldFixLine({ hold, detail, state }: HeldFixLineProps) {
   const word = detail.running?.reaction_kind === "ci" ? "fixing" : "waiting";
   const tries = triesText(
@@ -405,7 +403,6 @@ interface PullRequestGroup {
   key: string;
   pullRequest: PullRequestResponse;
   rows: PendingReactionResponse[];
-  /** The hold of the issue, on the pull request it waits for. */
   hold: HandoffHoldResponse | null;
 }
 

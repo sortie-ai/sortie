@@ -59,7 +59,6 @@ export interface ActiveRow {
   agentKind: string | null;
   rule: string | null;
   timeBase: string | null;
-  /** The served sentence on what holds the issue: of its handoff hold while it is not parked, else of a between-stages hold. */
   holdText: string | null;
 }
 

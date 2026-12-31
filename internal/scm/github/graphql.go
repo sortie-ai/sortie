@@ -139,9 +139,7 @@ func (a *GitHubSCMAdapter) postGraphQL(ctx context.Context, query string, variab
 	return nil
 }
 
-// sendGraphQL leaves the errors the response carries to the caller. It fails
-// with the client's error, or with a [*domain.TrackerError] of kind
-// [domain.ErrTrackerPayload] for a body it cannot encode or decode.
+// The caller must check the errors that the response carries.
 func sendGraphQL(ctx context.Context, client *httpkit.Client, query string, variables map[string]any, dest any) error {
 	body := graphqlRequestBody{Query: query, Variables: variables}
 	raw, marshalErr := json.Marshal(body)

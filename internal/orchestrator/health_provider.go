@@ -40,7 +40,6 @@ func observeSCM(inner domain.SCMAdapter, rec *healthRecord) domain.SCMAdapter {
 	return base
 }
 
-// observeCI wraps inner so every read it serves updates rec.
 func observeCI(inner domain.CIStatusProvider, rec *healthRecord) domain.CIStatusProvider {
 	return observedCI{inner: inner, rec: rec}
 }

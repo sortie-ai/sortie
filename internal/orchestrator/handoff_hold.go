@@ -25,14 +25,11 @@ const (
 	handoffHoldTarget    = "handoff"
 )
 
-// unparkTriggerHandedOff lifts a park without a person's release: the hold of
-// the issue has written the handoff.
 const unparkTriggerHandedOff = "handed_off"
 
-// HandoffHoldReason is why a handoff hold ends.
 type HandoffHoldReason string
 
-// The reasons a handoff hold ends with. Their values are stored and served.
+// These values are stored and served.
 const (
 	HandoffReasonPassed              HandoffHoldReason = "passed"
 	HandoffReasonNoChecks            HandoffHoldReason = "no_checks"
@@ -52,7 +49,6 @@ const (
 	HandoffReasonPullRequestClosed   HandoffHoldReason = "pull_request_closed"
 )
 
-// HandoffHoldEnd is the reason a hold ends and the facts its text names.
 type HandoffHoldEnd struct {
 	Reason HandoffHoldReason
 
@@ -60,7 +56,6 @@ type HandoffHoldEnd struct {
 	// [HandoffReasonCommitMissing].
 	Commit string
 
-	// Checks names the checks behind the reason; empty when no name is known.
 	Checks []string
 
 	// Count is the number of CI fixes, for [HandoffReasonFixesUsedUp].
@@ -71,10 +66,8 @@ type HandoffHoldEnd struct {
 
 	RequiredUnread bool
 
-	// RequiredPassed reports that every required check was seen green.
 	RequiredPassed bool
 
-	// ReadFailed reports that the last read before the limit failed.
 	ReadFailed bool
 }
 
@@ -91,8 +84,6 @@ func (e HandoffHoldEnd) needsPerson() bool {
 	}
 }
 
-// text returns the finished sentence of the reason and the commit that the
-// sentence names, empty when it names none.
 func (e HandoffHoldEnd) text(limit time.Duration) (sentence, commit string) {
 	sentence, commit = e.reasonText(limit)
 	if e.RequiredUnread && e.needsPerson() {
@@ -174,30 +165,25 @@ func quotedCommit(commit string) string {
 	return "`" + commit[:min(len(commit), 7)] + "`"
 }
 
-// HandoffHoldEntry is one held handoff: the stored record and what only this
-// process knows about it. Only the event loop reads and writes it.
+// HandoffHoldEntry is owned by the event loop; only its Record is stored.
 type HandoffHoldEntry struct {
 	Record storage.HandoffHold
 
-	// Head is the head last read, empty from the end of a run with a known
-	// commit until the next reading. HeadReadAt is when this process first
-	// read it.
+	// Head is empty from the end of a run with a known commit until the next read.
+	// HeadReadAt is when this process first read it.
 	Head       string
 	HeadReadAt time.Time
 
-	// HeadAccepted reports that a head other than the previous one was read
-	// since the last run ended.
+	// HeadAccepted reports a head other than the previous one since the last run.
 	HeadAccepted bool
 
 	PullRequestURL string
 
-	// Checks is the last reading of the checks of Head; nil before one.
 	Checks    *domain.CIResult
 	CheckedAt time.Time
 
 	ReadFailed bool
 
-	// RefusedReads counts the refused check reads in a row.
 	RefusedReads int
 
 	LastRunEndedAt time.Time
@@ -217,7 +203,6 @@ func (h *HandoffHoldEntry) commit() string {
 	return cmp.Or(h.Head, h.RunCommit, h.Record.PushedSHA)
 }
 
-// noteRunEnd voids what was read before the run ended.
 func (h *HandoffHoldEntry) noteRunEnd(commit string, now time.Time) {
 	h.LastRunEndedAt = now
 	h.HeadAccepted = false
@@ -336,7 +321,6 @@ func saveHandoffHold(ctx context.Context, store storage.HandoffHoldStore, hold *
 	}
 }
 
-// removeHandoffHold is a no-op for an issue with no hold.
 func removeHandoffHold(ctx context.Context, state *State, store storage.HandoffHoldStore, issueID string, log *slog.Logger) {
 	if !handoffHeld(state, issueID) {
 		return
@@ -347,9 +331,8 @@ func removeHandoffHold(ctx context.Context, state *State, store storage.HandoffH
 	}
 }
 
-// cancelQueuedFix cancels the queued run of a fix kind and returns its kind,
-// or "" when none is queued. The watch it took and its try return on the next
-// tick, so no pass of this tick schedules it again.
+// The canceled run's watch and try return on the next tick, so no pass of this
+// tick schedules it again.
 func cancelQueuedFix(state *State, issueID string) string {
 	retry := state.RetryAttempts[issueID]
 	if retry == nil || !isFixKind(retry.ReactionKind) {
@@ -372,7 +355,6 @@ type holdStore interface {
 	storage.ReactionActivityStore
 }
 
-// log carries the issue.
 type holdOps struct {
 	ctx     context.Context
 	state   *State
@@ -389,11 +371,10 @@ type holdOps struct {
 	terminalStates  []string
 	mergeCompletion bool
 
-	// removeLabel takes the hold's label off. Nil at an exit, where the next
-	// passing check of the watch does it.
+	// Nil at an exit: the watch's next passing check removes the label.
 	removeLabel func(issueID string, log *slog.Logger)
 
-	// issueID is set at an exit, which settles one issue.
+	// issueID is set only at an exit.
 	issueID string
 
 	now time.Time
@@ -452,11 +433,8 @@ func (o *holdOps) isActive(state string) bool {
 	return len(o.activeStates) == 0 || isActiveState(state, o.activeStates)
 }
 
-// endHandoffHold hands the held issue off for end.Reason unless a fresh read
-// of the issue forbids it. The caller has put the issue's ci watch, when it
-// holds it, back into state.PendingReactions with the time of its next check:
-// the call may drop that watch or let an escalation stand on it, and a hold
-// that stays is looked at again at that check.
+// The caller first puts the issue's ci watch back into state.PendingReactions with
+// its next check time: the call may drop it or let an escalation stand on it.
 func endHandoffHold(ctx context.Context, state *State, params ReconcileParams, hold *HandoffHoldEntry, end HandoffHoldEnd, now time.Time, log *slog.Logger) {
 	reconcileHoldOps(ctx, state, params, now, log).end(hold, end)
 }
@@ -503,8 +481,7 @@ func (o *holdOps) writeFailed(hold *HandoffHoldEntry, end HandoffHoldEnd, labels
 	hold.WriteRetryAt = o.now.Add(computeCIPendingDelay(base, hold.WriteFailures))
 }
 
-// confirmHeld settles every successful reading that moves the issue off its
-// hold. listed is the state a listing gave, or "" to force a direct read.
+// listed is the state a listing gave, or "" to force a direct read.
 func (o *holdOps) confirmHeld(hold *HandoffHoldEntry, listed string) (domain.Issue, bool) {
 	record := &hold.Record
 	place, issue, err := readIssuePlace(o.ctx, o.tracker, record.IssueID, listed, record.HeldState, o.terminalStates, &hold.noStateObserved)
@@ -533,8 +510,7 @@ func (o *holdOps) confirmHeld(hold *HandoffHoldEntry, listed string) (domain.Iss
 	return issue, true
 }
 
-// personMove ends the hold of an issue that a person moved to stateName, and
-// never undoes the move.
+// personMove never undoes the person's move.
 func (o *holdOps) personMove(hold *HandoffHoldEntry, stateName string, labels []string) {
 	issueID := hold.Record.IssueID
 	canceled := cancelQueuedFix(o.state, issueID)
@@ -559,8 +535,8 @@ func (o *holdOps) personMove(hold *HandoffHoldEntry, stateName string, labels []
 	}
 }
 
-// markHeadAnswered keeps a CI fix from starting on the commit a person handed
-// off, which would pull the issue out of the handoff state again.
+// The mark on the handed-off commit keeps a CI fix from pulling the issue out of
+// the handoff state again.
 func (o *holdOps) markHeadAnswered(hold *HandoffHoldEntry) {
 	issueID := hold.Record.IssueID
 	key := ReactionKey(issueID, ReactionKindCI)
@@ -593,8 +569,6 @@ func (o *holdOps) dropWatch(issueID, kind string) {
 	}
 }
 
-// watchFromRecord builds a watch of the held pull request, due at once, or
-// nil when the run history cannot be read.
 func (o *holdOps) watchFromRecord(hold *HandoffHoldEntry, kind string) *PendingReaction {
 	record := hold.Record
 	runs, err := o.store.LoadLatestSuccessfulRunsForIssues(o.ctx, []string{record.IssueID})
@@ -676,8 +650,7 @@ func (o *holdOps) recordWrittenHold(hold *HandoffHoldEntry, end HandoffHoldEnd, 
 	markHandoffReleased(o.state, issueID)
 }
 
-// announce tells the operator, once per hold, that the issue needs a person.
-// reason is the end's reason, or the one of a refused write.
+// announce tells the operator once per hold.
 func (o *holdOps) announce(hold *HandoffHoldEntry, end HandoffHoldEnd, labels []string, reason string) {
 	record := &hold.Record
 	if record.Announced {
@@ -775,9 +748,7 @@ func (o *holdOps) releaseTerminal(hold *HandoffHoldEntry, stateName string) {
 	markHandoffReleased(o.state, issueID)
 }
 
-// reconcileHandoffHolds leaves every held issue with a run, a queued run, or a
-// watch that acts, and releases the holds of a process that holds none. listed
-// reports that the tick's batched tracker read succeeded.
+// Every held issue leaves this pass with a run, a queued run, or a watch that acts.
 func reconcileHandoffHolds(ctx context.Context, state *State, params ReconcileParams, refreshed map[string]domain.IssueStateAndLabels, listed bool, now time.Time, log *slog.Logger) {
 	enabled := holdEnabled(params.CIFeedback, params.CIProvider, params.SCMAdapter, params.Once)
 	for _, issueID := range heldIssueIDs(state) {
@@ -817,8 +788,7 @@ func (o *holdOps) releaseSwitchedOff(hold *HandoffHoldEntry) {
 	}
 }
 
-// restoreLostWatch gives a held issue its watch back after a restart, a long
-// park, or a tracker that did not find it for a moment.
+// A restart, a long park, or a briefly missing issue can lose the watch.
 func (o *holdOps) restoreLostWatch(hold *HandoffHoldEntry, triaged storage.ReactionTriageOutcomeStore) {
 	if !o.ensureCIWatch(hold) {
 		return
@@ -843,8 +813,7 @@ func (o *holdOps) restoreLostWatch(hold *HandoffHoldEntry, triaged storage.React
 	o.state.FixEnds[ReactionKey(issueID, ReactionKindCI)] = fixEnd{at: o.now, subject: head}
 }
 
-// releaseDeletedClosedIssues releases an issue that the tracker deleted while
-// the escalation of its closed pull request stands, which nothing else ends.
+// Nothing else ends the closed-pull-request escalation of a deleted issue.
 func releaseDeletedClosedIssues(ctx context.Context, state *State, params ReconcileParams, refreshed map[string]domain.IssueStateAndLabels, log *slog.Logger) {
 	var missing []*PendingReaction
 	for _, watch := range state.PendingReactions {
@@ -883,9 +852,6 @@ func markHandoffReleased(state *State, issueID string) {
 	state.handoffReleased[issueID] = struct{}{}
 }
 
-// admitReleasedIssue reports whether a listed issue may be dispatched. One
-// whose hold ended outside the active states needs a direct read that shows
-// an active state.
 func admitReleasedIssue(ctx context.Context, state *State, tracker domain.TrackerAdapter, issueID string, activeStates []string, log *slog.Logger) bool {
 	if _, released := state.handoffReleased[issueID]; !released {
 		return true
@@ -911,9 +877,8 @@ func forgetUnlistedReleases(state *State, listing []domain.Issue) {
 	})
 }
 
-// runCommits is what a run pushed: the commit expected on its pull request,
-// empty when it pushed none or the commit is unknown, and the head the pull
-// request had before it, empty when unknown or equal to the former.
+// runCommits holds a run's push and the pull request's head before it. Both are
+// empty when the run pushed none; previous also when unknown or equal.
 type runCommits struct {
 	pushed, previous string
 }
@@ -942,9 +907,8 @@ func readRunCommits(ctx context.Context, store storage.ReactionFingerprintStore,
 	return runCommits{pushed: pushed, previous: previous}
 }
 
-// pushedCommit prefers the sha the run reported. HEAD stands in when there is
-// none, and when the run moved HEAD while sha still names the previous head,
-// as after a failed push.
+// After a failed push the reported sha still names the previous head, so HEAD
+// stands in.
 func pushedCommit(sha, head, baseline, previous string) string {
 	moved := baseline != "" && head != "" && !sameCommit(head, baseline)
 	switch {
@@ -984,9 +948,7 @@ func metadataPullRequest(scm domain.SCMMetadata) pullRequestRef {
 	return pullRequestRef{Number: scm.PRNumber, Owner: scm.Owner, Repo: scm.Repo, Branch: scm.Branch}
 }
 
-// noteHeldRunEnd records, for a held issue, when a run ended and which commit
-// it left, whatever way it ended. A review's run counts for nothing: it pushes
-// nothing, yet its agent may leave another commit checked out.
+// A review run pushes nothing, yet its agent may leave another commit checked out.
 func noteHeldRunEnd(ctx context.Context, state *State, store storage.ReactionFingerprintStore, reactionKind string, result WorkerResult, now time.Time, log *slog.Logger) runCommits {
 	hold := handoffHold(state, result.IssueID)
 	if hold == nil || dispatchPostureForReactionKind(reactionKind) == PostureReview {
@@ -997,9 +959,8 @@ func noteHeldRunEnd(ctx context.Context, state *State, store storage.ReactionFin
 	return left
 }
 
-// keepHeldPush stores the commit that a run outside the holding exit left, so
-// that the head from before it never passes for it. A CI fix stores its own at
-// its exit, which restarts the limit.
+// Without this the head from before the run could pass for its commit. A CI fix is
+// skipped so that a holding exit still sees its push as new and restarts the limit.
 func keepHeldPush(ctx context.Context, state *State, store storage.HandoffHoldStore, entry *RunningEntry, result WorkerResult, left runCommits, log *slog.Logger) {
 	hold := handoffHold(state, result.IssueID)
 	if hold == nil || entry.ReactionKind == ReactionKindCI || left.pushed == "" || left.previous == "" {
@@ -1019,8 +980,7 @@ const (
 	exitElsewhere
 )
 
-// heldExit is the decision of one exit. issue is the direct read, zero when it
-// failed or found nothing; record is set for exitHeld.
+// issue is zero when the direct read failed; record is set only for exitHeld.
 type heldExit struct {
 	kind   heldExitKind
 	issue  domain.Issue
@@ -1108,8 +1068,7 @@ func classifyHeldRead(params HandleWorkerExitParams, prev *HandoffHoldEntry, sta
 	}
 }
 
-// holdRecordAfter returns the record of a hold that starts or goes on after
-// the run of entry, without the pull request and the held state.
+// The caller fills in the pull request and the held state.
 func holdRecordAfter(state *State, prev *HandoffHoldEntry, entry *RunningEntry, result WorkerResult, left runCommits, now time.Time) storage.HandoffHold {
 	stamp := now.UTC().Format(time.RFC3339)
 	if prev == nil {
@@ -1159,10 +1118,8 @@ func keepHold(state *State, record storage.HandoffHold, now time.Time) (hold *Ha
 	return hold, true
 }
 
-// settleHeldExit applies what an exit found out about a held issue. It runs
-// after the run's own watch and ended fix are put back, so a person's move
-// removes them again. recordedInactive is the run having recorded its issue
-// outside the active states.
+// Call after the run's own watch and ended fix are put back, so that a person's
+// move removes them again.
 func (o *holdOps) settleHeldExit(held heldExit, recordedInactive bool) {
 	hold := handoffHold(o.state, o.issueID)
 	if hold == nil {
@@ -1183,9 +1140,8 @@ func hasNextStage(dispatch config.DispatchConfig, ruleName string) bool {
 	return ok && rule.Next != ""
 }
 
-// releaseAfterHandoff keeps the slot and the claim for a queued fix or label
-// command. Any other retry would run finished work again, and so would the
-// stall retry of the run that is ending, which carries that run's kind.
+// Any retry but a queued fix or label command would run finished work again, as
+// would the ending run's stall retry, which carries that run's kind.
 func releaseAfterHandoff(ctx context.Context, state *State, store storage.RetryEntryStore, issueID string, log *slog.Logger) (retryKept bool) {
 	if incumbent := retrySlotIncumbent(state, issueID); incumbent != nil && incumbent.ReactionKind != "" && incumbent.OriginTrigger != triggerStall {
 		logRetrySlotDeferral(log, triggerContinuation, incumbent)
@@ -1199,8 +1155,6 @@ func releaseAfterHandoff(ctx context.Context, state *State, store storage.RetryE
 	return false
 }
 
-// endStandingCIEscalation ends the escalation that the start of a hold
-// answers, on the watch and in its record.
 func endStandingCIEscalation(ctx context.Context, state *State, store escalationRecordStore, issueID string, log *slog.Logger) {
 	key := ReactionKey(issueID, ReactionKindCI)
 	for _, watch := range []*PendingReaction{state.PendingReactions[key], state.QueuedWatches[key]} {

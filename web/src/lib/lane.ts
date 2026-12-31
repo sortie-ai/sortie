@@ -144,7 +144,7 @@ function pendingEntryOf(
   );
 }
 
-/** The hold a screen reads for an issue; a parked held issue reads like any parked issue, so it has none. */
+/** A parked held issue reads like any parked issue. */
 export function holdOf(detail: IssueDetailResponse): HandoffHoldResponse | null {
   return detail.status === "parked" ? null : detail.handoff_hold;
 }
@@ -424,7 +424,6 @@ function readingOf(
   return { state: index < current ? "passed" : "ahead", continuations: 0 };
 }
 
-/** The current station takes the standing's detail, and a reaction station that no held handoff waits on what its newest check found, read from the pending pull request row while one exists, else from `prLoop`. */
 export function laneOf(
   stations: readonly Station[],
   standing: Standing | null,

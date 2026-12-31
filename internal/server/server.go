@@ -286,15 +286,12 @@ type IssueOutcome struct {
 	PRNumber int
 	// PRRepository is the merged pull request's owner/repo, unmasked.
 	PRRepository string
-	// ChecksReason names why the hold ended.
 	ChecksReason string
-	// ChecksCommit is the commit ChecksText names; empty when it names none.
 	ChecksCommit string
-	// ChecksNamed holds the check names behind the reason, unmasked.
+	// ChecksNamed is not masked.
 	ChecksNamed []string
-	// ChecksText is the sentence of the reason, unmasked.
-	ChecksText string
-	// ChecksNeedPerson reports that the end of the hold asked for a person.
+	// ChecksText is not masked.
+	ChecksText       string
 	ChecksNeedPerson bool
 }
 

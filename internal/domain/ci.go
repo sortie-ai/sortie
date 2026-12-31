@@ -92,8 +92,7 @@ type CheckRun struct {
 	// the CI platform. Empty string when unavailable.
 	DetailsURL string
 
-	// Required reports that the base branch requires this check. Only
-	// [CIStatusProvider.FetchPullRequestChecks] sets it.
+	// Required is set only by [CIStatusProvider.FetchPullRequestChecks].
 	Required bool
 }
 
@@ -160,31 +159,22 @@ func (r *CIResult) ToTemplateMap() map[string]any {
 	}
 }
 
-// PullRequestChecksQuery identifies the head commit whose checks
-// [CIStatusProvider.FetchPullRequestChecks] reads.
 type PullRequestChecksQuery struct {
 	Owner, Repo string
 	PRNumber    int
 	HeadSHA     string
 	BaseBranch  string
 
-	// Ignore names the checks to leave out, compared exactly with a
-	// check's name or status context.
+	// Ignore lists exact check names or status contexts to leave out.
 	Ignore []string
 }
 
-// PullRequestChecks is what the forge reports about the checks of a
-// pull request's head commit.
 type PullRequestChecks struct {
-	// Result holds the checks. Its log excerpt comes from the first
-	// failing check that has a log, required ones first.
+	// Result's log excerpt is from the first failing check with a log, required first.
 	Result CIResult
 
-	// MissingRequired holds required names that nothing reported.
 	MissingRequired []string
 
-	// RequiredUnread reports that the list of required checks could not
-	// be read.
 	RequiredUnread bool
 
 	// IgnoredSeen reports that the ignore list left out a reported
@@ -195,24 +185,19 @@ type PullRequestChecks struct {
 	Total ChecksTotal
 }
 
-// ChecksTotal is the aggregate state a forge reports when it refuses
-// to list single checks.
+// ChecksTotal is a forge's aggregate state when it hides single checks.
 type ChecksTotal string
 
 const (
 	// ChecksTotalUnset indicates that single checks were read.
 	ChecksTotalUnset ChecksTotal = ""
 
-	// ChecksTotalPassed indicates that the aggregate passed.
 	ChecksTotalPassed ChecksTotal = "passed"
 
-	// ChecksTotalRunning indicates that the aggregate is unfinished.
 	ChecksTotalRunning ChecksTotal = "running"
 
-	// ChecksTotalFailed indicates that the aggregate failed.
 	ChecksTotalFailed ChecksTotal = "failed"
 
-	// ChecksTotalEmpty indicates that the aggregate counts no check.
 	ChecksTotalEmpty ChecksTotal = "empty"
 
 	// ChecksTotalRefused indicates that the forge refused the
@@ -237,20 +222,16 @@ type CIStatusProvider interface {
 	// The ref parameter is a git ref string. Adapters that require a
 	// full commit SHA must resolve branch names to SHAs internally.
 	//
-	// Checks named by ignore are left out before the verdict, the
-	// counts, and the log excerpt are computed.
+	// Checks named by ignore are left out of the verdict, counts, and log excerpt.
 	//
 	// Returns a zero-value [CIResult] and a non-nil [*CIError] on
 	// failure. All error categories are non-fatal from the
 	// orchestrator's perspective.
 	FetchCIStatus(ctx context.Context, owner, repo, ref string, ignore ...string) (CIResult, error)
 
-	// FetchPullRequestChecks returns the checks of a pull request's head
-	// commit and which of them the base branch requires. It only reads.
-	//
-	// Fails with a [*CIError]. When the forge refused a read, the kind is
-	// [ErrCIAuth] and Permission names the missing right. A rejected or
-	// expired credential has the same kind and an empty Permission.
+	// FetchPullRequestChecks returns the head commit's checks, required ones marked.
+	// It fails with a [*CIError]. Only a refused read ([ErrCIAuth]) names a
+	// Permission, not a rejected or expired credential.
 	FetchPullRequestChecks(ctx context.Context, query PullRequestChecksQuery) (PullRequestChecks, error)
 }
 
@@ -295,9 +276,7 @@ type CIError struct {
 	// Err is the underlying error, if any.
 	Err error
 
-	// Permission names, in the forge's own words, the right whose lack
-	// made the forge refuse a read. Empty for every other failure, a
-	// rejected or expired credential included.
+	// Permission is the forge's name for a missing right; empty for other failures.
 	Permission string
 }
 

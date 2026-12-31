@@ -6,8 +6,6 @@ import (
 	"github.com/sortie-ai/sortie/internal/domain"
 )
 
-// ChecksOutcome is the verdict on the checks of a pull request's head
-// commit.
 type ChecksOutcome string
 
 const (
@@ -22,7 +20,6 @@ const (
 	// although no visible check did.
 	ChecksOutcomeOtherAppFailed ChecksOutcome = "other_app_failed"
 
-	// ChecksOutcomeNone indicates that nothing was reported.
 	ChecksOutcomeNone ChecksOutcome = "none"
 
 	// ChecksOutcomeOtherAppsUnreadable indicates that the visible checks

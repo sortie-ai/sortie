@@ -245,14 +245,6 @@ func (c *labelReviewAPIClient) deleteBranch(t *testing.T, owner, repo, branch st
 	}
 }
 
-// TestReconcileLabelReview_LiveAPI_E2E exercises reconcileLabelCommands
-// against the live GitHub API. It creates a throwaway PR, applies the
-// configured review label via the REST API, wires the real SCM adapter, and
-// drives the reconcile pass until exactly one label-review dispatch is
-// scheduled. It then asserts the label was removed from the live PR
-// (best-effort acknowledgment) and that re-applying the label produces a
-// second dispatch with no process restart.
-//
 // Required environment variables:
 //
 //	SORTIE_GITHUB_E2E=1

@@ -4,9 +4,8 @@ import (
 	"context"
 )
 
-// HandoffHold is one stored handoff hold: a handoff kept back until a
-// condition on the issue's pull request is met. An issue has at most one hold
-// per Condition. StartedAt and ClockStartedAt are RFC 3339 in UTC.
+// HandoffHold keeps a handoff back until a condition on the pull request is met,
+// one per issue and Condition. Times are RFC 3339 in UTC.
 type HandoffHold struct {
 	IssueID        string
 	Condition      string

@@ -9,15 +9,12 @@ import (
 	"github.com/sortie-ai/sortie/internal/domain"
 )
 
-// ReportedCheck is one check a forge reported for a head commit, with the
-// forge's own record of it.
 type ReportedCheck[S any] struct {
 	domain.CheckRun
 	Source S
 }
 
-// SplitIgnored separates the items whose name ignore holds, compared
-// exactly, from the others. Both slices keep the order of items.
+// SplitIgnored compares names exactly, and both slices keep the items' order.
 func SplitIgnored[T any](items []T, ignore []string, name func(T) string) (kept, ignored []T) {
 	for _, item := range items {
 		if slices.Contains(ignore, name(item)) {
@@ -29,15 +26,9 @@ func SplitIgnored[T any](items []T, ignore []string, name func(T) string) (kept,
 	return kept, ignored
 }
 
-// AssembleChecks builds the checks of the head commit of query from every
-// check the forge reported and the entries of its required list.
-//
-// Checks and required entries that query ignores are left out. A check that
-// matches a required entry is marked Required, and one already marked stays
-// so. A required entry that no reported check matches, an ignored check
-// included, is missing. sources holds the record behind each run of the
-// result, at the same index, and ignored holds the checks left out.
-// matches is not called when required is empty.
+// AssembleChecks leaves out what query ignores and marks the required checks. A
+// required entry that no kept check matches is missing. sources[i] is the record
+// behind run i. matches is not called when required is empty.
 func AssembleChecks[S any](query domain.PullRequestChecksQuery, reported []ReportedCheck[S], required []string, matches func(entry, name string) bool) (checks domain.PullRequestChecks, sources []S, ignored []domain.CheckRun) {
 	required, _ = SplitIgnored(required, query.Ignore, func(entry string) string { return entry })
 	for _, entry := range required {
@@ -92,9 +83,8 @@ func IsRefused(err error) bool {
 	return ok && trackerErr.Kind == domain.ErrTrackerAuth && trackerErr.Status == http.StatusForbidden
 }
 
-// NamePermission returns a refused read as a [*domain.CIError] that names
-// permission, the right the token lacks, in the forge's own words. It
-// returns any other error unchanged.
+// NamePermission names the permission on a refused read and returns any other
+// error unchanged.
 func NamePermission(err error, permission string) error {
 	if !IsRefused(err) {
 		return err
@@ -107,10 +97,8 @@ func NamePermission(err error, permission string) error {
 	}
 }
 
-// ReadRequiredList reads the required check entries of the branch base with
-// read. It reports unread, with no entries and no error, when base is empty
-// or the forge refuses the list or does not find it. Any other failure is
-// returned, so an outage is never taken for a branch that requires nothing.
+// ReadRequiredList reports unread when base is empty or the list is refused or
+// absent. Other failures are returned, so an outage never reads as no requirement.
 func ReadRequiredList(base string, read func() ([]string, error)) (required []string, unread bool, err error) {
 	if base == "" {
 		return nil, true, nil

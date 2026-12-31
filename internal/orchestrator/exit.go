@@ -66,9 +66,8 @@ type HandleWorkerExitParams struct {
 
 	MaxRetryBackoffMS int
 
-	// ReleaseHeld releases the claim, instead of scheduling a retry that
-	// could keep a single pass from ending, after a usage limit, whose
-	// persisted hold stays for a later process, and after a failed launch.
+	// ReleaseHeld releases the claim after a usage limit or a failed launch, as a
+	// retry could keep a single pass from ending.
 	ReleaseHeld bool
 
 	MaxConsecutiveAbsences int
@@ -164,10 +163,9 @@ type HandleWorkerExitParams struct {
 
 	MergeCompletionReactionConfigured bool
 
-	// CIFeedback holds the handoff hold settings in force at this exit.
 	CIFeedback config.CIFeedbackConfig
 
-	// Once reports that the process runs one poll, which holds no handoff.
+	// Once reports a single-poll process, which holds no handoff.
 	Once bool
 }
 

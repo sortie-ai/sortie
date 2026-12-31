@@ -32,16 +32,13 @@ func labelReviewMark(e domain.LabelEvent) string {
 	return e.At.UTC().Format(labelReviewMarkLayout) + "|" + e.ID
 }
 
-// labelCommand is one command that a label on a managed pull request requests.
 type labelCommand struct {
 	kind           string
 	configured     bool
 	label          string
 	pollIntervalMS int
 	templateKey    string
-	// read returns the fields of the kind's reaction data that a command
-	// writes, and the builder of its template context.
-	read func(kindData any) (mark, actor *string, context labelContext, ok bool)
+	read           func(kindData any) (mark, actor *string, context labelContext, ok bool)
 }
 
 type labelContext func(actor string, requestedAt time.Time) map[string]any
@@ -83,9 +80,7 @@ func labelCommands(params ReconcileParams) []labelCommand {
 	}
 }
 
-// reconcileLabelCommands polls the label-event journal of each pending label
-// command and dispatches at most one session per confirmed labeling gesture.
-// The metrics parameter is for signature parity with the sibling passes.
+// reconcileLabelCommands dispatches at most one session per labeling gesture.
 func reconcileLabelCommands(state *State, params ReconcileParams, log *slog.Logger, ctx context.Context, _ domain.Metrics) {
 	if params.SCMAdapter == nil {
 		return
@@ -136,11 +131,8 @@ func reconcileLabelCommand(ctx context.Context, state *State, params ReconcilePa
 
 		readPullRequestURL(ctx, params.SCMAdapter, pending, entryLog)
 
-		// The dispatched flag is not consulted for these kinds. The read error
-		// is: at-most-once rests solely on the mark, and these kinds have no
-		// turn cap to bound a duplicate, so when the mark cannot be read the
-		// pass backs off rather than risk re-dispatching an already
-		// acknowledged command with storedMark treated as empty.
+		// At-most-once rests solely on the mark, not the dispatched flag, and nothing
+		// bounds a duplicate, so an unreadable mark backs off instead of re-dispatching.
 		storedMark, _, fpErr := params.Store.GetReactionFingerprint(ctx, pending.IssueID, cmd.kind)
 		if fpErr != nil {
 			pending.PendingAttempts++
@@ -186,10 +178,8 @@ func reconcileLabelCommand(ctx context.Context, state *State, params ReconcilePa
 
 		newestMark := labelReviewMark(latestLabelEvent(newEvents))
 
-		// All matching labeled events of the batch collapse to at most one
-		// command. Self-authored events are not filtered because no
-		// orchestrator identity is wired; Sortie never applies command labels,
-		// so the filter's absence is a no-op.
+		// Self-authored events are not filtered: no orchestrator identity is wired, and
+		// Sortie never applies command labels.
 		var matches []domain.LabelEvent
 		for _, e := range newEvents {
 			if e.Added && strings.EqualFold(e.Label, cmd.label) {
@@ -301,9 +291,8 @@ func reconcileLabelCommand(ctx context.Context, state *State, params ReconcilePa
 	}
 }
 
-// commandWaitsForBudget requeues a confirmed label command whose issue is
-// out of budget, or whose budget cannot be read, before the caller moves its
-// mark: the retry timer would drop the run, and the gesture with it.
+// Requeue before the caller moves its mark: the retry timer would drop an
+// over-budget run, and the gesture with it.
 func commandWaitsForBudget(ctx context.Context, state *State, params ReconcileParams, key string, pending *PendingReaction, now time.Time, pollInterval time.Duration, log *slog.Logger) bool {
 	budget := readIssueBudget(ctx, params.Store, pending.IssueID, params.MaxSessions, params.MaxTokens, params.MaxCostUSD)
 	if budget.sessionsSpent || budget.tokensSpent || budget.moneySpent {

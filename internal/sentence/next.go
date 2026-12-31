@@ -23,8 +23,8 @@ type Situation struct {
 	BetweenStages    *orchestrator.SnapshotStageHop
 	PendingReactions []orchestrator.SnapshotPendingReaction // the issue's rows
 	ReactionsHeld    bool                                   // a park keeps the reactions from starting fix runs
-	HandoffHold      *orchestrator.SnapshotHandoffHold      // nil when the handoff is not held
-	Spend            *Spend                                 // nil when run history was not read
+	HandoffHold      *orchestrator.SnapshotHandoffHold
+	Spend            *Spend // nil when run history was not read
 }
 
 // Spend is the issue's completed sessions and their summed uncached tokens,
@@ -122,8 +122,7 @@ func selectOutcomes(s Situation, c Context) []outcomePair {
 	return pairs
 }
 
-// handoffHoldPair is what a held handoff leads to. A park keeps the hold from
-// moving the issue.
+// A park keeps the hold from moving the issue.
 func handoffHoldPair(s Situation, c Context) (outcomePair, bool) {
 	handoff := strings.TrimSpace(c.Shape.Tracker.HandoffState)
 	if s.HandoffHold == nil || s.ReactionsHeld || handoff == "" {
