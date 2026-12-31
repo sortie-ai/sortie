@@ -138,10 +138,16 @@ func ResolveFile(path string, create bool) (string, error) {
 }
 
 // CheckReadable returns the file of the database at path that this account
-// cannot read, with the reason. A nil error means that it found no reason. Call
-// it only after SQLite has failed: on Windows it opens the database file, so
-// the process must hold no handle on it.
-func CheckReadable(path string) (file string, err error) {
+// cannot read, with the reason, where that can explain failure, the error SQLite
+// gave. A nil error means that it found no reason. Call it only after SQLite has
+// failed: on Windows it opens the database file, so the process must hold no
+// handle on it.
+func CheckReadable(path string, failure error) (file string, err error) {
+	// SQLite reports a missing or denied file with this code alone. After any
+	// other, a denied journal file is not what stopped it.
+	if driverErr, ok := errors.AsType[*driver.Error](failure); ok && driverErr.Code()&0xff != sqlite3.SQLITE_CANTOPEN {
+		return "", nil
+	}
 	resolved, err := ResolveFile(path, false)
 	if err != nil {
 		return path, err

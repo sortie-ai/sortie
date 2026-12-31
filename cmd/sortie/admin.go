@@ -366,7 +366,7 @@ func (c *adminCall) useStore(ctx context.Context, file string, settings auth.Set
 func checkSchema(ctx context.Context, file string) error {
 	store, err := sqlite.OpenReadOnly(ctx, file)
 	if err != nil {
-		denied, cause := sqlite.CheckReadable(file)
+		denied, cause := sqlite.CheckReadable(file, err)
 		if cause == nil {
 			denied, cause = file, err
 		}

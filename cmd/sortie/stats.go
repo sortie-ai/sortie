@@ -704,7 +704,7 @@ func runStats(ctx context.Context, args []string, stdout io.Writer, stderr io.Wr
 	report, err := src.report(ctx, rng, "", now)
 	if err != nil {
 		reason := err.Error()
-		if file, cause := sqlite.CheckReadable(dbPath); cause != nil {
+		if file, cause := sqlite.CheckReadable(dbPath, err); cause != nil {
 			reason = databaseRefusal(file, "", cause)
 		}
 		fmt.Fprintf(stderr, "sortie stats: %s\n", reason) //nolint:errcheck // stderr write failure is unrecoverable

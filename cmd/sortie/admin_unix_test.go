@@ -298,4 +298,15 @@ func TestAdminAndStatsNameAnUnreadableDatabaseFile(t *testing.T) {
 		t.Fatalf("WriteFile(%q) = %v, want nil", file+"-shm", err)
 	}
 	wantDenied("sortie stats", file+"-shm", "", "stats")
+
+	if err := os.WriteFile(file, bytes.Repeat([]byte("plain text\n"), 50), 0o600); err != nil {
+		t.Fatalf("WriteFile(%q) = %v, want nil", file, err)
+	}
+	for _, args := range [][]string{{"stats"}, {"admin", "user", "list"}} {
+		var stdout, stderr bytes.Buffer
+		code := run(waittest.Context(t), append(args, workflow), &stdout, &stderr)
+		if code != 1 || !strings.Contains(stderr.String(), "file is not a database") {
+			t.Errorf("run(%q) on a file that is no database = %d, stderr %q, want 1 and %q", args, code, stderr.String(), "file is not a database")
+		}
+	}
 }

@@ -683,7 +683,7 @@ Unless otherwise noted, Sections 17.1 through 17.7 are `Core Conformance`. Bulle
 - A command on a missing store or on another schema is refused, and creates and changes nothing
 - A missing or empty `--env-file` prints the refusal alone. With a missing `SORTIE_ENV_FILE`, `user list` works, and standard error is exactly the warning and the line that names the database
 - A command through the host socket of a running coordinator says of its database `a running Sortie uses it`
-- `sortie stats` calls a missing database missing, and reports `file is not a database` for such a file where no journal file exists
+- `sortie stats` calls a missing database missing, and reports `file is not a database` for such a file, also when a `-shm` file beside it cannot be read
 - On Linux and macOS as an account other than root, with mode `000` on the database, `sortie stats` and `sortie admin user list` name that file. With mode `000` on an empty `-shm` beside it, `sortie stats` names the `-shm` file
 - Turning authentication off with Sortie stopped is refused on Linux and macOS without a change or an event, and works on Windows
 - The host socket opens over a leftover socket file, fails on a regular file at its path, names the limit for a longer path, and admits only the user of the coordinator and root
