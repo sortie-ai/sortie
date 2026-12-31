@@ -649,6 +649,17 @@ func TestHandoffHold_Ends(t *testing.T) {
 			want: (*holdCycle).assertHeld,
 		},
 		{
+			name: "commit of a label fix is waited for",
+			act: func(c *holdCycle) {
+				c.forge.report(newHead, green())
+				c.startRun()
+				c.state.Running[holdIssueID].ReactionKind = ReactionKindLabelFix
+				c.finishRun(WorkerExitNormal, fixedHead)
+				c.tick(time.Second)
+			},
+			want: (*holdCycle).assertHeld,
+		},
+		{
 			name: "watch window is measured from the handoff",
 			opts: []func(*holdCycle){func(c *holdCycle) { c.params.CIWatchWindow = time.Hour }},
 			act: func(c *holdCycle) {

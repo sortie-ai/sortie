@@ -990,6 +990,21 @@ func noteHeldRunEnd(ctx context.Context, state *State, store storage.ReactionFin
 	return left
 }
 
+// keepHeldPush stores the commit that a run outside the holding exit left, so
+// that the head from before it never passes for it. A CI fix stores its own at
+// its exit, which restarts the limit. An unmoved workspace can trail the pull
+// request and is no push.
+func keepHeldPush(ctx context.Context, state *State, store storage.HandoffHoldStore, entry *RunningEntry, result WorkerResult, left runCommits, log *slog.Logger) {
+	hold := handoffHold(state, result.IssueID)
+	base := result.HandoffEvidenceBaseline
+	if hold == nil || entry.ReactionKind == ReactionKindCI || left.pushed == "" || left.previous == "" ||
+		base != nil && sameCommit(left.pushed, base.Commit) {
+		return
+	}
+	hold.Record.PushedSHA, hold.Record.PreviousHead = left.pushed, left.previous
+	saveHandoffHold(ctx, store, hold, log)
+}
+
 type heldExitKind int
 
 const (

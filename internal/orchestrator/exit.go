@@ -1338,6 +1338,7 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 		restoreReaction(ctx, state, params, entry, workerResult, blockedSoftStop, terminal, now, log)
 	}
 
+	keepHeldPush(ctx, state, params.Store, entry, workerResult, left, log)
 	if workerResult.ExitKind == WorkerExitNormal {
 		ops := exitHoldOps(ctx, state, params, workerResult.IssueID, metrics, now, log)
 		ops.settleHeldExit(held, drivesIssue && !issueIsActive)
