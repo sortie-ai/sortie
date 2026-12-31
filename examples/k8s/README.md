@@ -22,7 +22,7 @@ Create a Secret with your API keys:
 ```sh
 kubectl create secret generic sortie-secrets \
     --from-literal=ANTHROPIC_API_KEY="sk-..." \
-    --from-literal=SORTIE_JIRA_API_KEY="..." \
+    --from-literal=SORTIE_JIRA_API_KEY="you@your-org.com:your-api-token" \
     --from-literal=SORTIE_JIRA_ENDPOINT="https://your-org.atlassian.net" \
     --from-literal=SORTIE_JIRA_PROJECT="PROJ"
 ```
@@ -89,14 +89,17 @@ A token sent to the Service name needs HTTPS, either from `server.tls` or from a
 | `deployment.yaml` | Single-replica Deployment with Recreate strategy |
 | `configmap.yaml` | Sample WORKFLOW.md mounted into the container |
 | `service.yaml` | ClusterIP Service exposing port 7678 |
-| `pvc.yaml` | 1Gi ReadWriteOnce PVC for the SQLite database |
+| `pvc.yaml` | 5Gi ReadWriteOnce PVC for the database and workspaces |
 
 ## Customization
 
 1. **Image** - replace `sortie-claude:latest` in `deployment.yaml` with your
    registry image (e.g., `registry.example.com/sortie-claude:v1.0.0`).
+   The Gemini image needs one more step, described under
+   [Deploy the application](https://docs.sortie-ai.com/guides/deploy-sortie-to-kubernetes/#deploy-the-application).
 2. **Workflow** - edit the `WORKFLOW.md` content in `configmap.yaml` to match
    your tracker and agent setup.
 3. **Secrets** - the Deployment references a Secret named `sortie-secrets`.
    Add any environment variables your workflow requires.
 4. **Storage** - adjust the PVC size or storage class to match your cluster.
+   See [storage sizing](https://docs.sortie-ai.com/guides/deploy-sortie-to-kubernetes/#storage-sizing).

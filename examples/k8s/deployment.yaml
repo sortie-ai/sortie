@@ -26,7 +26,9 @@ spec:
         app.kubernetes.io/component: orchestrator
         app.kubernetes.io/part-of: sortie
     spec:
-      terminationGracePeriodSeconds: 30
+      # Shutdown waits can take 120 s plus agent.stop_grace_ms (5000 by default).
+      # A shorter period kills Sortie before it records the runs still draining.
+      terminationGracePeriodSeconds: 125
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -47,6 +49,14 @@ spec:
           env:
             - name: SORTIE_DB_PATH
               value: /home/sortie/data/.sortie.db
+            # The example images point the workspace root and the home directory
+            # at the read-only root file system. Agents keep sessions under HOME.
+            # HOME is the mount itself, because git config --global in a hook
+            # fails when the directory does not exist.
+            - name: SORTIE_WORKSPACE_ROOT
+              value: /home/sortie/data/workspaces
+            - name: HOME
+              value: /home/sortie/data
           ports:
             - name: http
               containerPort: 7678
