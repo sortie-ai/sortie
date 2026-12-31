@@ -1005,6 +1005,11 @@ func TestResolveServerAuth(t *testing.T) {
 			section: proxies("::ffff:192.0.2.1", "10.0.0.5/8"),
 			want:    auth.Settings{TrustedProxies: []netip.Prefix{netip.MustParsePrefix("192.0.2.1/32"), netip.MustParsePrefix("10.0.0.0/8")}},
 		},
+		{
+			name:    "mapped range",
+			section: proxies("::ffff:10.0.0.0/104"),
+			want:    auth.Settings{TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}},
+		},
 	}
 
 	for _, tt := range tests {
