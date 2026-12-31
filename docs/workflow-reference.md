@@ -2264,7 +2264,7 @@ server:
 | `server.port` | integer     | No       | `7678`      | **No** — requires restart | TCP port for the embedded HTTP observability server. `0` disables the HTTP listener. |
 | `server.host` | string (IP) | No       | `127.0.0.1` | **No** — requires restart | Bind address for the HTTP server. Must be a parseable IP address.               |
 
-Sortie starts an HTTP server by default on `127.0.0.1:7678` for runtime observability and operational control. `server.port` overrides the default port; `server.host` overrides the default bind address. CLI `--port` and `--host` flags take precedence over their extension counterparts. Port `0` disables the HTTP listener (no TCP listener, no Prometheus metrics). On Linux and macOS the [host socket](#sortie-admin-commands) for `sortie admin` listens all the same.
+Sortie starts an HTTP server by default on `127.0.0.1:7678` for runtime observability and operational control. `server.port` overrides the default port; `server.host` overrides the default bind address. CLI `--port` and `--host` flags take precedence over their extension counterparts. `sortie validate` reports a wrong value of either key as an error, also when a flag overrides it at the start. Port `0` disables the HTTP listener (no TCP listener, no Prometheus metrics). On Linux and macOS the [host socket](#sortie-admin-commands) for `sortie admin` listens all the same.
 
 #### HTTPS and proxies
 
@@ -6936,6 +6936,8 @@ These errors are raised during typed config construction from the parsed front m
 | `config: notifications[N].kind: <reason>` | The entry receives an event Sortie produces and its `kind` is not a registered backend. | Use `webhook`, `slack`, `telegram`, `discord`, or `tracker_comment`. |
 | `config: notifications[N]: <reason>` | The entry receives an event Sortie produces and its backend cannot be built, such as a required secret that resolved to an empty string. | Fix the field the reason names. |
 | `config: reactions.<kind>.escalation: must be "label", "comment", or "none", got "<v>"` | `escalation` of a reaction is any other value. | Use `label`, `none`, or the deprecated `comment`. |
+| `config.server.port: invalid server.port value ...` | `sortie validate` finds that `server.port` is not an integer from `0` to `65535`. A start without `--port` logs `server port configuration error` and exits `1`. | Write a port number, or `0` for no HTTP port. |
+| `config.server.host: invalid server.host value ...` | `sortie validate` finds that `server.host` is not an IP address. A start without `--host` logs `server host configuration error` and exits `1`. | Write an address such as `127.0.0.1`. |
 | `config: server.trust_network: expected boolean, got <type>` | `server.trust_network` is not a boolean. A `$VAR` reference is a string, so it is refused too. | Write `true` or `false`. |
 | `config: server.data_dir: belongs to the process-level configuration and is not accepted in a workflow file` | The workflow file sets `server.data_dir` to a value other than null. A start, `sortie validate`, a `sortie admin` command, and a reload refuse it. | Remove the key. |
 | `config: server.allowed_hosts: expected list, got <type>` | `server.allowed_hosts` is not a list. | Write a list of host names, or remove the key. |

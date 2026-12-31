@@ -579,6 +579,25 @@ func TestValidateWarningTypoSubKeyText(t *testing.T) {
 	}
 }
 
+func TestValidateWrongListener(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	workflow := strings.Replace(string(minimalWorkflow()), "---\n", "---\nserver:\n  port: 99999\n  host: localhost\n", 1)
+	wfPath := writeCustomWorkflowFile(t, dir, []byte(workflow))
+
+	var stdout, stderr bytes.Buffer
+	code := run(context.Background(), []string{"validate", wfPath}, &stdout, &stderr)
+	if code != 1 {
+		t.Errorf("run(validate) = %d, want 1", code)
+	}
+	for _, want := range []string{"error: config.server.port: ", "error: config.server.host: "} {
+		if !strings.Contains(stderr.String(), want) {
+			t.Errorf("stderr = %q, want to contain %q", stderr.String(), want)
+		}
+	}
+}
+
 func TestValidateWarningTypeMismatchText(t *testing.T) {
 	t.Parallel()
 
