@@ -29,7 +29,7 @@ export function useSignOut(): () => Promise<void> {
     } catch (error) {
       // A 401 means the session is already gone, which the client has reported.
       if (!(error instanceof ApiError && error.status === 401)) {
-        const isAnswered = error instanceof ApiError && error.status !== 0;
+        const isAnswered = error instanceof ApiError && error.serverMessage !== null;
         toast(isAnswered ? failureMessage(error) : UNCONFIRMED, "", { variant: "error" });
       }
     } finally {

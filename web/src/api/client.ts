@@ -106,7 +106,7 @@ async function postJson<T, S extends number>(
 }
 
 // Over plain HTTP a secret has crossed the network by the time Sortie refuses it. The transport rule
-// comes before the body is read, so an exchange of no token asks about it with nothing to lose.
+// comes before the token is looked up, so only the refusal of an empty token shows that it passed.
 async function requireAcceptedTransport(): Promise<void> {
   if (isProtectedOrigin()) {
     return;
@@ -114,8 +114,7 @@ async function requireAcceptedTransport(): Promise<void> {
   try {
     await postCredential("auth/exchange", { token: "", password: "" });
   } catch (error) {
-    const isAnswered = error instanceof ApiError && error.code !== null;
-    if (!isAnswered || error.code === "insecure_transport") {
+    if (!(error instanceof ApiError && error.code === "link_not_valid")) {
       throw error;
     }
   }
