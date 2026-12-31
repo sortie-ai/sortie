@@ -1,6 +1,6 @@
 import { createStream, isDispatchId } from "@/stream/core";
 
-import type { ShowMessage, StreamMessage, StreamStatus } from "@/stream/core";
+import type { ShowMessage, StreamMessage, StreamStatus, TabMessage } from "@/stream/core";
 
 // Declared locally because the project compiles against the DOM library, not the worker one.
 interface SharedWorkerScope {
@@ -44,9 +44,15 @@ scope.onconnect = (event) => {
   const [port] = event.ports;
   ports.add(port);
   shows.set(port, null);
-  port.onmessage = (message: MessageEvent<ShowMessage>) => handleShow(port, message.data);
+  port.onmessage = ({ data }: MessageEvent<TabMessage>) => {
+    if (data.kind === "show") {
+      handleShow(port, data);
+    } else if (data.kind === "start") {
+      stream.start();
+    } else {
+      stream.stop();
+    }
+  };
   port.postMessage({ kind: "status", status } satisfies StreamMessage);
   port.start();
 };
-
-stream.open();

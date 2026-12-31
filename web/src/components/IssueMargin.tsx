@@ -1,5 +1,6 @@
 import { useId } from "react";
 
+import { useCanAct } from "@/api/queries";
 import { useNow } from "@/app/live";
 import { ExternalLink } from "@/components/ExternalLink";
 import { ExternalLinkIcon } from "@/components/icons";
@@ -111,6 +112,7 @@ interface AttentionCardProps {
 
 function AttentionCard({ item, now }: AttentionCardProps) {
   const actions = useAttentionActions();
+  const canAct = useCanAct();
   const link = linkActionOf(item);
   const isCritical = item.severity === "critical";
   const isAcknowledged = item.acknowledged_at !== null;
@@ -155,7 +157,7 @@ function AttentionCard({ item, now }: AttentionCardProps) {
           <span className="text-body-sm text-ink-muted">
             Acknowledged {fmtStamp(item.acknowledged_at ?? "")}
           </span>
-        ) : (
+        ) : canAct ? (
           <Button
             variant={link === null ? "primary" : "secondary"}
             disabled={isPending}
@@ -163,7 +165,7 @@ function AttentionCard({ item, now }: AttentionCardProps) {
           >
             {isPending ? "Acknowledging" : "Acknowledge"}
           </Button>
-        )}
+        ) : undefined}
       </div>
     </li>
   );
@@ -176,6 +178,7 @@ interface RetryPanelProps {
 
 function RetryPanel({ detail, now }: RetryPanelProps) {
   const actions = useIssueActions();
+  const canAct = useCanAct();
   const { retry } = detail;
   if (detail.status !== "retrying" || retry === null) {
     return undefined;
@@ -197,12 +200,14 @@ function RetryPanel({ detail, now }: RetryPanelProps) {
           </>
         )}
       </Pairs>
-      <EffectButton
-        label="Retry now"
-        effect={`Starts retry ${retry.attempt} now instead of at ${fmtClock(retry.due_at)}.`}
-        isDisabled={isDue || actions.isRetrying(detail.issue_identifier)}
-        onActivate={() => actions.retryNow(detail.issue_identifier)}
-      />
+      {canAct ? (
+        <EffectButton
+          label="Retry now"
+          effect={`Starts retry ${retry.attempt} now instead of at ${fmtClock(retry.due_at)}.`}
+          isDisabled={isDue || actions.isRetrying(detail.issue_identifier)}
+          onActivate={() => actions.retryNow(detail.issue_identifier)}
+        />
+      ) : undefined}
     </Panel>
   );
 }
@@ -252,6 +257,7 @@ interface ReactionLineProps {
 
 function ReactionLine({ row, detail, state }: ReactionLineProps) {
   const actions = useIssueActions();
+  const canAct = useCanAct();
   const label = reactionLabel(row.config_key);
   // The check reads the CI signal, not the fix Sortie makes, so the CI station's new name does not apply here.
   const checked = row.config_key === "ci_failure" ? "CI" : label;
@@ -284,12 +290,14 @@ function ReactionLine({ row, detail, state }: ReactionLineProps) {
         </div>
       </div>
       <div className="flex shrink-0">
-        <EffectButton
-          label="Check now"
-          effect={`Checks ${checked} now instead of at ${fmtClock(row.next_poll_at)}.`}
-          isDisabled={actions.isChecking(detail.issue_identifier, row.kind)}
-          onActivate={() => actions.checkNow(detail.issue_identifier, row.kind)}
-        />
+        {canAct ? (
+          <EffectButton
+            label="Check now"
+            effect={`Checks ${checked} now instead of at ${fmtClock(row.next_poll_at)}.`}
+            isDisabled={actions.isChecking(detail.issue_identifier, row.kind)}
+            onActivate={() => actions.checkNow(detail.issue_identifier, row.kind)}
+          />
+        ) : undefined}
       </div>
     </li>
   );

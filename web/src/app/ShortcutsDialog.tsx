@@ -1,5 +1,6 @@
 import { useMatch } from "react-router";
 
+import { useCanAct } from "@/api/queries";
 import { Kbd } from "@/app/Kbd";
 import { modifierLabel } from "@/app/keys";
 import { Dialog, DialogPopup, DialogTitle } from "@/components/ui/dialog";
@@ -56,6 +57,8 @@ function screenShortcuts(screens: ScreenEntry[]): Shortcut[] {
   }));
 }
 
+const ACTING_LABEL = /^(Refresh now|Acknowledge)/;
+
 export interface ShortcutsDialogProps {
   screens: ScreenEntry[];
   open: boolean;
@@ -66,13 +69,20 @@ export function ShortcutsDialog({ screens, open, onOpenChange }: ShortcutsDialog
   const isOverview = useMatch("/") !== null;
   const isPipeline = useMatch("/pipeline") !== null;
   const isIssue = useMatch("/issues/:identifier") !== null;
-  const groups: ShortcutGroup[] = [
+  const canAct = useCanAct();
+  const allGroups: ShortcutGroup[] = [
     { label: "Navigation", shortcuts: screenShortcuts(screens) },
     { label: "Everywhere", shortcuts: EVERYWHERE_SHORTCUTS },
     ...(isOverview ? [{ label: "This page", shortcuts: OVERVIEW_SHORTCUTS }] : []),
     ...(isPipeline ? [{ label: "This page", shortcuts: PIPELINE_SHORTCUTS }] : []),
     ...(isIssue ? [{ label: "This page", shortcuts: ISSUE_SHORTCUTS }] : []),
   ];
+  const groups = canAct
+    ? allGroups
+    : allGroups.map(({ label, shortcuts }) => ({
+        label,
+        shortcuts: shortcuts.filter((shortcut) => !ACTING_LABEL.test(shortcut.label)),
+      }));
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>

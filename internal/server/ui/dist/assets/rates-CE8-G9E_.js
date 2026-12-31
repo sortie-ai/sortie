@@ -1,0 +1,1 @@
+import{rt as e}from"./Panel-DHQN-5WT.js";var t=`not set`,n=`input rate (not set)`;function r(t,n){return t===null?n:`${e(t)} per 1M`}var i={kind_entry:`Kind entry`,model_entry:`Model entry`,operator_table:`Custom prices`,fetched:`Downloaded prices`,embedded:`Built-in prices`};function a(e){return i[e]??e}export{r as i,n,a as r,t};

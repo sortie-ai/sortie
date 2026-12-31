@@ -5,7 +5,8 @@ import { createRoot } from "react-dom/client";
 import { RouterProvider } from "react-router";
 
 import { queryClient } from "@/api/queries";
-import { LiveProvider, startLiveStream } from "@/app/live";
+import { connectLiveStream } from "@/app/live";
+import { watchActivity } from "@/lib/activity";
 import { getTheme, setTheme } from "@/lib/theme";
 import { router } from "@/router";
 
@@ -16,16 +17,15 @@ if (root === null) {
   throw new Error("The #root element is missing from the document");
 }
 
+watchActivity();
 setTheme(getTheme());
-startLiveStream();
+connectLiveStream();
 
 createRoot(root).render(
   <StrictMode>
     <CSPProvider disableStyleElements>
       <QueryClientProvider client={queryClient}>
-        <LiveProvider>
-          <RouterProvider router={router} />
-        </LiveProvider>
+        <RouterProvider router={router} />
       </QueryClientProvider>
     </CSPProvider>
   </StrictMode>,

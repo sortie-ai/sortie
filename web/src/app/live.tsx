@@ -10,7 +10,8 @@ import {
   useSyncExternalStore,
 } from "react";
 
-import { useStateQuery } from "@/api/queries";
+import { getAccess, isSigningOut } from "@/api/access";
+import { checkAccess, useStateQuery } from "@/api/queries";
 import { parseInstant } from "@/lib/format";
 import { now } from "@/lib/server-clock";
 import { connectChangeStream } from "@/stream/client";
@@ -118,12 +119,26 @@ function createFloorGate(
 }
 
 let streamStatus: StreamStatus = "connecting";
-let streamStarted = false;
+let isStreamWanted = false;
 let connection: ReturnType<typeof connectChangeStream> | undefined;
-let shownRun: string | null = null;
 const statusListeners = new Set<() => void>();
 const changeListeners = new Set<() => void>();
 const runListeners = new Set<(message: RunMessage) => void>();
+
+// A refusal has already moved the tab, and any other failure changes nothing.
+function checkQuietly(): Promise<void> {
+  return checkAccess().catch(() => undefined);
+}
+
+async function checkAfterStreamEnded(): Promise<void> {
+  if (isSigningOut()) {
+    return;
+  }
+  await checkQuietly();
+  if (!isSigningOut() && getAccess().kind === "dashboard") {
+    startLiveStream();
+  }
+}
 
 function handleStreamMessage(message: StreamMessage): void {
   switch (message.kind) {
@@ -131,6 +146,17 @@ function handleStreamMessage(message: StreamMessage): void {
       streamStatus = message.status;
       for (const listener of statusListeners) {
         listener();
+      }
+      if (message.status === "open") {
+        const { kind } = getAccess();
+        if (kind === "sign-in" || kind === "first-start") {
+          void checkQuietly();
+        }
+      }
+      return;
+    case "ended":
+      if (getAccess().kind === "dashboard") {
+        void checkAfterStreamEnded();
       }
       return;
     case "change":
@@ -145,15 +171,21 @@ function handleStreamMessage(message: StreamMessage): void {
   }
 }
 
-/** Later calls do nothing; call it before React renders so the first change signal is not missed. */
-export function startLiveStream(): void {
-  if (streamStarted) {
-    return;
-  }
-  streamStarted = true;
+/** Joins the browser's stream without opening it; call it once, before React renders. */
+export function connectLiveStream(): void {
   connection = connectChangeStream(handleStreamMessage);
-  if (shownRun !== null) {
-    connection.show(shownRun);
+}
+
+export function startLiveStream(): void {
+  isStreamWanted = true;
+  connection?.start();
+}
+
+// The stream is the browser's, so a tab that never asked for it must not stop it for the others.
+export function stopLiveStream(): void {
+  if (isStreamWanted) {
+    isStreamWanted = false;
+    connection?.stop();
   }
 }
 
@@ -162,9 +194,8 @@ export function subscribeRunMessages(listener: (m: RunMessage) => void): () => v
   return () => runListeners.delete(listener);
 }
 
-/** A call made before `startLiveStream` applies when the stream starts. */
+/** A run shown while the stream is stopped is subscribed when it starts. */
 export function showRun(dispatchId: string | null): void {
-  shownRun = dispatchId;
   connection?.show(dispatchId);
 }
 
@@ -249,7 +280,6 @@ export function LiveProvider({ children }: LiveProviderProps) {
   }, [client]);
 
   useEffect(() => {
-    startLiveStream();
     changeListeners.add(handleChange);
     return () => {
       changeListeners.delete(handleChange);

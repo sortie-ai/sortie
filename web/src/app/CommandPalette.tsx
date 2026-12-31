@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { useLocation } from "react-router";
 
-import { useIssueLookupQuery, useStateQuery } from "@/api/queries";
+import { useCanAct, useIssueLookupQuery, useStateQuery } from "@/api/queries";
+import { useSignOut } from "@/app/AccountMenu";
 import { Kbd } from "@/app/Kbd";
 import { useLive } from "@/app/live";
 import { useProvidedScreenCommands } from "@/app/screen-commands";
@@ -186,6 +187,9 @@ export function CommandPalette({
   const [query, setQuery] = useState("");
   const issueQuery = query.trim();
   const state = useStateQuery().data;
+  const canAct = useCanAct();
+  const signOut = useSignOut();
+  const isSignedIn = (state?.caller.user_name ?? null) !== null;
   const screenCommands = useProvidedScreenCommands();
   const lookup = useIssueLookupQuery(useDebounced(open ? issueQuery : "", LOOKUP_DEBOUNCE_MS));
 
@@ -196,7 +200,7 @@ export function CommandPalette({
       keys: ["G", screen.key.toUpperCase()],
       run: () => void navigate(screen.path),
     })),
-    { value: "refresh", label: "Refresh now", keys: ["R"], run: onRefresh },
+    ...(canAct ? [{ value: "refresh", label: "Refresh now", keys: ["R"], run: onRefresh }] : []),
     {
       value: "pause",
       label: paused ? "Resume live updates" : "Pause live updates",
@@ -212,6 +216,9 @@ export function CommandPalette({
     })),
     ...screenCommands.map(({ value, label, run }) => ({ value, label, keys: [], run })),
     { value: "shortcuts", label: "Keyboard shortcuts", keys: ["?"], run: onOpenShortcuts },
+    ...(isSignedIn
+      ? [{ value: "sign-out", label: "Sign out", keys: [], run: () => void signOut() }]
+      : []),
   ];
 
   const activeIssues =

@@ -1,3 +1,4 @@
+import { useCanAct } from "@/api/queries";
 import { keyTip } from "@/app/key-tips";
 import { ExternalLinkIcon } from "@/components/icons";
 import { IssueTitleLink } from "@/components/IssueTitleLink";
@@ -37,6 +38,7 @@ export function AttentionItem({
   onAcknowledge,
 }: AttentionItemProps) {
   const link = linkActionOf(item);
+  const canAct = useCanAct();
   const key = item.display_identifier || item.issue_identifier;
   const isCritical = item.severity === "critical";
   const isOpenable = Boolean(item.issue_identifier);
@@ -111,14 +113,16 @@ export function AttentionItem({
       </p>
       <div className="col-start-2 row-span-3 row-start-2 flex items-end justify-end max-md:col-start-1 max-md:row-span-1 max-md:row-start-auto max-md:mt-xs max-md:justify-start">
         <span className="flex flex-wrap gap-xs">
-          <Button
-            variant="primary"
-            disabled={isPending}
-            title={keyTip("Acknowledge", "E")}
-            onClick={() => onAcknowledge(item)}
-          >
-            {isPending ? "Acknowledging" : "Acknowledge"}
-          </Button>
+          {canAct ? (
+            <Button
+              variant="primary"
+              disabled={isPending}
+              title={keyTip("Acknowledge", "E")}
+              onClick={() => onAcknowledge(item)}
+            >
+              {isPending ? "Acknowledging" : "Acknowledge"}
+            </Button>
+          ) : undefined}
           {link === null ? undefined : (
             <a
               href={link.url}

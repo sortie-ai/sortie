@@ -1,5 +1,6 @@
 import { QueryClient, useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 
+import { isSigningOut, reportServed, reportUnanswered } from "@/api/access";
 import {
   ApiError,
   getIssue,
@@ -33,10 +34,22 @@ export interface StatsWindow {
   until: number;
 }
 
+function isRefusal(error: Error): boolean {
+  return (
+    error instanceof ApiError &&
+    error.code !== null &&
+    (error.status === 401 || error.status === 403)
+  );
+}
+
 /** The one cache of server data in a tab; a change signal, not a timer, decides when data is stale. */
 export const queryClient = new QueryClient({
   defaultOptions: {
-    queries: { staleTime: Infinity, refetchOnWindowFocus: true },
+    queries: {
+      staleTime: Infinity,
+      refetchOnWindowFocus: true,
+      retry: (failureCount, error) => !isRefusal(error) && failureCount < 3,
+    },
     mutations: { retry: false },
   },
 });
@@ -117,15 +130,59 @@ async function fetchIssueLookup(query: string, signal: AbortSignal): Promise<Iss
   return answer.groups ?? [];
 }
 
-async function fetchState(signal: AbortSignal): Promise<StateResponse> {
+async function fetchState(signal?: AbortSignal): Promise<StateResponse> {
   const state = await getState(signal);
   setServerOffset(state.generated_at);
+  reportServed(state.caller.user_name);
   return state;
+}
+
+async function readAccess(): Promise<void> {
+  try {
+    await fetchState();
+  } catch (error) {
+    reportUnanswered();
+    throw error;
+  }
+}
+
+let runningCheck: Promise<void> | undefined;
+let queuedCheck: Promise<void> | undefined;
+
+/**
+ * Reads the state once, outside the cache, to learn the access of the tab; does nothing while this tab signs out.
+ * A call made during a read gets one that starts after it, because the earlier answer can predate a new session.
+ *
+ * @throws {ApiError} When the state is not served.
+ */
+export function checkAccess(): Promise<void> {
+  if (isSigningOut()) {
+    return Promise.resolve();
+  }
+  if (runningCheck === undefined) {
+    runningCheck = readAccess().finally(() => {
+      runningCheck = undefined;
+    });
+    return runningCheck;
+  }
+  queuedCheck ??= runningCheck
+    .catch(() => undefined)
+    .then(() => {
+      queuedCheck = undefined;
+      return checkAccess();
+    });
+  return queuedCheck;
 }
 
 /** Reads the runtime state and fixes the server clock offset from every response. */
 export function useStateQuery(): UseQueryResult<StateResponse> {
   return useQuery({ queryKey: queryKeys.state(), queryFn: ({ signal }) => fetchState(signal) });
+}
+
+/** `false` until a state says the caller is an operator or an administrator. */
+export function useCanAct(): boolean {
+  const role = useStateQuery().data?.caller.role;
+  return role === "operator" || role === "admin";
 }
 
 export function useIssueQuery(identifier: string | undefined): UseQueryResult<IssueDetailResponse> {

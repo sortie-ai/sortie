@@ -23,10 +23,12 @@ export interface BudgetMeterProps {
   line: BudgetLine;
   format: (n: number) => string;
   text?: ReactNode;
+  /** Fills a meter that is not yet full with the warning color. */
+  isWarning?: boolean;
 }
 
 /** A missing or non-positive limit renders nothing. */
-export function BudgetMeter({ name, line, format, text }: BudgetMeterProps) {
+export function BudgetMeter({ name, line, format, text, isWarning = false }: BudgetMeterProps) {
   const { used, limit } = line;
   if (used === null || limit === null || limit <= 0) {
     return undefined;
@@ -43,7 +45,10 @@ export function BudgetMeter({ name, line, format, text }: BudgetMeterProps) {
         )}
       >
         <span
-          className={cn("block h-full rounded-full", isFull ? "bg-warning-fill" : "bg-primary")}
+          className={cn(
+            "block h-full rounded-full",
+            isFull || isWarning ? "bg-warning-fill" : "bg-primary",
+          )}
           style={{ width: `${Math.min(100, (used / limit) * 100)}%` }}
         />
       </span>
