@@ -3,6 +3,8 @@ package orchestrator
 import (
 	"context"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -90,8 +92,8 @@ type ReconcileParams struct {
 
 	// CIWatchWindow bounds the age of a CI PendingReaction entry, measured
 	// from the last recorded head, falling back to the entry's creation time
-	// before any head is recorded, or from the later check a wait under a
-	// park set. Zero or negative disables the bound. Supplied from
+	// before any head is recorded, or from the window's last restart when
+	// that is later. Zero or negative disables the bound. Supplied from
 	// reactions.ci_failure.watch_window_ms.
 	CIWatchWindow time.Duration
 
@@ -202,6 +204,10 @@ type ReconcileParams struct {
 	// tick refreshes from the reloaded configuration.
 	CITriage config.ReactionTriageConfig
 
+	// RetentionDays is the configured workspace.retention_days window. A
+	// watch on hold for longer ends. Zero sets no limit.
+	RetentionDays int
+
 	// SkipReactions stops reconciliation after the stall, overdue-retry,
 	// and tracker-state passes, so no reaction or label-command pass runs.
 	SkipReactions bool
@@ -244,6 +250,10 @@ func ReconcileRunningIssues(state *State, params ReconcileParams) {
 	// timer channel's non-blocking send, so an undeliverable incumbent
 	// cannot hold the retry slot for the process lifetime.
 	reconcileOverdueRetries(state, params, log, now)
+
+	// Ahead of the tracker refresh, so a terminal read releases a returned
+	// watch on the same tick.
+	returnDroppedWatches(state, log, now)
 
 	// Cancel stalled workers and schedule exponential-backoff retries.
 	reconcileStalled(state, params, log, ctx, now, metrics)
@@ -342,7 +352,6 @@ func reconcileOverdueRetries(state *State, params ReconcileParams, log *slog.Log
 			ContinuationContext: entry.ContinuationContext,
 			ReactionKind:        entry.ReactionKind,
 			Continuation:        entry.Continuation,
-			ResumeWatch:         entry.resumeWatch,
 			AgentKind:           entry.AgentKind,
 			ConfiguredModel:     entry.ConfiguredModel,
 			RuleName:            entry.RuleName,
@@ -413,7 +422,6 @@ func reconcileStalled(state *State, params ReconcileParams, log *slog.Logger, ct
 			ContinuationContext: entry.ContinuationContext,
 			ReactionKind:        entry.ReactionKind,
 			Continuation:        entry.Continuation,
-			ResumeWatch:         entry.resumeWatch,
 			AgentKind:           entry.AgentKind,
 			ConfiguredModel:     entry.ConfiguredModel,
 			RuleName:            entry.RuleName,
@@ -502,13 +510,10 @@ type retryEntryDeleter interface {
 	storage.ReactionEscalationStore
 }
 
-// releaseIssueRuntimeState drops one issue's runtime reaction bookkeeping
-// and its dispatch claim: every pending reaction entry, every reaction
-// attempt counter, every cached handed-off and reported comment set, the
-// pending retry, the escalation records, and the claim. The stored
-// handed-off rows stay. It
-// performs no tracker call, no source-control call, no reaction-fingerprint
-// read or write, and no workspace removal.
+// releaseIssueRuntimeState drops one issue's reaction bookkeeping, pending
+// retry, escalation records, and dispatch claim. The stored handed-off rows
+// stay, and nothing reaches the tracker, source control, the reaction
+// fingerprints, or a workspace.
 //
 // entryLog must already carry issue_id and issue_identifier, derived by
 // the caller before this function deletes the entries that hold the
@@ -528,6 +533,7 @@ func releaseIssueRuntimeState(ctx context.Context, state *State, store retryEntr
 		delete(state.PendingReactions, key)
 		counts.PendingReleased++
 	}
+	releaseQueuedFixes(state, issueID)
 	for key := range state.ReactionAttempts {
 		if strings.HasPrefix(key, prefix) {
 			delete(state.ReactionAttempts, key)
@@ -603,6 +609,9 @@ func reconcileTrackerState(state *State, params ReconcileParams, log *slog.Logge
 		log.Warn("tracker state refresh failed, keeping workers running",
 			slog.Any("error", err),
 		)
+		deferElsewhere(state, params, log, now, func(pending *PendingReaction) bool {
+			return pending.Wait == waitIssueState
+		})
 		return
 	}
 
@@ -730,6 +739,30 @@ func reconcileTrackerState(state *State, params ReconcileParams, log *slog.Logge
 		entryLog.Info("stopping worker for non-active issue",
 			slog.String("state", stateName),
 		)
+	}
+
+	deferElsewhere(state, params, log, now, func(pending *PendingReaction) bool {
+		read, found := refreshed[pending.IssueID]
+		inHandoff := params.HandoffState != "" && strings.EqualFold(read.State, params.HandoffState)
+		return found && !inHandoff && !issueIsDriven(state, pending.IssueID)
+	})
+}
+
+// deferElsewhere keeps a fix from starting on an issue that a person has moved
+// out of the handoff state.
+func deferElsewhere(state *State, params ReconcileParams, log *slog.Logger, now time.Time, elsewhere func(*PendingReaction) bool) {
+	nextPoll := now.Add(time.Duration(state.PollIntervalMS) * time.Millisecond)
+	for _, key := range slices.Collect(maps.Keys(state.PendingReactions)) {
+		pending := state.PendingReactions[key]
+		if !isFixKind(pending.Kind) || !pending.EscalatedAt.IsZero() || reactionWaits(pending, now) || !elsewhere(pending) {
+			continue
+		}
+		issueLog := logging.WithIssue(log, pending.IssueID, pending.Identifier)
+		logHoldDeferral(issueLog, pending.Kind, waitIssueState)
+		pending.PendingRetryAt = nextPoll
+		pending.WatchRestartedAt = nextPoll
+		delete(state.PendingReactions, key)
+		holdReaction(state, key, pending, waitIssueState, params, now, issueLog)
 	}
 }
 

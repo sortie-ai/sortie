@@ -70,7 +70,7 @@ const (
 		"{{if .State}}, or the issue moved out of {{.State}}{{end}}"
 	parkedClears    = parkedClearsWhen + "."
 	parkedSeen      = "{{if .Unseen}} (not yet seen on the issue){{end}}"
-	budgetLeaves    = "or after the issue leaves the active tracker states."
+	budgetLeaves    = "or after the issue leaves the active tracker states and, while its pull request is watched, the handoff state."
 	triesOfMax      = "{{count .Tries}}{{if .HasMax}} of {{count .Max}}{{end}}"
 	orLeavesHandoff = "{{if .Handoff}} or leaves {{.Handoff}}{{end}}"
 	terminalExit    = "the issue reaches a terminal tracker state" + orLeavesHandoff
@@ -692,11 +692,13 @@ var otherReactionKind = kindWords{"Reaction", "the reaction", ""}
 // waitClauses leads the next-check clause of a pending reaction, keyed by the
 // entry's Wait value; the empty key is an entry no pass has taken yet.
 var waitClauses = map[string]string{
-	"":           "first check",
-	"backoff":    "the last check did not complete; next check",
-	"retry_slot": "another run or retry holds the issue; next check",
-	"triage":     "it waits on its triage command; next check",
-	"parked":     "the issue is parked; next check",
+	"":            "first check",
+	"backoff":     "the last check did not complete; next check",
+	"retry_slot":  "another run or retry holds the issue; next check",
+	"triage":      "it waits on its triage command; next check",
+	"parked":      "the issue is parked; next check",
+	"issue_state": "the issue is outside the handoff state; next check",
+	"budget":      "the issue's budget is reached; next check",
 }
 
 // otherWaitClause leads the next-check clause of any other Wait value.

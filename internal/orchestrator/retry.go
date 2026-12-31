@@ -234,7 +234,6 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
 			ContinuationContext: popped.ContinuationContext,
 			ReactionKind:        popped.ReactionKind,
 			Continuation:        popped.Continuation,
-			ResumeWatch:         popped.resumeWatch,
 			AgentKind:           popped.AgentKind,
 			ConfiguredModel:     popped.ConfiguredModel,
 			RuleName:            popped.RuleName,
@@ -556,6 +555,7 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
 		var trackerErr *domain.TrackerError
 		if errors.As(err, &trackerErr) && trackerErr.Kind == domain.ErrTrackerNotFound {
 			log.Info("issue no longer exists in tracker, releasing claim")
+			forgetQueuedFix(state, issueID, popped.ReactionKind)
 			delete(state.Claimed, issueID)
 
 			if delErr := params.Store.DeleteRetryEntry(ctx, issueID); delErr != nil {
@@ -666,6 +666,7 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
 
 	if issue.ID == "" || issue.Identifier == "" || issue.Title == "" {
 		log.Info("issue missing required fields, releasing claim")
+		forgetQueuedFix(state, issueID, popped.ReactionKind)
 		delete(state.Claimed, issueID)
 
 		if err := params.Store.DeleteRetryEntry(ctx, issueID); err != nil {
@@ -948,13 +949,23 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
 		entry.Trigger = popped.OriginTrigger
 		entry.UsageLimitNotified = popped.UsageLimitNotified
 		entry.Continuation = popped.Continuation
-		entry.resumeWatch = popped.resumeWatch
 		entry.UsageArrival, entry.UsageAttribution = attemptSettings.UsageArrival, attemptSettings.UsageAttribution
 		entry.CarriesTokenFigure = attemptSettings.CarriesTokenFigure
 		freezeIssueTokenBaseline(ctx, state, issueID, params.Store, params.Logger)
 		recordRunningPass(ctx, params.Store, issueID, entry, log)
 	}
 	metrics.IncDispatches(outcomeSuccess)
+
+	// An entry seeded while the fix waited in the slot is consumed too. A
+	// label command's entry was queued again for its next label and stays.
+	if isFixKind(popped.ReactionKind) {
+		key := ReactionKey(issueID, popped.ReactionKind)
+		delete(state.QueuedWatches, key)
+		if watch, watched := state.PendingReactions[key]; watched {
+			cancelReactionTriage(watch)
+			delete(state.PendingReactions, key)
+		}
+	}
 
 	// Mark the reaction fingerprint dispatched only after dispatch
 	// succeeds. Non-reaction retries have no fingerprint row.

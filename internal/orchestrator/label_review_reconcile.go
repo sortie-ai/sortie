@@ -201,7 +201,7 @@ func reconcileLabelReviewCommands(state *State, params ReconcileParams, log *slo
 				Logger:              entryLog,
 
 				IssueIdentity: pending.IssueIdentity,
-			}, params.OnRetryFire, now)
+			}, params.OnRetryFire, now, nil)
 
 			// Best-effort acknowledgment: the label's disappearance tells the
 			// operator the command was accepted. A failure does not affect

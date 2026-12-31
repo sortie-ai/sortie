@@ -29,6 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - On Linux and macOS, only the account that runs Sortie can now read a new database file, and Sortie warns at start when other accounts can read an existing one. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
 - Two copies of Sortie can no longer run on the same database, which used to lose run history and start the same issue twice. Give each project its own database with `db_path`, and stop the old version before you start the new one. ([#1504](https://github.com/sortie-ai/sortie/issues/1504))
 - The usage meters on Overview now turn the warning color when you are near a limit, not only when a meter is full. ([#1758](https://github.com/sortie-ai/sortie/issues/1758))
+- While an issue is parked, for example after its agent reports `blocked`, Sortie no longer starts runs for failing checks, review comments, or merge conflicts on its pull request until someone removes the parking label or moves the issue. ([#1689](https://github.com/sortie-ai/sortie/issues/1689))
 
 ### Removed
 
@@ -44,7 +45,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `sortie stats` and the agent tools that read run history now open the right database when its path contains `#`, `%`, or `?`, or starts with `//`. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
 - `sortie stats` now says whether the database is missing or your account may not read it, instead of printing `unable to open database file` in both cases.
 - `sortie validate` now reports a wrong `server.port` or `server.host`, instead of passing a workflow that Sortie then refuses to start with.
-- A reaction run that ends with the issue in the handoff state, such as a merge-conflict rebase, now puts the pull request back under the CI, review, auto-merge and merge-conflict watches, so a new conflict or failure on the head it pushed is noticed instead of waiting for a restart. A merge-conflict rebase that fails or is stopped puts its pull request back under the merge-conflict watch too.
+- After a run for failing checks, review comments, or a merge conflict, Sortie now keeps checking the pull request, so a new problem or a failed fix gets another try within the configured limits and then goes to a person, instead of being missed until a restart. ([#1689](https://github.com/sortie-ai/sortie/issues/1689))
 
 ### Security
 

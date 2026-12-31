@@ -518,7 +518,7 @@ func TestRetrySlot_LivenessWithHandoffConfigured(t *testing.T) {
 
 	// That worker exits normally on the handoff path with a free slot,
 	// releasing the claim.
-	exitStore := &mockExitStore{}
+	exitStore := &mockExitStore{ReactionFingerprintStore: store}
 	exitTracker := &mockTrackerAdapter{}
 	exitParams := defaultExitParams(t, exitStore)
 	exitParams.TrackerAdapter = exitTracker
@@ -616,7 +616,7 @@ func TestRetrySlot_LivenessNoHandoffConfigured(t *testing.T) {
 	}
 
 	// That worker's own exit schedules the continuation into the freed slot.
-	exitStore2 := &mockExitStore{}
+	exitStore2 := &mockExitStore{ReactionFingerprintStore: store}
 	exitParams2 := defaultExitParams(t, exitStore2)
 	exitParams2.ActiveStates = []string{"In Progress"}
 
@@ -841,13 +841,21 @@ func TestRetrySlot_ParkHoldsReactionPasses(t *testing.T) {
 				t.Errorf("ReactionAttempts, run history rows = %d, %d, want %d, 0", got, len(store.runHistories), spentBudget)
 			}
 
-			state.Parked[issueID].Reason = parkReasonAgentBlocked
 			delete(state.ReactionAttempts, rkey)
-			now = start.Add(40 * time.Minute)
+			for i, reason := range []string{parkReasonAgentBlocked, parkReasonHandoffAbsence} {
+				state.Parked[issueID].Reason, now = reason, start.Add(time.Duration(40+10*i)*time.Minute)
+				ReconcileRunningIssues(state, params)
+				if retry := state.RetryAttempts[issueID]; retry != nil {
+					t.Fatalf("retry under an %q park = %q, want none", reason, retry.ReactionKind)
+				} else if got := pendingRow(t, state, issueID, kind).Wait; got != "parked" {
+					t.Fatalf("Wait under an %q park = %q, want %q", reason, got, "parked")
+				}
+			}
+			delete(state.Parked, issueID)
+			now = start.Add(60 * time.Minute)
 			ReconcileRunningIssues(state, params)
-
 			if retry := state.RetryAttempts[issueID]; retry == nil || retry.ReactionKind != kind {
-				t.Errorf("retry under an %q park = %+v, want a %q run", parkReasonAgentBlocked, retry, kind)
+				t.Errorf("retry after the release = %+v, want a %q run", retry, kind)
 			}
 		})
 	}

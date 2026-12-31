@@ -147,6 +147,10 @@ func (m *mockExitStore) ResetHandoffAbsenceSequence(_ context.Context, issueID s
 	return nil
 }
 
+func (m *mockExitStore) GetReactionFingerprint(context.Context, string, string) (string, bool, error) {
+	return "", false, nil
+}
+
 func (m *mockExitStore) UpsertSessionMetadata(_ context.Context, meta storage.SessionMetadata) error {
 	m.sessionMetadata = append(m.sessionMetadata, meta)
 	return m.upsertSessionMetadataErr
@@ -6436,6 +6440,7 @@ func TestHandleWorkerExit_TokenLimit(t *testing.T) {
 		kind     string
 		queued   string
 		observed string
+		blocked  bool
 		wantPark string
 	}{
 		{name: "new run", wantPark: held},
@@ -6443,6 +6448,7 @@ func TestHandleWorkerExit_TokenLimit(t *testing.T) {
 		{name: "review run", kind: ReactionKindReview, wantPark: held},
 		{name: "label review run", kind: ReactionKindLabelReview},
 		{name: "run on an issue seen terminal", observed: "Done"},
+		{name: "blocked review run", kind: ReactionKindReview, blocked: true, wantPark: "agent_blocked at In Progress under needs-human"},
 	}
 
 	for _, tt := range tests {
@@ -6451,9 +6457,10 @@ func TestHandleWorkerExit_TokenLimit(t *testing.T) {
 
 			ctx := context.Background()
 			store := openParkStore(t)
+			subject := buildReviewFingerprint(parkPassParams(store, nil).SCMAdapter.(*retrySlotSCM).reviewComments)
 			watched := tt.kind == ReactionKindReview || tt.queued == ReactionKindReview
 			if watched {
-				if err := store.UpsertReactionFingerprint(ctx, issueID, ReactionKindReview, "head-1"); err != nil {
+				if err := store.UpsertReactionFingerprint(ctx, issueID, ReactionKindReview, subject); err != nil {
 					t.Fatalf("UpsertReactionFingerprint: %v", err)
 				}
 			}
@@ -6468,9 +6475,13 @@ func TestHandleWorkerExit_TokenLimit(t *testing.T) {
 			state.Running[issueID].ReactionKind = tt.kind
 			reviewKey, wantAttempts := ReactionKey(issueID, ReactionKindReview), 1
 			state.ReactionAttempts[reviewKey] = 1
+			if tt.observed != "" || tt.blocked {
+				wantAttempts = 0
+			}
 			if tt.queued != "" {
 				state.RetryAttempts[issueID] = &RetryEntry{IssueID: issueID, ReactionKind: tt.queued}
-				wantAttempts = 0
+				state.QueuedWatches[reviewKey] = retrySlotReviewPending(issueID, retrySlotBaseTime())
+				state.QueuedWatches[reviewKey].fixUnstarted = true
 			}
 			now := retrySlotBaseTime()
 			clock := func() time.Time { return now }
@@ -6480,14 +6491,19 @@ func TestHandleWorkerExit_TokenLimit(t *testing.T) {
 			params.TerminalStates, params.HandoffParkingLabel = []string{"Done"}, "needs-human"
 			params.SCMAdapter, params.ReviewReactionConfigured = reconcile.SCMAdapter, true
 
-			HandleWorkerExit(state, WorkerResult{
+			result := WorkerResult{
 				IssueID:            issueID,
 				ExitKind:           WorkerExitError,
 				Error:              errTurnTokenLimit,
 				ObservedIssueState: tt.observed,
 				AgentAdapter:       "mock",
 				WorkspacePath:      wsPath,
-			}, params)
+				HandedOffComments:  map[string][]string{ReactionKindReview: {"900"}},
+			}
+			if tt.blocked {
+				result.ExitKind, result.Error, result.SoftStop, result.SoftStopReason = WorkerExitNormal, nil, true, string(workspace.StatusBlocked)
+			}
+			HandleWorkerExit(state, result, params)
 			state.TrackerOpsWg.Wait()
 
 			_, claimed := state.Claimed[issueID]
@@ -6510,8 +6526,8 @@ func TestHandleWorkerExit_TokenLimit(t *testing.T) {
 			}
 
 			fingerprint, dispatched, err := store.GetReactionFingerprint(ctx, issueID, ReactionKindReview)
-			if err != nil || fingerprint != "head-1" || dispatched {
-				t.Errorf("GetReactionFingerprint(%q) = %q, %v, %v, want %q, false, nil", ReactionKindReview, fingerprint, dispatched, err, "head-1")
+			if err != nil || fingerprint != subject || dispatched {
+				t.Errorf("GetReactionFingerprint(%q) = %q, %v, %v, want %q, false, nil", ReactionKindReview, fingerprint, dispatched, err, subject)
 			}
 			rows, err := store.ListParkedIssues(ctx)
 			if err != nil {
@@ -6520,13 +6536,27 @@ func TestHandleWorkerExit_TokenLimit(t *testing.T) {
 			clear(state.Parked)
 			PopulateParked(state, rows, discardLogger())
 
+			now = now.Add(2 * time.Minute)
 			ReconcileRunningIssues(state, reconcile)
 
+			if got := state.ReactionAttempts[reviewKey]; tt.queued != "" && got != 0 {
+				t.Errorf("ReactionAttempts[%q] after the dropped run = %d, want 0", reviewKey, got)
+			}
 			if got := pendingRow(t, state, issueID, ReactionKindReview).Wait; got != "parked" {
 				t.Fatalf("Wait under the park restored after a restart = %q, want %q", got, "parked")
 			}
 
 			unparkIssue(ctx, state, issueID, unparkTriggerLabelRemoved, store, discardLogger())
+			if tt.blocked {
+				state.Running[issueID] = &RunningEntry{}
+				now = now.Add(10 * time.Minute)
+				ReconcileRunningIssues(state, reconcile)
+				if retry := state.RetryAttempts[issueID]; retry != nil {
+					t.Fatalf("retry while a run is in flight = %q, want none", retry.ReactionKind)
+				}
+				delete(state.Running, issueID)
+				clear(state.FixEnds)
+			}
 			now = now.Add(10 * time.Minute)
 			ReconcileRunningIssues(state, reconcile)
 
@@ -6720,9 +6750,11 @@ func TestHandleWorkerExit_CIProvider_ReseedKeepsStandingEscalation(t *testing.T)
 	state := exitState(t, "CI-ISS-ESC", nil)
 	escalatedAt := time.Date(2026, 5, 1, 9, 0, 0, 123, time.UTC)
 	rkey := ReactionKey("CI-ISS-ESC", ReactionKindCI)
+	cancelled := false
 	state.PendingReactions[rkey] = &PendingReaction{
 		IssueID: "CI-ISS-ESC", Kind: ReactionKindCI,
 		EscalatedAt: escalatedAt, EscalationTrigger: EscalationTriggerTriage, EscalationSubject: "abc123",
+		Triage: &ReactionTriageRun{Done: make(chan struct{}), Cancel: func() { cancelled = true }},
 	}
 	params := defaultExitParams(t, store)
 	params.CIProvider = &ciProviderStubExit{}
@@ -6735,6 +6767,9 @@ func TestHandleWorkerExit_CIProvider_ReseedKeepsStandingEscalation(t *testing.T)
 	entry := state.PendingReactions[rkey]
 	if entry == nil || !entry.EscalatedAt.Equal(escalatedAt) || entry.EscalationTrigger != EscalationTriggerTriage || entry.EscalationSubject != "abc123" {
 		t.Errorf("PendingReactions[ci] after a reseeding exit = %+v, want the escalation at %v by %q about %q kept", entry, escalatedAt, EscalationTriggerTriage, "abc123")
+	}
+	if !cancelled {
+		t.Error("triage run of the replaced entry still running, want it cancelled")
 	}
 }
 
@@ -8533,123 +8568,56 @@ func TestHandleWorkerExit_LabelFixExit_ErrorStillRetries(t *testing.T) {
 	}
 }
 
-// TestHandleWorkerExit_ReactionExit_RearmsHeadWatches covers a reaction
-// continuation that runs while the issue reads as the handoff state, with no
-// in-progress state configured, so its exit takes neither the handoff path
-// nor keeps the claim. Its dispatch consumed the watch that fired it, so the
-// exit itself must seed the head watches again or a later conflict or CI
-// failure on the pushed head goes unnoticed.
-func TestHandleWorkerExit_ReactionExit_RearmsHeadWatches(t *testing.T) {
+func TestHandleWorkerExit_ReactionExit_Watches(t *testing.T) {
 	t.Parallel()
 
+	const id = "RX-1"
+	pr := ContinuationTarget{PRNumber: 7, Owner: "corp", Repo: "api", Branch: "feature/RX-1"}
 	tests := []struct {
-		name       string
-		kind       string
-		softStop   bool
-		stopReason string
+		name, kind, issueState, stopReason string
+		exit                               WorkerExitKind
+		filePR                             int
+		want                               []string
 	}{
-		{name: "merge-conflict continuation exits normally", kind: ReactionKindMergeConflict},
-		{name: "merge-conflict continuation asks for human review", kind: ReactionKindMergeConflict, softStop: true, stopReason: string(workspace.StatusNeedsHumanReview)},
-		{name: "ci continuation exits normally", kind: ReactionKindCI},
-		{name: "review continuation reports no change needed", kind: ReactionKindReview, softStop: true, stopReason: string(workspace.StatusNoChangeNeeded)},
+		{name: "rebase run exits normally", kind: ReactionKindMergeConflict, issueState: "queue-pr", exit: WorkerExitNormal, filePR: 7, want: []string{ReactionKindCI, ReactionKindReview, ReactionKindBotReview, ReactionKindMergeConflict, ReactionKindAutoMerge}},
+		{name: "review run cancelled with no retry", kind: ReactionKindReview, issueState: "queue-pr", exit: WorkerExitCancelled, filePR: 7, want: []string{ReactionKindReview}},
+		{name: "blocked rebase run", kind: ReactionKindMergeConflict, issueState: "queue-pr", exit: WorkerExitNormal, stopReason: string(workspace.StatusBlocked), filePR: 7, want: []string{ReactionKindMergeConflict}},
+		{name: "rebase run on a terminal issue", kind: ReactionKindMergeConflict, issueState: "done", exit: WorkerExitNormal, filePR: 7},
+		{name: "label review run", kind: ReactionKindLabelReview, issueState: "queue-pr", exit: WorkerExitNormal, filePR: 7},
+		{name: "cancelled rebase run that reported no pull request", kind: ReactionKindMergeConflict, issueState: "queue-pr", exit: WorkerExitCancelled, want: []string{ReactionKindMergeConflict}},
 	}
-
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
 			wsPath := t.TempDir()
-			writePRSCMMetadata(t, wsPath, 7, "corp", "api", "feature/RX-1", "beef")
+			writePRSCMMetadata(t, wsPath, tt.filePR, pr.Owner, pr.Repo, pr.Branch, "beef")
+			state := exitStateWithIssue(t, id, tt.issueState)
+			state.Running[id].ReactionKind, state.Running[id].Continuation = tt.kind, pr
+			params := defaultExitParams(t, &mockExitStore{})
+			params.TrackerAdapter, params.HandoffState, params.ActiveStates, params.TerminalStates = &mockTrackerAdapter{}, "queue-pr", []string{"queue"}, []string{"done"}
+			params.CIProvider, params.SCMAdapter = &ciProviderStubExit{}, &scmAdapterStubExit{}
+			params.ReviewReactionConfigured, params.BotReviewReactionConfigured, params.MergeConflictReactionConfigured, params.AutoMergeReactionConfigured = true, true, true, true
 
-			store := &mockExitStore{}
-			state := exitStateWithIssue(t, "RX-1", "queue-pr")
-			state.Running["RX-1"].ReactionKind = tt.kind
+			HandleWorkerExit(state, WorkerResult{IssueID: id, ExitKind: tt.exit, AgentAdapter: "mock", WorkspacePath: wsPath, SoftStop: tt.stopReason != "", SoftStopReason: tt.stopReason}, params)
+			state.TrackerOpsWg.Wait()
 
-			params := defaultExitParams(t, store)
-			params.TrackerAdapter = &mockTrackerAdapter{}
-			params.HandoffState = "queue-pr"
-			params.ActiveStates = []string{"queue"}
-			params.TerminalStates = []string{"done"}
-			params.CIProvider = &ciProviderStubExit{}
-			params.SCMAdapter = &scmAdapterStubExit{}
-			params.MergeConflictReactionConfigured = true
-			params.AutoMergeReactionConfigured = true
-
-			HandleWorkerExit(state, WorkerResult{
-				IssueID:        "RX-1",
-				Identifier:     "RX-1-ident",
-				ExitKind:       WorkerExitNormal,
-				SoftStop:       tt.softStop,
-				SoftStopReason: tt.stopReason,
-				AgentAdapter:   "mock",
-				WorkspacePath:  wsPath,
-			}, params)
-
-			if _, claimed := state.Claimed["RX-1"]; claimed {
-				t.Error("claim still held after a reaction exit in the handoff state; want released")
-			}
-			for _, kind := range []string{ReactionKindMergeConflict, ReactionKindCI, ReactionKindAutoMerge} {
-				pending, ok := state.PendingReactions[ReactionKey("RX-1", kind)]
-				if !ok {
-					t.Errorf("PendingReactions[RX-1:%s] absent after a %s exit; want the head watch seeded again", kind, tt.kind)
-					continue
+			var got []string
+			for _, pending := range state.PendingReactions {
+				got = append(got, pending.Kind)
+				if !pending.HeadRecordedAt.IsZero() {
+					t.Errorf("%s watch HeadRecordedAt = %v, want zero", pending.Kind, pending.HeadRecordedAt)
 				}
-				if pending.HeadRecordedAt != (time.Time{}) {
-					t.Errorf("PendingReactions[RX-1:%s].HeadRecordedAt = %v, want zero (a seeded watch records its own baseline)", kind, pending.HeadRecordedAt)
+				if data, ok := pending.KindData.(*MergeConflictReactionData); ok && (ContinuationTarget{PRNumber: data.PRNumber, Owner: data.Owner, Repo: data.Repo, Branch: data.Branch}) != pr {
+					t.Errorf("merge-conflict watch = %+v, want pull request %+v", *data, pr)
 				}
 			}
-		})
-	}
-}
-
-// TestHandleWorkerExit_ReactionExit_SeedsNoHeadWatch covers the exits of a
-// reaction continuation that must not re-arm the head watches: a blocked
-// stop, a terminal issue, and a read-only review.
-func TestHandleWorkerExit_ReactionExit_SeedsNoHeadWatch(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name       string
-		kind       string
-		issueState string
-		stopReason string
-	}{
-		{name: "blocked merge-conflict continuation", kind: ReactionKindMergeConflict, issueState: "queue-pr", stopReason: string(workspace.StatusBlocked)},
-		{name: "merge-conflict continuation on a terminal issue", kind: ReactionKindMergeConflict, issueState: "done"},
-		{name: "read-only label review", kind: ReactionKindLabelReview, issueState: "queue-pr"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			wsPath := t.TempDir()
-			writePRSCMMetadata(t, wsPath, 7, "corp", "api", "feature/RX-2", "beef")
-
-			store := &mockExitStore{}
-			state := exitStateWithIssue(t, "RX-2", tt.issueState)
-			state.Running["RX-2"].ReactionKind = tt.kind
-
-			params := defaultExitParams(t, store)
-			params.TrackerAdapter = &mockTrackerAdapter{}
-			params.HandoffState = "queue-pr"
-			params.ActiveStates = []string{"queue"}
-			params.TerminalStates = []string{"done"}
-			params.SCMAdapter = &scmAdapterStubExit{}
-			params.MergeConflictReactionConfigured = true
-
-			HandleWorkerExit(state, WorkerResult{
-				IssueID:        "RX-2",
-				Identifier:     "RX-2-ident",
-				ExitKind:       WorkerExitNormal,
-				SoftStop:       tt.stopReason != "",
-				SoftStopReason: tt.stopReason,
-				AgentAdapter:   "mock",
-				WorkspacePath:  wsPath,
-			}, params)
-
-			if _, ok := state.PendingReactions[ReactionKey("RX-2", ReactionKindMergeConflict)]; ok {
-				t.Errorf("PendingReactions[RX-2:merge-conflict] present after %s; want none", tt.name)
+			slices.Sort(got)
+			if want := slices.Sorted(slices.Values(tt.want)); !slices.Equal(got, want) {
+				t.Errorf("watched kinds = %q, want %q", got, want)
+			}
+			if _, claimed := state.Claimed[id]; claimed && tt.exit == WorkerExitNormal {
+				t.Error("claim held after a normal exit, want released")
 			}
 		})
 	}
@@ -10157,7 +10125,7 @@ func TestHandleWorkerExit_DeclaredRunLabelReviewPostureNoWarning(t *testing.T) {
 	}
 }
 
-func TestHandleWorkerExit_DeclaredRunSeedsReactionsReleasedOnTerminalReconcile(t *testing.T) {
+func TestHandleWorkerExit_DeclaredRunOnTerminalTargetSeedsNothing(t *testing.T) {
 	t.Parallel()
 
 	const issueID = "NC-SEED"
@@ -10173,6 +10141,7 @@ func TestHandleWorkerExit_DeclaredRunSeedsReactionsReleasedOnTerminalReconcile(t
 	params.TerminalStates = []string{"Done"}
 	params.SCMAdapter = &scmAdapterStubExit{}
 	params.AutoMergeReactionConfigured = true
+	state.ReactionAttempts[ReactionKey(issueID, ReactionKindReview)] = 1
 
 	HandleWorkerExit(state, WorkerResult{
 		IssueID:        issueID,
@@ -10184,16 +10153,8 @@ func TestHandleWorkerExit_DeclaredRunSeedsReactionsReleasedOnTerminalReconcile(t
 		WorkspacePath:  wsPath,
 	}, params)
 
-	rkey := ReactionKey(issueID, ReactionKindAutoMerge)
-	if _, ok := state.PendingReactions[rkey]; !ok {
-		t.Fatal("PendingReactions missing after a declared run with PR metadata reaching a terminal target")
-	}
-
-	releaseStore := &mockReconcileStore{}
-	releaseIssueRuntimeState(context.Background(), state, releaseStore, issueID, discardLogger())
-
-	if _, ok := state.PendingReactions[rkey]; ok {
-		t.Error("PendingReactions present after the terminal-issue release, want removed")
+	if len(state.PendingReactions) != 0 || len(state.ReactionAttempts) != 0 {
+		t.Errorf("PendingReactions, ReactionAttempts = %v, %v, want none", state.PendingReactions, state.ReactionAttempts)
 	}
 }
 
@@ -10831,6 +10792,7 @@ func TestHandleWorkerExit_StageHopCancelsPendingReactionsAndRetry(t *testing.T) 
 		f.state.PendingReactions[key] = &PendingReaction{IssueID: hopExitIssueID, Identifier: f.result.Identifier, Kind: kind, Attempt: 7}
 		f.state.ReactionAttempts[key] = 2
 	}
+	f.state.QueuedWatches[ReactionKey(hopExitIssueID, ReactionKindReview)], f.state.FixEnds[ReactionKey(hopExitIssueID, ReactionKindCI)] = &PendingReaction{IssueID: hopExitIssueID, Kind: ReactionKindReview}, fixEnd{}
 	ScheduleRetry(f.state, ScheduleRetryParams{
 		IssueID:      hopExitIssueID,
 		Identifier:   f.result.Identifier,
@@ -10848,8 +10810,8 @@ func TestHandleWorkerExit_StageHopCancelsPendingReactionsAndRetry(t *testing.T) 
 	if !slices.Equal(f.tracker.added, []string{hopExitTargetLabel}) {
 		t.Fatalf("AddLabel labels = %q, want [%q]: the exit must hop for the cancellation to apply", f.tracker.added, hopExitTargetLabel)
 	}
-	if len(f.state.PendingReactions) != 0 || len(f.state.ReactionAttempts) != 0 {
-		t.Errorf("PendingReactions, ReactionAttempts = %v, %v, want none: a hop releases the pending reactions and seeds no new one", f.state.PendingReactions, f.state.ReactionAttempts)
+	if len(f.state.PendingReactions) != 0 || len(f.state.ReactionAttempts) != 0 || len(f.state.QueuedWatches) != 0 || len(f.state.FixEnds) != 0 {
+		t.Errorf("PendingReactions, ReactionAttempts, QueuedWatches, FixEnds = %v, %v, %v, %v, want none: a hop releases the pending reactions and seeds no new one", f.state.PendingReactions, f.state.ReactionAttempts, f.state.QueuedWatches, f.state.FixEnds)
 	}
 	if _, ok := f.state.RetryAttempts[hopExitIssueID]; ok {
 		t.Error("RetryAttempts holds the queued incumbent after a made hop, want it cancelled")

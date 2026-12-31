@@ -2764,7 +2764,7 @@ func TestHandleIssueDetail_NextOutcomes(t *testing.T) {
 		{
 			name: "a park that holds reactions leaves their outcomes out",
 			snap: orchestrator.RuntimeSnapshotResult{
-				Parked: []orchestrator.SnapshotParkedEntry{{IssueID: "id-1", Identifier: "MT-1", Reason: "turn_token_limit", HoldsReactions: true}},
+				Parked: []orchestrator.SnapshotParkedEntry{{IssueID: "id-1", Identifier: "MT-1", Reason: "agent_blocked"}},
 				PendingReactions: []orchestrator.SnapshotPendingReaction{
 					{IssueID: "id-1", Identifier: "MT-1", Kind: orchestrator.ReactionKindCI, ConfigKey: "ci_failure"},
 					{IssueID: "id-1", Identifier: "MT-1", Kind: orchestrator.ReactionKindAutoMerge, ConfigKey: "auto_merge"},
@@ -2774,6 +2774,16 @@ func TestHandleIssueDetail_NextOutcomes(t *testing.T) {
 				{Condition: "When a check finds that the pull request meets its merge conditions", Text: "Auto-merge merges it with the squash strategy."},
 			},
 			wantWatchEnds: map[string]string{orchestrator.ReactionKindCI: "", orchestrator.ReactionKindAutoMerge: ""},
+		},
+		{
+			name: "a held fix leaves its outcome out",
+			snap: orchestrator.RuntimeSnapshotResult{PendingReactions: []orchestrator.SnapshotPendingReaction{
+				{IssueID: "id-1", Identifier: "MT-1", Kind: orchestrator.ReactionKindCI, ConfigKey: "ci_failure", Wait: "issue_state"},
+				{IssueID: "id-1", Identifier: "MT-1", Kind: orchestrator.ReactionKindMergeConflict, ConfigKey: "merge_conflict", Wait: "budget"},
+				{IssueID: "id-1", Identifier: "MT-1", Kind: orchestrator.ReactionKindAutoMerge, ConfigKey: "auto_merge"},
+			}},
+			wantNext:      []nextOutcomeResponse{{Condition: "When a check finds that the pull request meets its merge conditions", Text: "Auto-merge merges it with the squash strategy."}},
+			wantWatchEnds: map[string]string{orchestrator.ReactionKindCI: "", orchestrator.ReactionKindMergeConflict: "", orchestrator.ReactionKindAutoMerge: ""},
 		},
 	}
 

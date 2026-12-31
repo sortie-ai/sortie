@@ -16,6 +16,8 @@ const (
 	waitRetrySlot    = "retry_slot"
 	waitTriage       = "triage"
 	waitParked       = "parked"
+	waitIssueState   = "issue_state"
+	waitBudget       = "budget"
 )
 
 // requeueReaction returns entry to the pending set under key and records why
@@ -33,6 +35,67 @@ func requeueReaction(state *State, key string, entry *PendingReaction, wait stri
 	}
 	entry.Wait = wait
 	state.PendingReactions[key] = entry
+}
+
+// holdReaction needs PendingRetryAt and WatchRestartedAt set by the caller, and
+// Wait left as the previous check set it, which tells a new hold from a
+// continuing one.
+func holdReaction(state *State, key string, pending *PendingReaction, wait string, params ReconcileParams, now time.Time, log *slog.Logger) {
+	if pending.heldSince.IsZero() || !isHoldWait(pending.Wait) {
+		pending.heldSince = now
+	}
+	// The retention sweep may by then have removed the checkout that carries
+	// the pull request's branch.
+	if params.RetentionDays > 0 && now.Sub(pending.heldSince) > time.Duration(params.RetentionDays)*24*time.Hour {
+		cancelReactionTriage(pending)
+		forgetWatchCounts(state, key, pending.Kind, params)
+		log.Warn("reaction hold outlasted the workspace retention, dropping",
+			slog.String("reaction_kind", pending.Kind),
+			slog.String("wait", wait),
+			slog.Int("retention_days", params.RetentionDays),
+		)
+		return
+	}
+	requeueReaction(state, key, pending, wait)
+}
+
+// A spent comment budget outlives its watch, so that a watch seeded again cannot
+// reopen it over comments every turn already carried, or report them again. The
+// handed-off cache goes at any count, because the next check reloads it.
+func forgetWatchCounts(state *State, key, kind string, params ReconcileParams) {
+	switch kind {
+	case ReactionKindReview:
+		if state.ReactionAttempts[key] < params.ReviewConfig.MaxContinuationTurns {
+			delete(state.ReactionAttempts, key)
+		}
+		delete(state.ReactionHandedOffComments, key)
+	case ReactionKindBotReview:
+		if state.ReactionAttempts[key] < params.BotReviewConfig.MaxContinuationTurns {
+			delete(state.ReactionAttempts, key)
+			delete(state.ReactionReportedComments, key)
+		}
+		delete(state.ReactionHandedOffComments, key)
+	default:
+		delete(state.ReactionAttempts, key)
+	}
+}
+
+func isHoldWait(wait string) bool {
+	return wait == waitIssueState || wait == waitParked || wait == waitBudget
+}
+
+// An ended fix may have left its subject unfixed, so its mark stops deciding.
+// The wait that remains covers a run that may still push and a forge that does
+// not show a push yet.
+func markHolds(state *State, issueID, kind, subject string, marked bool, now time.Time) bool {
+	end, ended := state.FixEnds[ReactionKey(issueID, kind)]
+	if !ended {
+		return marked
+	}
+	if subject != end.subject {
+		return false
+	}
+	return state.Running[issueID] != nil || now.Sub(end.at) < recordingLag
 }
 
 // reactionWaits reports whether entry's next check is still in the future at
@@ -124,7 +187,7 @@ func pullRequestOf(entry *PendingReaction) pullRequestRef {
 // pull request entry watches, on the given try of its reaction.
 func continuationTargetOf(entry *PendingReaction, attempt int) ContinuationTarget {
 	pr := pullRequestOf(entry)
-	return ContinuationTarget{PRNumber: pr.Number, Owner: pr.Owner, Repo: pr.Repo, Attempt: attempt}
+	return ContinuationTarget{PRNumber: pr.Number, Owner: pr.Owner, Repo: pr.Repo, Branch: pr.Branch, Attempt: attempt}
 }
 
 // watchWindowStart returns when entry's watch window began: its last

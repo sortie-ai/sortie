@@ -51,7 +51,7 @@ func computeCIPendingDelay(base time.Duration, attempts int) time.Duration {
 // re-enqueued without making an API call, applying exponential backoff.
 // An entry's age is measured from the last head this process recorded,
 // falling back to the entry's creation time before any head is recorded, or
-// from the next check its last wait under a park set when that is later; past
+// from the window's last restart when that is later; past
 // params.CIWatchWindow the entry and its attempt counter are dropped and a
 // warning is logged, unless an escalation stands, which the window never ages
 // out. A zero or negative CIWatchWindow disables the bound.
@@ -219,14 +219,14 @@ func reconcileCIStatus(state *State, params ReconcileParams, log *slog.Logger, c
 			// unconditionally on this branch, so the local dispatched
 			// value needs no update here.
 			applyCIEpochTransition(state, params, pending, rkey, storedHead, status.HeadSHA, now, ctx, entryLog)
-		} else if dispatched && !pending.escalationStands() {
+		} else if !pending.escalationStands() && markHolds(state, pending.IssueID, ReactionKindCI, status.HeadSHA, dispatched, now) {
 			// A standing escalation reads the status of a dispatched head
 			// too: a triage escalation marks its head dispatched, and a
 			// passing re-run must still end it.
 			pending.PendingAttempts++
 			delay := computeCIPendingDelay(base, pending.PendingAttempts)
 			pending.PendingRetryAt = now.Add(delay)
-			entryLog.Debug("CI reaction already dispatched for this head, skipping",
+			entryLog.Debug("CI reaction not acting on this head, skipping",
 				slog.String("head_sha", status.HeadSHA),
 			)
 			requeueReaction(state, key, pending, waitPollInterval)
@@ -298,13 +298,13 @@ func reconcileCIStatus(state *State, params ReconcileParams, log *slog.Logger, c
 				continue
 			}
 
-			if parkHoldsReactions(state, pending.IssueID) {
-				logParkDeferral(entryLog, ReactionKindCI)
+			if wait, held := reactionHold(state, pending.IssueID); held {
+				logHoldDeferral(entryLog, ReactionKindCI, wait)
 				pending.PendingAttempts++
 				delay := computeCIPendingDelay(base, pending.PendingAttempts)
 				pending.PendingRetryAt = now.Add(delay)
 				pending.WatchRestartedAt = pending.PendingRetryAt
-				requeueReaction(state, key, pending, waitParked)
+				holdReaction(state, key, pending, wait, params, now, entryLog)
 				continue
 			}
 
@@ -540,7 +540,7 @@ func handleCIFailure(
 
 		IssueIdentity: pending.IssueIdentity,
 		Trigger:       triggerCIFix,
-	}, params.OnRetryFire, now)
+	}, params.OnRetryFire, now, pending)
 	metrics.IncRetries(triggerCIFix)
 
 	log.Info("CI failure detected, scheduling CI fix dispatch",

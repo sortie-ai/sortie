@@ -76,15 +76,7 @@ func reconcileReviewComments(state *State, params ReconcileParams, log *slog.Log
 
 		dropWatch := func() {
 			cancelReactionTriage(pending)
-			// A spent counter outlives the drop: an entry re-seeded by
-			// another kind's worker exit would otherwise open a fresh
-			// budget over comments every turn already carried. The
-			// handed-off cache key goes at any counter value because the
-			// stored rows are the record and the next check reloads them.
-			if state.ReactionAttempts[rkey] < params.ReviewConfig.MaxContinuationTurns {
-				delete(state.ReactionAttempts, rkey)
-			}
-			delete(state.ReactionHandedOffComments, rkey)
+			forgetWatchCounts(state, rkey, ReactionKindReview, params)
 		}
 		dropWindowElapsed := func() {
 			dropWatch()
@@ -269,11 +261,11 @@ func reconcileReviewComments(state *State, params ReconcileParams, log *slog.Log
 			entryLog.Warn("failed to get review reaction fingerprint, proceeding without dedup",
 				slog.Any("error", fpErr),
 			)
-		} else if storedFP == fingerprint && dispatched {
+		} else if markHolds(state, pending.IssueID, ReactionKindReview, fingerprint, storedFP == fingerprint && dispatched, now) {
 			pending.PendingRetryAt = now.Add(pollInterval)
 			pending.LastCheck = commentReactionCheck(now, len(actionable), 0)
 			requeueReaction(state, key, pending, waitPollInterval)
-			entryLog.Debug("review comments already dispatched for this fingerprint")
+			entryLog.Debug("not acting on review comments for this fingerprint")
 			continue
 		}
 
@@ -299,11 +291,11 @@ func reconcileReviewComments(state *State, params ReconcileParams, log *slog.Log
 			continue
 		}
 
-		if parkHoldsReactions(state, pending.IssueID) {
-			logParkDeferral(entryLog, ReactionKindReview)
+		if wait, held := reactionHold(state, pending.IssueID); held {
+			logHoldDeferral(entryLog, ReactionKindReview, wait)
 			pending.PendingRetryAt = now.Add(pollInterval)
 			pending.WatchRestartedAt = pending.PendingRetryAt
-			requeueReaction(state, key, pending, waitParked)
+			holdReaction(state, key, pending, wait, params, now, entryLog)
 			continue
 		}
 
@@ -378,7 +370,7 @@ func reconcileReviewComments(state *State, params ReconcileParams, log *slog.Log
 			Logger:              entryLog,
 
 			IssueIdentity: pending.IssueIdentity,
-		}, params.OnRetryFire, now)
+		}, params.OnRetryFire, now, pending)
 
 		state.ReactionAttempts[rkey]++
 
