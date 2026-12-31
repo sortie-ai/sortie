@@ -34,6 +34,7 @@ export interface RunMessage {
 export type StreamMessage =
   | { kind: "status"; status: StreamStatus }
   | { kind: "change"; revision: string }
+  | { kind: "ended" }
   | RunMessage;
 
 /** Tab to worker: the run the tab's session view shows while the tab is visible, else null. */
@@ -41,6 +42,9 @@ export interface ShowMessage {
   kind: "show";
   dispatchId: string | null;
 }
+
+/** Everything a tab sends the worker; one `stop` stops the stream of every tab. */
+export type TabMessage = ShowMessage | { kind: "start" } | { kind: "stop" };
 
 /** The most events a run log holds; mirrors the server's retained-event count bound. */
 export const RUN_EVENT_LIMIT = 1_000;
@@ -116,9 +120,10 @@ function frameOf<T>(event: Event): T {
   return JSON.parse((event as MessageEvent<string>).data) as T;
 }
 
-/** One `EventSource` that reopens with a doubling delay and is dropped after 45 s without an event; `post` gets at most one `RunMessage` per run every `RUN_FLUSH_MS`. `watch` reopens the connection only when it changes the runs the URL names; `snapshot` returns what a watched run holds so a new receiver starts from it. */
+/** Opens nothing until `start`; `stop` forgets the events of every run but not which runs are watched. Posts `ended` when the connection fails, goes silent, or is stopped. Once started, one `EventSource` that reopens with a doubling delay and is dropped after 45 s without an event; `post` gets at most one `RunMessage` per run every `RUN_FLUSH_MS`. `watch` reopens the connection only when it changes the runs the URL names; `snapshot` returns what a watched run holds so a new receiver starts from it. */
 export function createStream(post: (m: StreamMessage) => void): {
-  open(): void;
+  start(): void;
+  stop(): void;
   watch(dispatchIds: readonly string[]): void;
   snapshot(dispatchId: string): RunMessage | undefined;
 } {
@@ -126,11 +131,15 @@ export function createStream(post: (m: StreamMessage) => void): {
   const queued = new Map<string, RunMessage>();
   const flushTimers = new Map<string, ReturnType<typeof setTimeout>>();
   let delayMs = INITIAL_DELAY_MS;
+  let status: StreamStatus = "closed";
   let source: EventSource | undefined;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
   let reopenTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const postStatus = (status: StreamStatus) => post({ kind: "status", status });
+  const postStatus = (next: StreamStatus) => {
+    status = next;
+    post({ kind: "status", status });
+  };
 
   const urlRuns = () =>
     [...runs].filter(([, log]) => !log.ended && !log.notRetained).slice(0, MAX_RUN_SUBSCRIPTIONS);
@@ -152,6 +161,7 @@ export function createStream(post: (m: StreamMessage) => void): {
   const reopenLater = () => {
     stopIdle();
     postStatus("closed");
+    post({ kind: "ended" });
     clearTimeout(reopenTimer);
     reopenTimer = setTimeout(() => {
       reopenTimer = undefined;
@@ -288,7 +298,36 @@ export function createStream(post: (m: StreamMessage) => void): {
         return;
       }
       postStatus("connecting");
+      post({ kind: "ended" });
     };
+  }
+
+  function start(): void {
+    if (source === undefined) {
+      open();
+    } else {
+      postStatus(status);
+    }
+  }
+
+  function stop(): void {
+    if (source === undefined) {
+      return;
+    }
+    source.close();
+    source = undefined;
+    stopIdle();
+    clearTimeout(reopenTimer);
+    reopenTimer = undefined;
+    delayMs = INITIAL_DELAY_MS;
+    for (const id of runs.keys()) {
+      clearTimeout(flushTimers.get(id));
+      runs.set(id, emptyRunLog());
+    }
+    flushTimers.clear();
+    queued.clear();
+    postStatus("closed");
+    post({ kind: "ended" });
   }
 
   function watch(dispatchIds: readonly string[]): void {
@@ -322,5 +361,5 @@ export function createStream(post: (m: StreamMessage) => void): {
         };
   }
 
-  return { open, watch, snapshot };
+  return { start, stop, watch, snapshot };
 }

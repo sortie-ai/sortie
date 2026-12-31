@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -464,5 +465,164 @@ func TestGateStateChanges(t *testing.T) {
 	}
 	if got := untouched.readCount(); got != 0 {
 		t.Errorf("state reads for cross-origin requests = %d, want 0", got)
+	}
+}
+
+func accessTrustNetwork(parts *identityParts) {
+	parts.settings.TrustNetwork = true
+}
+
+func TestAccessSetupMemberOfUnauthorized(t *testing.T) {
+	t.Parallel()
+
+	fresh := storage.AuthState{Mode: storage.AuthModeOff}
+	on := storage.AuthState{Mode: storage.AuthModeOn, HasAdministrator: true}
+	administered := storage.AuthState{Mode: storage.AuthModeOff, HasAdministrator: true}
+	legacy := storage.AuthState{Mode: storage.AuthModeOff, LegacyTrust: true}
+	const unknownToken = "sortie_sa_0123456789abcdef0123456789abcdef01234567dce7f282"
+
+	tests := []struct {
+		name        string
+		state       storage.AuthState
+		hostSocket  bool
+		staleCookie bool
+		token       string
+		wantSetup   string
+	}{
+		{name: "setup needed with a host socket", state: fresh, hostSocket: true, wantSetup: "command"},
+		{name: "setup needed with a host socket and a stale cookie", state: fresh, hostSocket: true, staleCookie: true, wantSetup: "command"},
+		{name: "setup needed without a host socket", state: fresh, wantSetup: "file"},
+		{name: "setup needed without a host socket and a stale cookie", state: fresh, staleCookie: true, wantSetup: "file"},
+		{name: "mode on", state: on, hostSocket: true},
+		{name: "mode on with a stale cookie", state: on, hostSocket: true, staleCookie: true},
+		{name: "mode off with an administrator", state: administered, hostSocket: true},
+		{name: "mode off with an administrator and a stale cookie", state: administered, hostSocket: true, staleCookie: true},
+		{name: "legacy marker and a stale cookie", state: legacy, hostSocket: true, staleCookie: true},
+		{name: "token that is not valid on a store that needs setup", state: fresh, hostSocket: true, token: unknownToken},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			srv := gateServer(&stubStates{state: tt.state}, auth.Settings{})
+			srv.accounts = auth.NewAccounts(srv.chain, nil, nil, auth.AccountSettings{HostSocket: tt.hostSocket})
+			wantMembers := []string{"code", "message"}
+			if tt.wantSetup != "" {
+				wantMembers = append(wantMembers, "setup")
+				assertRefused(t, srv.Handler(), routeRequest(t, srv, "GET /metrics", foreignHost, loopbackPeer), http.StatusForbidden, "host_not_allowed")
+			}
+			var cookies []*http.Cookie
+			if tt.staleCookie {
+				cookies = append(cookies, &http.Cookie{Name: identityCookieKey, Value: "gone"})
+			}
+			r := identityRequest(t, "GET /api/v1/state", "", cookies...)
+			if tt.token != "" {
+				r.Header.Set("Authorization", "Bearer "+tt.token)
+			}
+
+			rec := serveRequest(srv.Handler(), r)
+
+			var body map[string]map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("GET /api/v1/state = %q, decode: %v", rec.Body, err)
+			}
+			if got := body["error"]["code"]; rec.Code != http.StatusUnauthorized || got != "authentication_required" {
+				t.Errorf("GET /api/v1/state = %d %q, want %d authentication_required", rec.Code, rec.Body, http.StatusUnauthorized)
+			}
+			if got := slices.Sorted(maps.Keys(body["error"])); len(body) != 1 || !slices.Equal(got, wantMembers) {
+				t.Errorf("GET /api/v1/state = %q, want only an error with the members %q", rec.Body, wantMembers)
+			}
+			if got, _ := body["error"]["setup"].(string); got != tt.wantSetup {
+				t.Errorf("GET /api/v1/state setup = %q, want %q", got, tt.wantSetup)
+			}
+			if tt.staleCookie {
+				identityAssertCookie(t, identityCookie(t, rec), identityCookieKey, false, true)
+			}
+		})
+	}
+}
+
+func TestAccessCallerOnState(t *testing.T) {
+	t.Parallel()
+
+	const unbound = "nemo.unbound"
+	f := identitySeeded(t, slog.New(slog.DiscardHandler))
+	admin := f.session(t, "admin", identityAdminID, "password", time.Now())
+	f.user(t, "olga")
+	viewer := f.session(t, "viewer", "id-olga", "password", time.Now())
+	identityMust(t, f.store.CreatePrincipal(t.Context(), storage.Principal{ID: "id-unbound", Kind: storage.PrincipalUser, Name: unbound}, "", nil, time.Now(), storage.Attribution{Actor: identityAdminID}))
+	withoutRole := f.session(t, "unbound", "id-unbound", "password", time.Now())
+	rec := f.call(t, "POST /api/v1/service-accounts", identityBody("name", "ci-bot", "role", "admin"), http.StatusCreated, "", admin)
+	var account serviceAccountResponse
+	identityMust(t, json.Unmarshal(rec.Body.Bytes(), &account))
+	rec = f.call(t, "POST "+identityTokens(account.ID), identityBody("name", "ci", "role", "operator"), http.StatusCreated, "", admin)
+	var capped issuedAPITokenResponse
+	identityMust(t, json.Unmarshal(rec.Body.Bytes(), &capped))
+	trusting := identityNewStore(t, slog.New(slog.DiscardHandler), accessTrustNetwork)
+
+	tests := []struct {
+		name    string
+		handler http.Handler
+		request *http.Request
+		want    map[string]any
+	}{
+		{"administrator", f.handler, identityRequest(t, "GET /api/v1/state", "", admin), map[string]any{"user_name": identityAdminName, "role": "admin"}},
+		{"viewer", f.handler, identityRequest(t, "GET /api/v1/state", "", viewer), map[string]any{"user_name": "olga", "role": "viewer"}},
+		{"capped service account token", f.handler, identityBearerRequest(t, "GET /api/v1/state", capped.Token), map[string]any{"user_name": nil, "role": "operator"}},
+		{"network", trusting.handler, identityRequest(t, "GET /api/v1/state", ""), map[string]any{"user_name": nil, "role": "operator"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			rec := serveRequest(tt.handler, tt.request)
+
+			var body struct {
+				Caller map[string]any `json:"caller"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || rec.Code != http.StatusOK {
+				t.Fatalf("GET /api/v1/state = %d %q (decode: %v), want %d", rec.Code, rec.Body, err, http.StatusOK)
+			}
+			if !maps.Equal(body.Caller, tt.want) {
+				t.Errorf("GET /api/v1/state caller = %v, want %v", body.Caller, tt.want)
+			}
+		})
+	}
+
+	t.Run("user without a role binding", func(t *testing.T) {
+		t.Parallel()
+
+		rec := f.call(t, "GET /api/v1/state", "", http.StatusForbidden, "insufficient_role", withoutRole)
+
+		if got := rec.Body.String(); strings.Contains(got, unbound) {
+			t.Errorf("GET /api/v1/state without a role = %q, want no %q", got, unbound)
+		}
+	})
+}
+
+func TestAccessStateServedToNetworkWhileStoreReadsFail(t *testing.T) {
+	t.Parallel()
+
+	f := identitySeeded(t, slog.New(slog.DiscardHandler), accessTrustNetwork)
+	identityMust(t, f.store.SetAuthMode(t.Context(), storage.AuthModeOff, time.Now(), storage.Attribution{Actor: identityAdminID}))
+	identityMust(t, f.chain.KeepStartState(t.Context()))
+	identityMust(t, f.reads.Close())
+	if _, err := f.reads.GetAuthState(t.Context()); err == nil {
+		t.Fatal("GetAuthState on the closed store = nil error, want a failed read")
+	}
+	if _, _, err := f.reads.GetPrincipal(t.Context(), identityAdminID); err == nil {
+		t.Fatal("GetPrincipal on the closed store = nil error, want a failed read")
+	}
+
+	rec := f.call(t, "GET /api/v1/state", "", http.StatusOK, "")
+
+	var body stateResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("GET /api/v1/state = %q, decode: %v", rec.Body, err)
+	}
+	if got := body.SignInRemedy; got == nil || *got != "stopped_auth_on" {
+		t.Errorf("GET /api/v1/state = %q, want sign_in_remedy %q", rec.Body, "stopped_auth_on")
 	}
 }

@@ -16,6 +16,12 @@ const (
 	automaticHeader = "Sortie-Automatic"
 )
 
+// The values of the setup member of an error.
+const (
+	setupByCommand = "command"
+	setupByFile    = "file"
+)
+
 const insecureTransportMessage = `This request carries a credential, and Sortie cannot tell that it was sent over HTTPS, so Sortie did not use it. Use an https:// address, or localhost on the machine that runs Sortie. When a proxy serves HTTPS in front of Sortie, the operator has to add the address range of its network to server.trusted_proxies, and the proxy has to send X-Forwarded-Proto: https. The Sortie log says what to change, in the record "credential refused over insecure transport".`
 
 // credentialExchangeKinds names the kind of credential that a POST to a route
@@ -109,12 +115,23 @@ func refusalOf(err error) (answer refusal, refused bool) {
 
 func (s *Server) refuseUnresolved(w http.ResponseWriter, r *http.Request, err error) {
 	if answer, refused := refusalOf(err); refused {
-		s.refuse(w, r, answer.status, answer.code, answer.message)
+		detail := errorDetail{Code: answer.code, Message: answer.message}
+		if errors.Is(err, auth.ErrSetupIncomplete) {
+			detail.Setup = setupByFile
+			if s.setupByCommand() {
+				detail.Setup = setupByCommand
+			}
+		}
+		s.refuseWith(w, r, answer.status, detail)
 		return
 	}
 	s.logUnreadableState(r, err)
 	writeErrorJSON(w, s.requestLogger(r), http.StatusServiceUnavailable, "authentication_unavailable",
 		"Sortie could not read its authentication state, so it did not serve the request.")
+}
+
+func (s *Server) setupByCommand() bool {
+	return s.accounts != nil && s.accounts.SetupByCommand()
 }
 
 func (s *Server) logUnreadableState(r *http.Request, err error) {
@@ -127,6 +144,12 @@ func (s *Server) logUnreadableState(r *http.Request, err error) {
 
 // refuse answers a request that the caller may not make.
 func (s *Server) refuse(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+	s.refuseWith(w, r, status, errorDetail{Code: code, Message: message})
+}
+
+// refuseWith is [Server.refuse] for an answer that carries more than a code and
+// a message. The log record names the code alone.
+func (s *Server) refuseWith(w http.ResponseWriter, r *http.Request, status int, detail errorDetail) {
 	if status == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="sortie"`)
 	}
@@ -135,10 +158,10 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, status int, code
 		slog.String("method", r.Method),
 		slog.String("path", r.URL.Path),
 		slog.Int("status", status),
-		slog.String("code", code),
+		slog.String("code", detail.Code),
 		slog.String("remote_addr", r.RemoteAddr),
 	)
-	writeErrorJSON(w, logger, status, code, message)
+	writeJSON(w, logger, status, errorResponse{Error: detail})
 }
 
 func roleRefusal(access auth.Access) string {

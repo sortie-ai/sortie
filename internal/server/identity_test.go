@@ -1041,3 +1041,174 @@ func TestIdentityOriginRequired(t *testing.T) {
 	rec := f.expect(t, unnamed("POST /api/v1/refresh", "", stale), http.StatusUnauthorized, "authentication_required")
 	identityAssertCookie(t, identityCookie(t, rec), identityCookieKey, false, true)
 }
+
+func identityDebugLogger() (*identityLog, *slog.Logger) {
+	logs := &identityLog{}
+	return logs, slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+}
+
+func identityAssertUnlogged(t *testing.T, logs *identityLog, record string, names ...string) {
+	t.Helper()
+	logged := logs.String()
+	if !strings.Contains(logged, record) {
+		t.Fatalf("captured log holds no %q: %s", record, logged)
+	}
+	for _, name := range names {
+		if strings.Contains(logged, name) {
+			t.Errorf("log holds the user name %q: %s", name, logged)
+		}
+	}
+}
+
+func identityAuditCount(t *testing.T, db *sql.DB) int {
+	t.Helper()
+	var count int
+	identityMust(t, db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM audit_events").Scan(&count))
+	return count
+}
+
+func identityNamedUser(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	var body struct {
+		Error struct {
+			UserName string `json:"user_name"`
+		} `json:"error"`
+	}
+	identityMust(t, json.Unmarshal(rec.Body.Bytes(), &body))
+	return body.Error.UserName
+}
+
+func TestIdentityRefusedLinkPasswordSpendsNothing(t *testing.T) {
+	t.Parallel()
+
+	const name = "qx.marmaduke-7f3"
+	for _, kind := range []string{"invite", "reset"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+
+			logs, logger := identityDebugLogger()
+			f := identitySeeded(t, logger)
+			admin := f.session(t, "admin", identityAdminID, "password", time.Now())
+			id := f.createUser(t, admin, name)
+			if kind == "reset" {
+				f.exchange(t, f.link(t, admin, id, "invite"), identityPassword, http.StatusNoContent, "")
+			}
+			link := f.link(t, admin, id, kind)
+			db, err := sql.Open("sqlite", f.path)
+			identityMust(t, err)
+			t.Cleanup(func() { _ = db.Close() })
+			before := identityAuditCount(t, db)
+
+			for _, password := range []string{"", "fourteen chars"} {
+				rec := f.exchange(t, link, password, http.StatusBadRequest, "invalid_password_length")
+
+				if got := identityNamedUser(t, rec); got != name {
+					t.Errorf("exchange(%s, %q) user_name = %q, want %q", kind, password, got, name)
+				}
+				if got := rec.Header().Values("Set-Cookie"); got != nil {
+					t.Errorf("exchange(%s, %q) Set-Cookie = %q, want none", kind, password, got)
+				}
+				if got := identityAuditCount(t, db); got != before {
+					t.Errorf("audit events after exchange(%s, %q) = %d, want %d", kind, password, got, before)
+				}
+			}
+
+			identityCookie(t, f.exchange(t, link, identityPassword, http.StatusNoContent, ""))
+			if got := identityAuditCount(t, db); got <= before {
+				t.Errorf("audit events after exchange(%s, good password) = %d, want more than %d", kind, got, before)
+			}
+			identityAssertUnlogged(t, logs, "code=invalid_password_length", name)
+		})
+	}
+}
+
+func TestIdentityDeadLinksAnswerAlike(t *testing.T) {
+	t.Parallel()
+
+	logs, logger := identityDebugLogger()
+	f := identitySeeded(t, logger)
+	admin := f.session(t, "admin", identityAdminID, "password", time.Now())
+	names := []string{"qx.used-7f3", "qx.replaced-7f3", "qx.expired-7f3", "qx.disabled-7f3"}
+
+	usedID := f.createUser(t, admin, names[0])
+	used := f.link(t, admin, usedID, "invite")
+	f.exchange(t, used, identityPassword, http.StatusNoContent, "")
+	replacedID := f.createUser(t, admin, names[1])
+	replaced := f.link(t, admin, replacedID, "invite")
+	f.link(t, admin, replacedID, "invite")
+	f.token(t, storage.PurposeInvite, "expired-link", f.createUser(t, admin, names[2]), time.Now().Add(-time.Hour))
+	disabledID := f.createUser(t, admin, names[3])
+	disabled := f.link(t, admin, disabledID, "invite")
+	f.call(t, "POST /api/v1/users/"+disabledID+"/disable", "", http.StatusNoContent, "", admin)
+
+	var want string
+	for _, tt := range []struct{ state, link string }{
+		{"made-up", "made-up"},
+		{"used", used},
+		{"replaced", replaced},
+		{"expired", "expired-link"},
+		{"disabled user", disabled},
+	} {
+		rec := f.exchange(t, tt.link, "", http.StatusUnauthorized, "link_not_valid")
+
+		want = cmp.Or(want, identityDump(rec))
+		if got := identityDump(rec); got != want {
+			t.Errorf("exchange(%s link) = %s, want %s", tt.state, got, want)
+		}
+		for _, leak := range append([]string{`"user_name"`}, names...) {
+			if strings.Contains(rec.Body.String(), leak) {
+				t.Errorf("exchange(%s link) = %q, want no %q", tt.state, rec.Body, leak)
+			}
+		}
+	}
+	identityAssertUnlogged(t, logs, "code=link_not_valid", names...)
+}
+
+func TestIdentitySetupLinkNamesNoUser(t *testing.T) {
+	t.Parallel()
+
+	f := identityNewStore(t, slog.New(slog.DiscardHandler))
+	f.token(t, storage.PurposeSetup, "setup-token", "", time.Time{})
+
+	rec := f.exchange(t, "setup-token", "", http.StatusBadRequest, "invalid_user_name")
+
+	if strings.Contains(rec.Body.String(), `"user_name"`) {
+		t.Errorf("exchange(setup, %q) = %q, want no user_name member", "", rec.Body)
+	}
+}
+
+func TestIdentityRefusedRequestNamesNoUser(t *testing.T) {
+	t.Parallel()
+
+	const name = "qx.persimmon-9d1"
+	logs, logger := identityDebugLogger()
+	f := identitySeeded(t, logger)
+	admin := f.session(t, "admin", identityAdminID, "password", time.Now())
+	link := f.link(t, admin, f.createUser(t, admin, name), "invite")
+	const route = "POST /api/v1/auth/exchange"
+	body := identityBody("token", link, "password", "")
+	crossOrigin := identityRequest(t, route, body)
+	crossOrigin.Header.Set("Sec-Fetch-Site", "cross-site")
+	crossOrigin.Header.Set("Origin", "https://elsewhere.example.com")
+
+	for _, tt := range []struct {
+		from, code, record string
+		request            *http.Request
+	}{
+		{"plain HTTP to a host name", "insecure_transport", "code=insecure_transport", identityPublicRequest(t, route, body)},
+		{"another origin", "cross_origin_request_rejected", "cross-origin request rejected", crossOrigin},
+	} {
+		rec := f.expect(t, tt.request, http.StatusForbidden, tt.code)
+
+		if got := identityDump(rec); strings.Contains(got, name) {
+			t.Errorf("exchange from %s = %s, want no %q", tt.from, got, name)
+		}
+		identityAssertUnlogged(t, logs, tt.record, name)
+	}
+
+	rec := f.exchange(t, link, "", http.StatusBadRequest, "invalid_password_length")
+	if got := identityNamedUser(t, rec); got != name {
+		t.Errorf("exchange over an admitted transport user_name = %q, want %q", got, name)
+	}
+	identityAssertUnlogged(t, logs, "code=invalid_password_length", name)
+}

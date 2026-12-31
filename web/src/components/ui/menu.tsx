@@ -89,7 +89,7 @@ export function MenuRadioItem({ value, onClick, closeOnClick, children }: MenuRa
       value={value}
       onClick={onClick}
       closeOnClick={closeOnClick}
-      className="grid cursor-default grid-cols-[var(--size-icon)_1fr] items-center gap-xs px-sm py-xs text-body-md outline-hidden select-none data-highlighted:bg-item-hover active:bg-item-selected"
+      className="grid cursor-default grid-cols-[var(--size-icon)_1fr] items-center gap-xs px-sm py-xs text-body-md outline-hidden select-none data-highlighted:bg-item-hover data-highlighted:active:bg-item-selected"
     >
       <BaseMenu.RadioItemIndicator className="col-start-1 flex text-ink-muted">
         <CheckIcon strokeWidth={2.5} />
@@ -97,4 +97,24 @@ export function MenuRadioItem({ value, onClick, closeOnClick, children }: MenuRa
       <span className="col-start-2 flex items-center gap-xs">{children}</span>
     </BaseMenu.RadioItem>
   );
+}
+
+export interface MenuItemProps {
+  onClick: () => void;
+  children: ReactNode;
+}
+
+export function MenuItem({ onClick, children }: MenuItemProps) {
+  return (
+    <BaseMenu.Item
+      onClick={onClick}
+      className="flex cursor-default items-center px-sm py-xs text-body-md outline-hidden select-none data-highlighted:bg-item-hover data-highlighted:active:bg-item-selected"
+    >
+      {children}
+    </BaseMenu.Item>
+  );
+}
+
+export function MenuSeparator() {
+  return <div role="separator" className="my-xxs h-px bg-line" />;
 }

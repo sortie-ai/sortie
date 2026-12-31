@@ -17,6 +17,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Scripts, CI jobs, and tools such as Prometheus can now use Sortie with an API token of their own, which an administrator issues for a service account through `sortie admin` or the API, can limit to a role, and can revoke at any time. ([#1505](https://github.com/sortie-ai/sortie/issues/1505))
 - Sign-in and API tokens work from other computers over HTTPS, which Sortie can serve itself with the certificate in `server.tls` or get from a proxy you list in `server.trusted_proxies`. ([#1506](https://github.com/sortie-ai/sortie/issues/1506))
 - You can now require sign-in for Sortie and still let monitoring tools such as Prometheus collect its metrics without an API token, by setting `server.metrics_anonymous: true`. ([#1507](https://github.com/sortie-ai/sortie/issues/1507))
+- You can now sign in and out of the dashboard, set your password from an invite or reset link, and create the first administrator of a new installation on a setup screen. ([#1758](https://github.com/sortie-ai/sortie/issues/1758))
+- The dashboard now warns you on every page while it is open to other computers without sign-in, until you dismiss the warning, and shows how to turn sign-in on. ([#1758](https://github.com/sortie-ai/sortie/issues/1758))
 
 ### Changed
 
@@ -26,6 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `Retry now` and `Check now` on the dashboard, and the same requests through the API, now fail with an error when Sortie cannot write to its database, instead of going ahead with no record of the request. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
 - On Linux and macOS, only the account that runs Sortie can now read a new database file, and Sortie warns at start when other accounts can read an existing one. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
 - Two copies of Sortie can no longer run on the same database, which used to lose run history and start the same issue twice. Give each project its own database with `db_path`, and stop the old version before you start the new one. ([#1504](https://github.com/sortie-ai/sortie/issues/1504))
+- The usage meters on Overview now turn the warning color when you are near a limit, not only when a meter is full. ([#1758](https://github.com/sortie-ai/sortie/issues/1758))
 
 ### Removed
 

@@ -30,6 +30,11 @@ var (
 	ErrNoLinkAddress  = errors.New("no address serves a setup link")
 )
 
+// SetupByCommand reports whether sortie admin reaches this process.
+func (a *Accounts) SetupByCommand() bool {
+	return a.settings.HostSocket
+}
+
 // StartSetup replaces the setup token with chosen, or with a random one when
 // chosen is empty, writes it to the setup file, and returns its link. The link
 // is empty when the store takes no setup token at a start. Call it only with a

@@ -117,6 +117,16 @@ var (
 	ErrTokenNotFound = storage.ErrUnknownToken
 )
 
+// RefusedPasswordError refuses the password of an exchange and names the user
+// of the link, which stays usable.
+type RefusedPasswordError struct{ UserName string }
+
+// Error leaves the name out, so that logging the error cannot record it.
+func (e *RefusedPasswordError) Error() string { return ErrPasswordLength.Error() }
+
+// Unwrap returns [ErrPasswordLength].
+func (e *RefusedPasswordError) Unwrap() error { return ErrPasswordLength }
+
 type principalKind struct {
 	stored   string
 	noun     string
@@ -269,8 +279,9 @@ func (a *Accounts) takeSlot(ctx context.Context) (release func(), err error) {
 // starts a session in place of previousSession. A setup token creates the first
 // administrator under name, and the other links take no name. It returns
 // ErrLinkNotValid, ErrUserName, ErrUserNameTaken, ErrUnexpectedName,
-// ErrPasswordLength, ErrHashingBusy, ErrSessionNotStarted, or a store error.
-// After ErrSessionNotStarted the password is set and the link is spent.
+// ErrPasswordLength, which for an invite or a reset is a
+// *[RefusedPasswordError], ErrHashingBusy, ErrSessionNotStarted, or a store
+// error. After ErrSessionNotStarted the password is set and the link is spent.
 func (a *Accounts) Exchange(ctx context.Context, token, name, password, previousSession string) (sessionID string, err error) {
 	tokenHash := sha256.Sum256([]byte(token))
 	// Looked up first, so that a made-up token costs no hash and no slot.
@@ -286,7 +297,10 @@ func (a *Accounts) Exchange(ctx context.Context, token, name, password, previous
 		return "", err
 	}
 	if err := checkNewPassword(password); err != nil {
-		return "", err
+		if isSetup {
+			return "", err
+		}
+		return "", a.refuseLinkPassword(ctx, stored.PrincipalID)
 	}
 	encoded, err := a.hashInSlot(ctx, password)
 	if err != nil {
@@ -310,6 +324,33 @@ func (a *Accounts) Exchange(ctx context.Context, token, name, password, previous
 		return "", fmt.Errorf("%w: %w", ErrSessionNotStarted, err)
 	}
 	return sessionID, nil
+}
+
+func (a *Accounts) refuseLinkPassword(ctx context.Context, userID string) error {
+	user, err := a.findPrincipal(ctx, userKind, userID)
+	if err != nil {
+		return fmt.Errorf("exchange link: %w", err)
+	}
+	return &RefusedPasswordError{UserName: user.Name}
+}
+
+// UserName returns the name of a principal that is a user, and an empty string
+// for any other.
+func (a *Accounts) UserName(ctx context.Context, p Principal) (string, error) {
+	if p.ID == "" || p.ID == storage.NetworkPrincipalID || p.ID == storage.HostPrincipalID {
+		return "", nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, decisionTimeout)
+	defer cancel()
+
+	stored, found, err := a.reads.GetPrincipal(ctx, p.ID)
+	if err != nil {
+		return "", fmt.Errorf("read user name: %w", err)
+	}
+	if !found || stored.Kind != storage.PrincipalUser {
+		return "", nil
+	}
+	return stored.Name, nil
 }
 
 func checkExchangeName(name string, isSetup bool) error {

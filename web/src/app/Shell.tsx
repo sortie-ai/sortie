@@ -3,10 +3,11 @@ import { Outlet, ScrollRestoration, useLocation, useMatch, useSearchParams } fro
 import { useQueryClient } from "@tanstack/react-query";
 
 import { ApiError, postRefresh } from "@/api/client";
-import { queryKeys, useStateQuery } from "@/api/queries";
+import { queryKeys, useCanAct, useStateQuery } from "@/api/queries";
 import { CommandPalette } from "@/app/CommandPalette";
 import { DegradedBanner } from "@/app/DegradedBanner";
 import { useDocumentStatus } from "@/app/document-status";
+import { ExposureBanner } from "@/app/ExposureBanner";
 import { useShortcuts } from "@/app/keys";
 import { useLive } from "@/app/live";
 import { NarrowBar } from "@/app/NarrowBar";
@@ -55,6 +56,7 @@ function ShellFrame({ screens }: ShellFrameProps) {
   const navigate = useNavigate();
   const { state: routeState } = useLocation();
   const client = useQueryClient();
+  const canAct = useCanAct();
   const peek = usePeek();
   const [search] = useSearchParams();
   const isOverview = useMatch("/") !== null;
@@ -147,7 +149,7 @@ function ShellFrame({ screens }: ShellFrameProps) {
   };
 
   const bindings: Binding[] = [
-    { keys: ["r"], run: whenIdle(() => void handleRefresh()) },
+    ...(canAct ? [{ keys: ["r"], run: whenIdle(() => void handleRefresh()) }] : []),
     { keys: ["p"], run: whenIdle(handleTogglePause) },
     { keys: ["t"], run: whenIdle(() => void cycleTheme()) },
     { keys: ["l"], run: whenIdle(handleSwitchView) },
@@ -193,6 +195,7 @@ function ShellFrame({ screens }: ShellFrameProps) {
         {/* A screen ends as far above the window's edge as the rail's last line does. */}
         <div className={cn(PAGE_COLUMN, "pt-(--size-crumbs) pb-lg max-md:pt-5 max-md:pb-5")}>
           <PageBreadcrumb screens={screens} />
+          <ExposureBanner />
           <DegradedBanner />
           <main id="main">
             {data !== undefined ? (

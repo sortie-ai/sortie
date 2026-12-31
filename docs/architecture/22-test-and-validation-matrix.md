@@ -646,6 +646,15 @@ Unless otherwise noted, Sections 17.1 through 17.7 are `Core Conformance`. Bulle
 - A running row serves `last_event_at` `null` before the first event, `quiet_at` and `stall_at` at half and all of `agent.stall_timeout_ms` from `last_event_at`, else from `started_at`, and both `null` with stall detection off; it serves its stall sentence only once `generated_at` reaches `quiet_at`, `null` before that and with stall detection off, and `stall_off_text` only with stall detection off
 - A workflow load notifier that runs after a valid edit sees the reloaded configuration, one that runs after an invalid edit sees the retained configuration and the failed load status, and `Reload` does not run it
 - A change to a JSON response type fails the build until the generated client types and the published schema are regenerated
+- A valid invite and a valid reset, exchanged with an empty and with a short password, answer `400` `invalid_password_length` with the name of their user, set no cookie, leave no audit event, and work afterwards. No log record holds the name
+- A used, a replaced, an expired, and a made-up token and the token of a disabled user answer `401` with one body and no name. A setup token exchanged with an empty password and without a `name` answers `400` `invalid_user_name`, and the answer names no user
+- The exchange of a valid invite over plain HTTP to a DNS name and from another origin answers `403` without the user's name
+- The `401` of a store that needs setup carries `setup`, `command` with a host socket and `file` without, both without a cookie and with a stale one. It is absent in mode `on`, in mode `off` with an administrator or with the legacy-trust marker, and for a token that is not valid. After an unlisted `Host` was seen, the error still holds only `code`, `message`, and `setup`
+- A request that requires `viewer` and carries a stale session cookie is refused as setup being incomplete on a store that needs setup, and as a missing credential on a store with an administrator or with the legacy-trust marker, under `server.trust_network`, and in mode `on`. Each refusal reports the cookie as stale
+- The state route's `caller` is right for an administrator, a viewer, a service account token with a role cap, and `network`. A user without a binding gets `403` `insufficient_role` and no name
+- While every read of the store fails, a `network` caller of a deployment without authentication still gets `200` from the state route, with the `sign_in_remedy` of the start state
+- The authentication decision reports an exposure for a listener beyond loopback, for a configured host name, and for a served unlisted name on a loopback listener. It reports none in mode `on` after such a name was served, or on a loopback listener without evidence. A refused name and a `Host` that does not parse are never listed
+- The authentication decision picks the right sign-in remedy for every combination of host socket, administrator, and legacy-trust marker, also when no banner is due, and picks none in mode `on`
 
 ### 17.7 CLI and Host Lifecycle
 

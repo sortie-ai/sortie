@@ -1,5 +1,6 @@
 import { createBrowserRouter } from "react-router";
 
+import { AccessGate } from "@/app/AccessGate";
 import { NotFound } from "@/app/NotFound";
 import { RouteError } from "@/app/RouteError";
 import { Shell } from "@/app/Shell";
@@ -12,6 +13,7 @@ import {
   SlidersHorizontalIcon,
   TagIcon,
 } from "@/components/icons";
+import { LinkScreen } from "@/screens/access/LinkScreen";
 
 import type { ScreenEntry } from "@/app/Rail";
 
@@ -30,7 +32,11 @@ export const router = createBrowserRouter(
   [
     {
       path: "/",
-      element: <Shell screens={screens} />,
+      element: (
+        <AccessGate>
+          <Shell screens={screens} />
+        </AccessGate>
+      ),
       children: [
         {
           ErrorBoundary: RouteError,
@@ -100,6 +106,9 @@ export const router = createBrowserRouter(
         },
       ],
     },
+    { path: "/setup", element: <LinkScreen kind="setup" /> },
+    { path: "/invite", element: <LinkScreen kind="invite" /> },
+    { path: "/reset", element: <LinkScreen kind="reset" /> },
   ],
   { basename: "/ui" },
 );

@@ -248,7 +248,7 @@ var identityAnswers = []identityAnswer{
 var unlistedIdentityAnswer = identityAnswer{
 	status:  http.StatusServiceUnavailable,
 	code:    "authentication_unavailable",
-	message: "Sortie could not use its authentication store and did not carry out the request.",
+	message: "Sortie could not use its authentication store. The request may or may not have taken effect.",
 }
 
 func identityAnswerFor(err error) identityAnswer {
@@ -274,7 +274,11 @@ func (s *Server) identityError(w http.ResponseWriter, r *http.Request, err error
 	if errors.Is(answer.cause, auth.ErrHashingBusy) {
 		w.Header().Set("Retry-After", "5")
 	}
-	s.refuse(w, r, answer.status, answer.code, answer.message)
+	detail := errorDetail{Code: answer.code, Message: answer.message}
+	if refused, ok := errors.AsType[*auth.RefusedPasswordError](err); ok {
+		detail.UserName = refused.UserName
+	}
+	s.refuseWith(w, r, answer.status, detail)
 }
 
 func (s *Server) routeSignIn(w http.ResponseWriter, r *http.Request) {

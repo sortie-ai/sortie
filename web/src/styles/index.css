@@ -50,6 +50,16 @@
       var(--font-sans);
     -webkit-font-smoothing: antialiased;
   }
+
+  /* On the body and not on the frame, or the room kept for the scrollbar stays in another color. */
+  body:has([data-ground="surface"]) {
+    background: var(--color-surface);
+  }
+
+  /* `transition-colors` also animates `outline-color`, which rests at the text color, so a focus ring would fade in from it. */
+  :where(a, button, summary, input, select, textarea, [tabindex]) {
+    outline-color: var(--color-focus-ring);
+  }
 }
 
 /* Table's frozenColumns. The selectors reach every row's leading cells, which no cell component knows it is. */

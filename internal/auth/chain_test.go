@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -539,5 +540,170 @@ func TestSessionUnreadWithoutCookie(t *testing.T) {
 
 	if err != nil || states.reads != 0 {
 		t.Errorf("Resolve(no cookie, AllowAnyone) = %v with %d store reads, want nil with 0", err, states.reads)
+	}
+}
+
+func TestChainOpennessExposure(t *testing.T) {
+	t.Parallel()
+
+	off := storage.AuthState{Mode: storage.AuthModeOff}
+	legacy := storage.AuthState{Mode: storage.AuthModeOff, LegacyTrust: true}
+	turnedOn := storage.AuthState{Mode: storage.AuthModeOn, LegacyTrust: true}
+
+	tests := []struct {
+		name       string
+		state      storage.AuthState
+		settings   Settings
+		listener   string
+		servedHost string
+		laterState storage.AuthState
+		wantDue    bool
+		wantHosts  []string
+	}{
+		{name: "listener beyond loopback", state: off, settings: Settings{TrustNetwork: true}, listener: "0.0.0.0", laterState: off, wantDue: true},
+		{name: "configured name", state: legacy, settings: Settings{Hosts: []string{"sortie.example.com"}}, listener: "127.0.0.1", laterState: legacy, wantDue: true},
+		{name: "unlisted name served on loopback", state: legacy, listener: "127.0.0.1", servedHost: "sortie.internal", laterState: legacy, wantDue: true, wantHosts: []string{"sortie.internal"}},
+		{name: "mode on after a name was served", state: legacy, listener: "0.0.0.0", servedHost: "sortie.internal", laterState: turnedOn},
+		{name: "loopback without evidence", state: legacy, listener: "127.0.0.1", laterState: legacy},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			states := &stubStates{state: tt.state}
+			chain := NewChain(states, states, tt.settings, slog.New(slog.DiscardHandler))
+			if err := chain.WarnAtStart(t.Context(), &net.TCPAddr{IP: net.ParseIP(tt.listener), Port: 7678}); err != nil {
+				t.Fatalf("WarnAtStart(%s) = %v, want nil", tt.listener, err)
+			}
+			if tt.servedHost != "" {
+				if _, _, err := chain.Resolve(requestFor(tt.servedHost), RequireViewer, false); err != nil {
+					t.Fatalf("Resolve(Host %q) = %v, want nil", tt.servedHost, err)
+				}
+			}
+			states.state = tt.laterState
+
+			got, err := chain.Openness(requestFor("localhost:7678"), true)
+			if err != nil {
+				t.Fatalf("Openness() = %v, want nil", err)
+			}
+
+			if (got.Exposure != nil) != tt.wantDue {
+				t.Fatalf("Openness(listener %s).Exposure = %+v, want due %t", tt.listener, got.Exposure, tt.wantDue)
+			}
+			if got.Exposure != nil && !slices.Equal(got.Exposure.ServedHosts, tt.wantHosts) {
+				t.Errorf("Openness(listener %s).Exposure.ServedHosts = %q, want %q", tt.listener, got.Exposure.ServedHosts, tt.wantHosts)
+			}
+		})
+	}
+}
+
+func TestChainOpennessServedHosts(t *testing.T) {
+	t.Parallel()
+
+	states := &stubStates{state: storage.AuthState{Mode: storage.AuthModeOn, LegacyTrust: true}}
+	chain := NewChain(states, states, Settings{MetricsAnonymous: true}, slog.New(slog.DiscardHandler))
+	resolve := func(host string, wantErr error) {
+		t.Helper()
+		if _, _, err := chain.Resolve(requestFor(host), AllowAnyoneWhileOff, false); !errors.Is(err, wantErr) {
+			t.Fatalf("Resolve(Host %q) = %v, want %v", host, err, wantErr)
+		}
+	}
+	resolve("refused.example", ErrHostNotAllowed)
+	resolve("later.example", ErrHostNotAllowed)
+	states.state.Mode = storage.AuthModeOff
+	// Descending, so that an unsorted answer is unlikely to come out ascending.
+	for _, host := range []string{"zulu.example", "later.example", "delta.example", "alpha.example", "unparseable.example:x"} {
+		resolve(host, nil)
+	}
+
+	got, err := chain.Openness(requestFor("localhost:7678"), true)
+	if err != nil {
+		t.Fatalf("Openness() = %v, want nil", err)
+	}
+
+	want := []string{"alpha.example", "delta.example", "later.example", "zulu.example"}
+	if got.Exposure == nil || !slices.Equal(got.Exposure.ServedHosts, want) {
+		t.Errorf("Openness().Exposure = %+v, want ServedHosts %q", got.Exposure, want)
+	}
+}
+
+func TestChainOpennessRemedy(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		mode      string
+		byCommand bool
+		hasAdmin  bool
+		legacy    bool
+		want      Remedy
+		wantDue   bool
+	}{
+		{mode: storage.AuthModeOff, byCommand: true, want: RemedySetupLink},
+		{mode: storage.AuthModeOff, byCommand: true, legacy: true, want: RemedySetupLink, wantDue: true},
+		{mode: storage.AuthModeOff, byCommand: true, hasAdmin: true, want: RemedyAuthOn},
+		{mode: storage.AuthModeOff, byCommand: true, hasAdmin: true, legacy: true, want: RemedyAuthOn, wantDue: true},
+		{mode: storage.AuthModeOff, want: RemedySetupFile},
+		{mode: storage.AuthModeOff, legacy: true, want: RemedyStoppedSetupLink, wantDue: true},
+		{mode: storage.AuthModeOff, hasAdmin: true, want: RemedyStoppedAuthOn},
+		{mode: storage.AuthModeOff, hasAdmin: true, legacy: true, want: RemedyStoppedAuthOn, wantDue: true},
+		{mode: storage.AuthModeOn, byCommand: true, hasAdmin: true, legacy: true},
+		{mode: storage.AuthModeOn, hasAdmin: true},
+	}
+
+	for _, tt := range tests {
+		name := fmt.Sprintf("mode %s command %t administrator %t legacy %t", tt.mode, tt.byCommand, tt.hasAdmin, tt.legacy)
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			states := stubStates{state: storage.AuthState{Mode: tt.mode, HasAdministrator: tt.hasAdmin, LegacyTrust: tt.legacy}}
+			chain := NewChain(states, states, Settings{}, slog.New(slog.DiscardHandler))
+			if err := chain.WarnAtStart(t.Context(), &net.TCPAddr{IP: net.IPv4zero, Port: 7678}); err != nil {
+				t.Fatalf("WarnAtStart(0.0.0.0) = %v, want nil", err)
+			}
+
+			got, err := chain.Openness(requestFor("localhost:7678"), tt.byCommand)
+			if err != nil {
+				t.Fatalf("Openness(byCommand %t) = %v, want nil", tt.byCommand, err)
+			}
+
+			if got.Remedy != tt.want || (got.Exposure != nil) != tt.wantDue {
+				t.Errorf("Openness(byCommand %t) = remedy %q, exposure %+v, want remedy %q, due %t", tt.byCommand, got.Remedy, got.Exposure, tt.want, tt.wantDue)
+			}
+		})
+	}
+}
+
+func TestChainResolveStaleCookie(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		state    storage.AuthState
+		settings Settings
+		wantErr  error
+	}{
+		{"store that needs setup", storage.AuthState{Mode: storage.AuthModeOff}, Settings{}, ErrSetupIncomplete},
+		{"administrator with mode off", storage.AuthState{Mode: storage.AuthModeOff, HasAdministrator: true}, Settings{}, ErrCredentialRequired},
+		{"legacy marker", storage.AuthState{Mode: storage.AuthModeOff, LegacyTrust: true}, Settings{}, ErrCredentialRequired},
+		{"trust_network", storage.AuthState{Mode: storage.AuthModeOff}, Settings{TrustNetwork: true}, ErrCredentialRequired},
+		{"mode on", storage.AuthState{Mode: storage.AuthModeOn, HasAdministrator: true}, Settings{}, ErrCredentialRequired},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			states := stubStates{state: tt.state}
+			chain := NewChain(states, states, tt.settings, slog.New(slog.DiscardHandler))
+			r := requestFor("localhost:7678")
+			r.AddCookie(&http.Cookie{Name: "sortie_session_7678", Value: "session-id"})
+
+			got, staleCookie, err := chain.Resolve(r, RequireViewer, false)
+
+			if got != (Principal{}) || !staleCookie || !errors.Is(err, tt.wantErr) {
+				t.Errorf("Resolve(stale cookie) = %+v, stale %t, %v, want no principal, stale true, %v", got, staleCookie, err, tt.wantErr)
+			}
+		})
 	}
 }
