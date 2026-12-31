@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io/fs"
 	"log/slog"
 
 	"github.com/sortie-ai/sortie/internal/storage/sqlite"
@@ -28,6 +31,19 @@ func openStore(ctx context.Context, path string, logger *slog.Logger) (*sqlite.S
 			slog.Any("files", files))
 	}
 	return store, true
+}
+
+// databaseRefusal says why the database at file cannot be opened, with no
+// command prefix. effect states what the failed command left undone.
+func databaseRefusal(file, effect string, cause error) string {
+	switch {
+	case errors.Is(cause, fs.ErrNotExist):
+		return fmt.Sprintf("there is no database at %s%s. Start Sortie once to create it.", file, effect)
+	case errors.Is(cause, fs.ErrPermission):
+		return fmt.Sprintf("no permission to read %s%s. Run this command as the account that runs Sortie, or as root.", file, effect)
+	default:
+		return fmt.Sprintf("could not open the database at %s%s: %s", file, effect, cause)
+	}
 }
 
 // openStoreReadOnly opens an existing database for reading only and never

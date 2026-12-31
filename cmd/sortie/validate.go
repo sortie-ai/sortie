@@ -188,6 +188,7 @@ func runValidate(_ context.Context, args []string, stdout io.Writer, stderr io.W
 	}
 
 	combinedErrors := mapPreflightErrors(validation.Errors)
+	combinedErrors = append(combinedErrors, listenerChecks(cfg)...)
 	combinedErrors = append(combinedErrors, forgeErrors...)
 	if len(combinedErrors) > 0 {
 		emitDiags(stdout, stderr, *format, combinedErrors, warningDiags, renders)
@@ -338,6 +339,20 @@ func mapManagerError(err error) []validateDiag {
 	}
 
 	return []validateDiag{{Severity: "error", Check: "workflow_load", Message: err.Error()}}
+}
+
+// listenerChecks stays out of [workflowValidate], because a start whose --port
+// or --host overrides a wrong value in the file has to work.
+func listenerChecks(cfg config.ServiceConfig) []validateDiag {
+	section := cfg.ExtensionSection("server")
+	var diags []validateDiag
+	if _, _, err := resolveServerPort(0, false, section); err != nil {
+		diags = append(diags, validateDiag{Severity: "error", Check: "config.server.port", Message: err.Error()})
+	}
+	if _, err := resolveServerHost("", false, section); err != nil {
+		diags = append(diags, validateDiag{Severity: "error", Check: "config.server.host", Message: err.Error()})
+	}
+	return diags
 }
 
 func mapPreflightErrors(errs []orchestrator.PreflightError) []validateDiag {

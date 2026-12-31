@@ -19,6 +19,7 @@ import (
 	"github.com/sortie-ai/sortie/internal/runstats"
 	"github.com/sortie-ai/sortie/internal/server"
 	"github.com/sortie-ai/sortie/internal/storage"
+	"github.com/sortie-ai/sortie/internal/storage/sqlite"
 	"github.com/sortie-ai/sortie/internal/workflow"
 )
 
@@ -702,7 +703,11 @@ func runStats(ctx context.Context, args []string, stdout io.Writer, stderr io.Wr
 	rng := runstats.Range{Since: since, Until: until, SinceIsDuration: runstats.IsDurationBound(*sinceRaw)}
 	report, err := src.report(ctx, rng, "", now)
 	if err != nil {
-		fmt.Fprintf(stderr, "sortie stats: %s\n", err) //nolint:errcheck // stderr write failure is unrecoverable
+		reason := err.Error()
+		if file, cause := sqlite.CheckReadable(dbPath, err); cause != nil {
+			reason = databaseRefusal(file, "", cause)
+		}
+		fmt.Fprintf(stderr, "sortie stats: %s\n", reason) //nolint:errcheck // stderr write failure is unrecoverable
 		return 1
 	}
 

@@ -16,7 +16,8 @@ import (
 	"runtime"
 	"strings"
 
-	_ "modernc.org/sqlite" // Register the "sqlite" database/sql driver.
+	driver "modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/sortie-ai/sortie/internal/storage"
 )
@@ -136,6 +137,24 @@ func ResolveFile(path string, create bool) (string, error) {
 	return resolved, nil
 }
 
+// CheckReadable returns the file of the database at path that this account
+// cannot read, with the reason, where that can explain failure, the error SQLite
+// gave. A nil error means that it found no reason. Call it only after SQLite has
+// failed: on Windows it opens the database file, so the process must hold no
+// handle on it.
+func CheckReadable(path string, failure error) (file string, err error) {
+	// SQLite reports a missing or denied file with this code alone. After any
+	// other, a denied journal file is not what stopped it.
+	if driverErr, ok := errors.AsType[*driver.Error](failure); ok && driverErr.Code()&0xff != sqlite3.SQLITE_CANTOPEN {
+		return "", nil
+	}
+	resolved, err := ResolveFile(path, false)
+	if err != nil {
+		return path, err
+	}
+	return unreadableFile(resolved)
+}
+
 // ExposedFiles returns the files of the database at path, its journal files
 // included, that every local account may read, with links in path resolved. It
 // returns none on Windows, and it never opens a file.
@@ -184,6 +203,9 @@ func OpenReadOnly(ctx context.Context, path string) (*Store, error) {
 
 	if err := db.PingContext(ctx); err != nil {
 		db.Close() //nolint:errcheck,gosec // best-effort cleanup on open failure
+		if driverErr, ok := errors.AsType[*driver.Error](err); ok && driverErr.Code() == sqlite3.SQLITE_READONLY_DIRECTORY {
+			err = fmt.Errorf("SQLite has to create a file beside the database to read it, and this account may not: %w", err)
+		}
 		return nil, fmt.Errorf("ping sqlite read-only %q: %w", path, err)
 	}
 
