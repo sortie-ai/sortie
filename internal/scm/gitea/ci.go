@@ -155,9 +155,10 @@ func (p *GiteaCIProvider) FetchPullRequestChecks(ctx context.Context, query doma
 		return domain.PullRequestChecks{}, scmcore.ToCIError(err)
 	}
 
-	// Ignored contexts go first, so that one of them cannot mark the list unread.
-	contexts, _ = scmcore.SplitIgnored(contexts, query.Ignore, func(glob string) string { return glob })
-	supported := slices.DeleteFunc(slices.Clone(contexts), func(glob string) bool { return strings.ContainsAny(glob, `[]{}\`) })
+	// An ignored context stays for AssembleChecks, so its syntax cannot mark the list unread.
+	supported := slices.DeleteFunc(slices.Clone(contexts), func(glob string) bool {
+		return strings.ContainsAny(glob, `[]{}\`) && !slices.Contains(query.Ignore, glob)
+	})
 
 	runs := giteaCheckRuns(statuses)
 	reported := make([]scmcore.ReportedCheck[giteaCommitState], len(statuses))

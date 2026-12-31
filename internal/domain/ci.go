@@ -177,6 +177,10 @@ type PullRequestChecks struct {
 
 	RequiredUnread bool
 
+	// RequiredIgnored reports that the ignore list left out a required
+	// check.
+	RequiredIgnored bool
+
 	// IgnoredSeen reports that the ignore list left out a reported
 	// check.
 	IgnoredSeen bool

@@ -48,12 +48,14 @@ type ChecksVerdict struct {
 }
 
 // FoldChecks returns the verdict on checks. Every check counts as
-// required when the required list could not be read or names none. A
-// canceled optional check counts as finished.
+// required when the required list could not be read or the base branch
+// requires none, ignored checks included. A canceled optional check counts
+// as finished.
 func FoldChecks(checks domain.PullRequestChecks) ChecksVerdict {
 	runs := checks.Result.CheckRuns
 	marked := slices.ContainsFunc(runs, func(run domain.CheckRun) bool { return run.Required })
-	allRequired := checks.RequiredUnread || (!marked && len(checks.MissingRequired) == 0)
+	allRequired := checks.RequiredUnread ||
+		(!marked && len(checks.MissingRequired) == 0 && !checks.RequiredIgnored)
 
 	v := ChecksVerdict{RequiredMissing: checks.MissingRequired}
 	for _, run := range runs {
@@ -72,7 +74,7 @@ func FoldChecks(checks domain.PullRequestChecks) ChecksVerdict {
 	}
 
 	v.Outcome = v.outcome(checks.Total, len(runs) > 0)
-	requiredSeenGreen := marked &&
+	requiredSeenGreen := len(runs) > 0 && (marked || !allRequired) &&
 		len(v.RequiredFailed) == 0 && len(v.RequiredUnfinished) == 0 && len(v.RequiredMissing) == 0
 	v.RequiredPassed = v.Outcome == ChecksOutcomePassed || requiredSeenGreen
 	return v

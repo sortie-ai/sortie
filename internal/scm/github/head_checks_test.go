@@ -193,6 +193,13 @@ func TestFetchPullRequestChecks(t *testing.T) {
 			wantPermission: "Actions: read",
 		},
 		{
+			name:        "an ignored required check leaves a red optional one optional",
+			fake:        headFake{checkRuns: flaky, required: requireTest},
+			ignore:      []string{"test"},
+			wantOutcome: scmcore.ChecksOutcomeFailed,
+			wantPassed:  true,
+		},
+		{
 			name: "unfinished workflow run beside green checks",
 			fake: headFake{
 				workflowRuns: []string{workflowRunJSON(1, "CI", "success"), workflowRunJSON(2, "Deploy", "")},

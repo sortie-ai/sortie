@@ -72,7 +72,7 @@ Each `CheckRun` contains:
 - `details_url`: web URL to the check run's detail page. Empty string when unavailable.
 - `required`: the base branch requires this check. Only `FetchPullRequestChecks` sets it, and it is not part of the template map.
 
-**Verdict of a pull request's head.** One shared function, `FoldChecks`, turns a `PullRequestChecks` value into one outcome and the names behind it. A check is required when the base branch requires it. Checks that share a name all count. When nothing is required after `ignore`, or the required list could not be read, every check is required. Failing and unfinished mean what they mean for `CIStatus`, except that a canceled optional check counts as finished. The first row that applies gives the outcome.
+**Verdict of a pull request's head.** One shared function, `FoldChecks`, turns a `PullRequestChecks` value into one outcome and the names behind it. A check is required when the base branch requires it. Checks that share a name all count. When the base branch requires no check, or the required list could not be read, every check is required; leaving a required check out with `ignore` makes no other check required. Failing and unfinished mean what they mean for `CIStatus`, except that a canceled optional check counts as finished. The first row that applies gives the outcome.
 
 | Outcome | Condition |
 |---|---|
@@ -83,7 +83,7 @@ Each `CheckRun` contains:
 | `other_apps_unreadable` | `total` is `refused`. |
 | `passed` | Otherwise. |
 
-*Required passed* is true when the outcome is `passed`, or when the forge marks at least one check as required and every required one was seen green. The status a reaction acts on is `failing` when a required check failed, `passing` when required passed, and `pending` otherwise.
+*Required passed* is true when the outcome is `passed`, or when at least one check is reported, the required list was read, the forge marks a check as required or `ignore` left a required one out, and every required check that is left was seen green. The status a reaction acts on is `failing` when a required check failed, `passing` when required passed, and `pending` otherwise.
 
 `log_excerpt` handling:
 

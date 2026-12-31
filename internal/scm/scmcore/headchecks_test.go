@@ -42,6 +42,7 @@ func TestFoldChecks(t *testing.T) {
 		runs       []domain.CheckRun
 		missing    names
 		unread     bool
+		ignoredReq bool
 		total      domain.ChecksTotal
 		want       verdict
 		wantStatus domain.CIStatus
@@ -54,6 +55,8 @@ func TestFoldChecks(t *testing.T) {
 			want: verdict{Outcome: scmcore.ChecksOutcomeFailed, RequiredFailed: names{"build"}}, wantStatus: failing},
 		{name: "nothing marked makes every check required", runs: []domain.CheckRun{optional("lint", red)},
 			want: verdict{Outcome: scmcore.ChecksOutcomeFailed, RequiredFailed: names{"lint"}}, wantStatus: failing},
+		{name: "an ignored required check leaves the others optional", ignoredReq: true, runs: []domain.CheckRun{optional("lint", red)},
+			want: verdict{Outcome: scmcore.ChecksOutcomeFailed, RequiredPassed: true, OptionalFailed: names{"lint"}}, wantStatus: passing},
 		{name: "unread list makes every check required", unread: true, runs: []domain.CheckRun{required("build", green), optional("lint", canceled)},
 			want: verdict{Outcome: scmcore.ChecksOutcomeRunning, RequiredUnfinished: names{"lint"}}, wantStatus: pending},
 		{name: "canceled required is unfinished", runs: []domain.CheckRun{required("build", canceled)},
@@ -93,6 +96,7 @@ func TestFoldChecks(t *testing.T) {
 				Result:          domain.CIResult{CheckRuns: tt.runs},
 				MissingRequired: tt.missing,
 				RequiredUnread:  tt.unread,
+				RequiredIgnored: tt.ignoredReq,
 				Total:           tt.total,
 			}
 

@@ -30,7 +30,10 @@ func SplitIgnored[T any](items []T, ignore []string, name func(T) string) (kept,
 // required entry that no kept check matches is missing. sources[i] is the record
 // behind run i. matches is not called when required is empty.
 func AssembleChecks[S any](query domain.PullRequestChecksQuery, reported []ReportedCheck[S], required []string, matches func(entry, name string) bool) (checks domain.PullRequestChecks, sources []S, ignored []domain.CheckRun) {
-	required, _ = SplitIgnored(required, query.Ignore, func(entry string) string { return entry })
+	required, ignoredRequired := SplitIgnored(required, query.Ignore, func(entry string) string { return entry })
+	isRequired := func(check ReportedCheck[S]) bool {
+		return check.Required || slices.ContainsFunc(required, func(entry string) bool { return matches(entry, check.Name) })
+	}
 	for _, entry := range required {
 		if !slices.ContainsFunc(reported, func(check ReportedCheck[S]) bool { return matches(entry, check.Name) }) {
 			checks.MissingRequired = append(checks.MissingRequired, entry)
@@ -42,9 +45,9 @@ func AssembleChecks[S any](query domain.PullRequestChecksQuery, reported []Repor
 	sources = make([]S, len(kept))
 	for i, check := range kept {
 		runs[i], sources[i] = check.CheckRun, check.Source
-		runs[i].Required = check.Required ||
-			slices.ContainsFunc(required, func(entry string) bool { return matches(entry, check.Name) })
+		runs[i].Required = isRequired(check)
 	}
+	checks.RequiredIgnored = len(ignoredRequired) > 0 || slices.ContainsFunc(dropped, isRequired)
 	for _, check := range dropped {
 		ignored = append(ignored, check.CheckRun)
 	}
