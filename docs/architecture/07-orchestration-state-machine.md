@@ -85,7 +85,7 @@ A verdict that permits the write first tries the hop when the run's rule carries
 - If the run's rule no longer exists or no longer carries `next`, if the rule `next` names no longer exists, or if that rule no longer carries a stage label, no hop is due: the exit reaches no hop decision, logs no warning, records no result, publishes no stage event, and performs the handoff transition.
 - If the issue's consecutive hop count has reached `dispatch.max_consecutive_hops`, the hop is not made. The decision's result is `ceiling`, one warning is logged, and the exit publishes `stage.not_advanced` and records the result on the run's row before it performs the handoff transition. The count, which is durable and per issue, is checked before any tracker call.
 - The orchestrator adds the next rule's stage label through the tracker adapter. If the add fails, the hop is not made. The decision's result is `failed`, and the exit publishes `stage.not_advanced` and records the result on the run's row before it performs the handoff transition. A failed hop is not retried by re-running the stage, because that spends a full agent run to repeat one label write.
-- After a successful add, the orchestrator records the hop durably (the new count, the source and target rules, the target label, the outcome, and the source dispatch), which also deletes the issue's persisted retry entry in the same transaction. It then releases the issue's runtime state: the queued retry, whichever reaction kind owns it, and its persisted row, every pending reaction entry, the reaction attempt counters, the comment caches, and the claim. The retry slot's incumbent is not kept, because the hop starts a new claim boundary.
+- After a successful add, the orchestrator records the hop durably (the new count, the source and target rules, the target label, the outcome, and the source dispatch), which also deletes the issue's persisted retry entry in the same transaction. It then releases the issue's runtime state: the queued retry, whichever reaction kind owns it, and its persisted row, every pending reaction entry, every watch set aside for a queued fix and the record of ended fixes (Reaction watch, below), the reaction attempt counters, the comment caches, and the claim. The retry slot's incumbent is not kept, because the hop starts a new claim boundary.
 - It then removes every other configured stage label that the dispatch read showed on the issue, deduplicated under the stage label comparison. A removal that fails leaves the label in place and logs a warning; the hop stands.
 - A made hop records its result on the run's row, `advanced` or, when a removal failed, `partial`, together with the target rule, and publishes `stage.advanced` once the removals are done. It writes no tracker state, publishes the events a normal exit publishes with no retry pending, does not increment the handoff transition counter, and seeds no reaction entries. The issue stays in its active state. Its next dispatch is a fresh claim with a fresh session on the next rule, performed by the poll tick, which holds the issue out of every other rule until a read shows the label the hop added (Section 8.1).
 
@@ -98,9 +98,9 @@ A verdict that withholds the write is, immediately before any of its effects, ch
     5. The issue is still in an active state and the dispatch drives issue state. Schedule the continuation retry (attempt `1`) so the next tick can re-check whether the issue needs another worker session, unless the retry slot is already occupied, in which case the exit defers to the incumbent instead.
     6. Otherwise the issue is no longer in an active state. Cancel any pending retry and release the claim, unless the retry slot is occupied by a foreign incumbent, in which case the incumbent is kept and the claim stays to protect it — this is exactly the population mid-session-queued retries need protected, since the issue may have left the active states while a sibling reaction was still queued for it.
   - Reaction entries are enqueued only when the issue was claimed at the moment of exit, the exit either took the handoff disposition or left the issue still claimed, the exit was not suppressed by a terminal observation, and the exit did not make a hop. A made hop releases the issue's reaction state and seeds none. Because dispositions 3 and 6 can now retain the claim solely to protect a foreign retry-slot incumbent, the predicate is evaluated as if that claim had been released whenever it is retained for that reason alone, so protecting an incumbent never widens which reaction kinds a later exit seeds. A label-command dispatch still never satisfies this predicate: it takes disposition 6, and under this rule its retained claim counts as released for the predicate's purposes exactly as an ordinary released claim would.
-  - Subject to that predicate, each configured reaction kind records its own pending entry when the workspace SCM metadata (§9.5) satisfies that kind's field requirements. The kinds are independent: several fire from one exit. Every kind except the CI kind creates its entry only when no entry of that kind already exists, which preserves in-progress debounce state; the CI entry is rewritten on each exit so it always carries the ref the latest run pushed.
-  - A reaction continuation's exit widens only the head watches (CI, review, bot-review, auto-merge, and merge-conflict). A continuation dispatched while the issue reads as the handoff state releases its claim at exit, so it passes neither clause of the predicate above; its dispatch consumed the watch that fired it, and its push may give the pull request a new head. A normal exit of a known read-write reaction kind (every kind but `label-review`) that the issue was claimed for, that did not end blocked or parked, that did not find the issue terminal, and that made no hop therefore seeds each configured head watch from the workspace metadata exactly as a handoff exit would. A soft stop other than blocked (for example `needs_human_review`) counts as a normal exit here, so the watch that would see the next conflict or failure on the head is always back. It seeds no `label-review`, `label-fix`, or `merge-completion` entry.
-  - A merge-conflict rebase continuation that ends with no retry to follow it, and whose exit seeds no merge-conflict watch, restores the watch its dispatch consumed, whatever the exit kind, unless the exit or reconciliation found the issue terminal or the issue is parked. A rebase retry the retry timer drops without dispatching restores none (Section 11E.7).
+  - Subject to that predicate, each configured reaction kind records its own pending entry when the workspace SCM metadata (§9.5) satisfies that kind's field requirements. The kinds are independent: several fire from one exit. Every kind except the CI kind creates its entry only when no entry of that kind already exists, which preserves in-progress debounce state; the CI entry is rewritten on each exit so it always carries the ref the latest run pushed, and the rewrite cancels an unfinished triage run of the entry it replaces.
+  - A reaction continuation's exit widens only the head watches (CI, review, bot-review, auto-merge, and merge-conflict). A continuation dispatched while the issue reads as the handoff state releases its claim at exit, so it passes neither clause of the predicate above; its start removed the watch that scheduled it, and its push may give the pull request a new head. A normal exit of a known read-write reaction kind (every kind but `label-review`) that the issue was claimed for, that did not end blocked, that did not find the issue terminal, and that made no hop therefore seeds each configured head watch from the workspace metadata exactly as a handoff exit would. A soft stop other than blocked (for example `needs_human_review`) counts as a normal exit here, so the watch that would see the next conflict or failure on the head is always back. It seeds no `label-review`, `label-fix`, or `merge-completion` entry.
+  - A CI, review, bot review, or merge conflict fix also gets the watch of its own kind back at its exit, whatever the exit kind (Reaction watch, below).
 
 - `Worker Exit (abnormal)`
   - Remove running entry.
@@ -108,8 +108,7 @@ A verdict that withholds the write is, immediately before any of its effects, ch
   - Persist completed run attempt to SQLite.
   - For a retryable error, schedule an exponential-backoff retry when the retry slot (Section 7.5) is free; defer to the incumbent already occupying it otherwise, keeping the claim. A refusal by a provider usage limit with a reset in the future follows the usage-limit hold instead (Section 8.4).
   - For a non-retryable error, schedule no retry. A run that ended at a token limit (`turn_token_limit`), whose dispatch drives issue state and whose freshest tracker observation is not terminal, parks the issue with reason `turn_token_limit` (§14.2): the park releases the claim, cancels any retry the slot holds, stores the park record, and applies the parking label. The state the park records follows the written-state rule (Section 11.1). Every other non-retryable exit releases the claim and records no park, a token limit in a label-command run included.
-  - While an issue is parked for a token limit, the CI, review comment, bot review, and merge conflict triggers start no run for it. Each re-enqueues its pending entry with the wait `parked`, restarts the entry's watch window, and appends no run-history row, spends no reaction attempt, runs no triage, and escalates nothing. A park of another reason does not stop these triggers. Label commands are not held, because a person issues them.
-  - A token limit that parks a CI-fix, review, bot review, or merge conflict run also enqueues that kind's pending entry again, built as a normal exit builds it and subject to the same workspace SCM metadata requirements (§9.5), and lifts the dispatched mark of its fingerprint while keeping the fingerprint, so a pass after the release schedules the work again. The reaction attempt counter keeps the limited run's try.
+  - While an issue is parked, for any reason, the CI, review comment, bot review, and merge conflict triggers start no run for it, and a park that ends a fix puts the fix's watch back and lifts its mark (Reaction watch, below). Label commands are not held, because a person issues them.
 
 - `Agent Update Event`
   - Update live session fields, token counters, and the agent kind's usage windows.
@@ -118,16 +117,18 @@ A verdict that withholds the write is, immediately before any of its effects, ch
 - `Retry Timer Fired`
   - While an instance spend window holds dispatch, re-arm the retry one `polling.interval_ms` ahead and start nothing, leaving its attempt count, claim, and persisted entry unchanged (Section 8.4).
   - Otherwise re-fetch active candidates and attempt re-dispatch, or release claim if no longer eligible.
+  - A retry that starts a fix marks the fix's fingerprint dispatched and removes that kind's watch. A retry dropped without starting a run leaves the watch to Reaction watch, below.
 
 - `Reconciliation State Refresh`
   - Stop runs whose issue states are terminal or no longer active.
+  - Put back the watches whose queued fix is gone, and hold the due watches of an issue that reads outside the handoff state (Reaction watch, below).
 
 - `Stall Timeout`
   - Kill the worker unconditionally, then either schedule an exponential-backoff retry when the retry slot (Section 7.5) is free, or defer to the incumbent already occupying it.
 
 - `CI Status Failing`
   - If an escalation stands on the entry (Section 11A.7), re-enqueue it with backoff and take none of the actions below: no retry-slot consult, run-history row, counter increment, dispatch, or escalation action. The escalation ends on a passing verdict, a new head, a `reactions.ci_failure.max_retries` reloaded above the fixes dispatched, a merge, a close, a missing pull request, or a person's answer (the issue moved out of `tracker.handoff_state`, or its park released so Sortie runs it again). Only a budget escalation ended by a reload goes on to the steps below on that pass.
-  - If the issue is parked for a token limit (`Worker Exit (abnormal)` above), defer: re-enqueue the entry with backoff and the wait `parked`, restart its watch window, and take none of the actions below.
+  - If the issue is parked, or a per-issue ceiling holds it (Reaction watch, below), defer: re-enqueue the entry with backoff and the wait `parked` or `budget`, restart its watch window, and take none of the actions below.
   - Consult the retry slot (Section 7.5) first. If an incumbent occupies it, defer: re-enqueue the pending entry with backoff, leaving its creation time unchanged, and take none of the actions below on this tick: no run-history row, no counter increment, no dispatch, and no escalation.
   - On a free slot: persist CI failure run history (Section 11A.6).
   - If the CI fix counter is below `reactions.ci_failure.max_retries`: increment it and schedule a CI-fix dispatch with failure context injected into the prompt.
@@ -135,10 +136,10 @@ A verdict that withholds the write is, immediately before any of its effects, ch
 
 - `Review Comments Detected`
   - Compute fingerprint from the IDs of the actionable review comments. An outdated comment is one of them only when it reaches a run (Section 11B.4 step g).
-  - If fingerprint is unchanged and already dispatched: skip.
+  - If the fingerprint's dispatched mark, or the fix that just ended, holds the subject back (Reaction watch, below): skip.
   - If no surviving comment is new, that is, every one was given to an earlier run of the issue (the persisted handed-off set) or is carried by the issue's running turn: take no action, keep watching, and mark the fingerprint dispatched when the handed-off set alone covers the set. A set that only lost members, or one that recurs after a larger set, settles here. For `reactions.bot_review`, the reported set counts with the handed-off set.
   - If within debounce window: defer to next tick.
-  - If the issue is parked for a token limit, defer with the wait `parked` and restart the watch window (`Worker Exit (abnormal)` above).
+  - If the issue is parked, or a per-issue ceiling holds it, defer with the wait `parked` or `budget` and restart the watch window (Reaction watch, below).
   - If the retry slot is occupied by an incumbent, defer instead (Section 7.5).
   - On a free slot, decide the continuation budget after the slot arbitration. Below `reactions.review_comments.max_continuation_turns`, schedule a review-fix dispatch with review comment context injected into the prompt.
   - If continuation turns are exhausted: escalate (apply the label or emit the escalation event per the `escalation` posture, Section 5.3.8), cancel retry, release the claim unless a worker runs for the issue (that worker's exit decides it), recording nothing in the handed-off set. The entry stays pending with the escalation recorded on it, and so does its counter, until the escalation ends (Section 11B.6); a standing escalation dispatches nothing and is never aged out. The set holds a new comment, because the check above settles every other set. For `reactions.bot_review`, only a new inline comment escalates, and its escalation leaves the claim and the retry in place (Section 11D.5).
@@ -150,6 +151,73 @@ A verdict that withholds the write is, immediately before any of its effects, ch
   - Transition the issue to `reactions.merge_completion.target_state`, the last orchestrator-driven tracker-state write in an issue's life, after the optional dispatch-time in-progress transition and the handoff transition on worker exit (§11G).
   - On failure, route by tracker error kind (§11G.5): a transport or API failure, or any other kind, retries with backoff bounded by `reactions.merge_completion.max_retries`, then escalates; an auth or payload failure escalates immediately, consuming no retry budget, and an escalation keeps the entry pending and makes no further transition call until it ends (a restart resumes one call, Section 11G.6); a not-found issue stops, marks the fingerprint dispatched, and logs a warning, with no escalation.
   - No orchestration-state transition occurs: the claim was already released when the issue entered the handoff state.
+
+#### Reaction watch
+
+A *fix* is a continuation run that the CI, review comment, bot review, or merge conflict reaction schedules, and these are the *fix kinds*. A label command is not a fix kind. The *watch* of a fix kind is its `pending_reactions` entry, the *mark* is the dispatched flag on the kind's `reaction_fingerprints` row, a *try* is one count in `reaction_attempts`, and the *subject* is what a fix is scheduled for: the head commit, or the comment set for the review kinds.
+
+A fix kind's watch is away only while its own fix is queued or running. It comes back when that fix ends or leaves the retry slot, unless the issue is gone, terminal, or handed to its next stage.
+
+**Queued and started fixes.**
+
+- Scheduling a fix counts a try and sets the kind's watch aside, outside `pending_reactions`.
+- When the fix starts, its fingerprint is marked dispatched, and both the set-aside watch and any pending entry of the kind are deleted.
+- Each reconcile pass, after it re-arms overdue retries (Section 7.5), puts back every set-aside watch whose fix has left the retry slot, once no run of the issue is in flight. The put-back clears the recorded head time, so a dropped rebase's unchanged head does not read as a person's push that resets the count, restarts the watch window, and returns the try of a fix that never started. An entry the kind already has stays as it is.
+- A retry timer that finds no issue, or an issue without an ID, identifier, or title, discards the set-aside watch.
+
+**Worker exit.** Every exit that makes no hop applies the following, whatever the exit kind.
+
+- An exit that finds the issue terminal, by the run's own observation, the verification read, or a terminal handoff target, deletes the issue's tries, set-aside watches, and ended-fix records, and restores no watch.
+- A fix whose kind has no pending entry gets one, built as a normal exit builds it (Section 9.5). When the retry slot holds a retry of that fix, the watch is set aside with it instead.
+- A fix that stopped `blocked` gets its try back.
+- When the issue is parked, the fix's mark is lifted and the fingerprint is kept.
+- The pull request comes from `.sortie/scm.json`. A fix that reports no workspace path, or whose file names no pull request, uses the pull request it was dispatched to continue.
+- A run's comments are recorded as handed off when it exits normally, except the comments of a review or bot review fix that stopped `blocked` or whose handoff was withheld.
+
+**Marks.** When a fix ends while the kind's stored fingerprint is still marked dispatched, the orchestrator records in memory, for that issue and kind, the end time and the fingerprint. A fingerprint stored during the run is unmarked and is not recorded as the one the fix was given. A later run of the issue moves that time forward, because any run may push.
+
+- For a kind with no such record, the stored mark alone decides: a marked subject is skipped.
+- For a kind with a record, the stored mark is ignored. The pass skips only the subject the recorded fix was given, while a run of the issue is in flight and until one minute has passed since the recorded time, so the forge can show a new head.
+- A triage answer of `handled` deletes the kind's record, so the mark that answer sets holds.
+- For the review kinds the handed-off comment set also applies: a set with no new comment starts nothing (Section 11B.4).
+
+**Holds.** A *hold* keeps a due watch from starting anything, and the state API serves it as the entry's `wait`.
+
+| `wait` | Applies when | Where it is checked |
+| --- | --- | --- |
+| `parked` | The issue is parked, for any reason | In each fix pass, immediately before the retry-slot check |
+| `budget` | The issue is not parked, and `agent.max_sessions`, `agent.max_tokens`, or `agent.max_cost_usd` holds it (Section 8.4) | In each fix pass, immediately before the retry-slot check |
+| `issue_state` | The issue reads outside `tracker.handoff_state` (every state does when none is configured) and has no running, retry, or claim entry and no park | After the tracker state refresh, for each due entry with no standing escalation, with no forge call. A failed refresh keeps the entries that already wait this way |
+
+A held entry appends no run-history row, spends no try, runs no triage, escalates nothing, and restarts its watch window. The CI, review comment, and bot review passes apply the mark rules before the `parked` and `budget` checks, so for the first minute after a fix ends in a park an entry with an unchanged subject shows its ordinary wait. The merge conflict pass checks the holds first. A hold that has lasted longer than `workspace.retention_days`, when that is set, ends the watch: the entry is dropped as an elapsed watch window drops it, with a warning naming the wait.
+
+**What each ending leaves.** A try comes back only when the fix never started or stopped `blocked`, and a blocked stop needs a release before another fix starts. An unchanged subject therefore takes the next try, which is another fix while tries remain and the configured escalation after that. No ending escalates at once. In both tables the holds above apply first.
+
+| A started fix ends with | Watch | Mark | Try | What a person sees |
+| --- | --- | --- | --- | --- |
+| A normal exit, `needs-human-review`, or `no-change-needed`, and a new subject | Back | None on the new subject | Spent | The next try if the new subject fails, conflicts, or draws a comment |
+| The same, with the comments unchanged (review, bot review) | Back | Stands | Spent | The answer on the pull request, because a run was given every comment (Section 11B.4) |
+| The same with the head unchanged (CI, merge conflict), an error with no retry, a cancellation, a run stopped at a ceiling, or a retried error while another kind holds the retry slot | Back | Ignored after one minute | Spent | The next try. A bot review with no inline comment never escalates (Section 11D.5), so it ends in silence |
+| A retried error, a stall, a usage limit, or a withheld handoff | Back once the retry ends or is dropped | Stands until then | Spent once | The retry on the dashboard |
+| `blocked` | Back, waits as `parked` | Lifted | Returned | The parking label, then the same fix after the release |
+| A token limit, or the consecutive-absence ceiling (Section 14.2) | Back, waits as `parked` | Lifted | Spent | The parking label, then the next try after the release, which for a rebase at `max_retries: 1` is the escalation |
+| The process stopping | Rebuilt at startup for an issue in the handoff state (Section 7.4) | Stands | Count lost | Nothing on that subject |
+
+A terminal issue, a terminal `tracker.no_change_state`, and a stage hop leave neither a watch nor a count.
+
+| A queued fix is dropped because | Watch | Then |
+| --- | --- | --- |
+| The issue reads no state twice, or its state or an open blocker has paused the retry for 30 minutes | Back, waits as `issue_state` | It acts once the issue is back in the handoff state. An active issue gets an ordinary run, whose exit seeds every watch |
+| `agent.max_sessions`, `agent.max_tokens`, or `agent.max_cost_usd` is reached | Back, waits as `budget` | One `budget.held` notice, and an attention item until the ceiling rises or the issue leaves the active and handoff states. It acts when the ceiling rises, with the exception below for failing checks. An active issue waits as `issue_state` and gets an ordinary run then |
+| The issue is parked | Back, waits as `parked` | It acts after the release |
+| A fresh run of the issue, or another run's soft stop or failed handoff write, takes its place | Back once no run of the issue is in flight | It decides again from the live subject |
+| The issue is not found, or is returned without an ID, identifier, or title | None | Nothing, because no issue is left to work on or to tell |
+
+The exception for failing checks: the CI pass stores a `ci_failed` run-history row (Section 11A.6) before the retry timer reads the session count, and `agent.max_sessions` counts that row. A waiting CI fix therefore starts only when `max_sessions` is at least the issue's used sessions plus two. Each refused try stores one more row, so raising the ceiling by one each time never starts the fix, and raising it by two is enough only when the used count equals the old ceiling.
+
+A dropped retry of a started fix keeps its try spent and follows the row of that fix's last ending.
+
+Set-aside watches and the record of ended fixes are not persisted. After a restart, a subject that still carries its mark starts no run.
 
 ### 7.4 Idempotency and Recovery Rules
 
@@ -181,9 +249,11 @@ Retry staleness is measured from a monotonic timestamp captured before arming th
 
 `retry_attempts` holds at most one entry per issue: the retry slot. The entry's reaction kind records the owner, with the empty string meaning the orchestrator's own continuation lane. Every code path that wants to schedule a retry for an issue (a challenger) checks whether the slot is occupied before writing. A non-nil occupant (the incumbent) means another unit of work already owns the issue's next dispatch; the challenger defers instead of overwriting it, leaving the incumbent untouched and making no other state mutation. The rule keys on occupancy alone: it does not compare owners, rank reaction kinds, or preempt.
 
+A CI, review comment, bot review, or merge conflict fix that leaves the slot without starting does not take its watch with it: a reconcile pass puts the watch back once no run of the issue is in flight, and returns the unused try. The exceptions are an issue that is terminal or handed to its next stage, one that the retry timer cannot find, and one that is returned without an ID, identifier, or title (Section 7.3, Reaction watch).
+
 Only two writers are exempt from checking first, because each frees the slot itself immediately before writing back into it: the retry-timer handler's inner reschedule and its re-arm under a spend hold (Section 8.4), which pop and delete the entry they are replacing before rescheduling it, and the overdue-retry re-arm pass (below), which cancels the same entry before re-arming it with a zero delay. Every other writer is admitted only into a free slot.
 
 Two liveness bounds keep an arbitrated slot from being held for the process lifetime:
 
-- A reaction retry that the issue's own current state does not permit to dispatch is rescheduled with backoff, but only for as long as it has been pausing consecutively for that reason. Once that dwell reaches 30 minutes, the entry is dropped instead of rescheduled, its persisted row deleted, the claim released, and a warning logged naming the kind and how long it had paused. The dwell resets whenever the entry is held for any other reason, so an otherwise healthy retry is never penalized for an unrelated pause.
+- A reaction retry that the issue's own current state does not permit to dispatch is rescheduled with backoff, but only for as long as it has been pausing consecutively for that reason. Once that dwell reaches 30 minutes, the entry is dropped instead of rescheduled, its persisted row deleted, the claim released, and a warning logged naming the kind and how long it had paused. A dropped fix's watch comes back and waits as `issue_state` (Section 7.3, Reaction watch). The dwell resets whenever the entry is held for any other reason, so an otherwise healthy retry is never penalized for an unrelated pause.
 - A retry entry whose timer event was dropped (Section 8.4) never fires again on its own. A reconcile pass detects any entry whose due time is more than 60 seconds in the past and still carries an active timer handle, and re-arms it with a zero delay, changing nothing about the entry but its timer. A retry reconstructed at startup and still awaiting its first activation is excluded from this pass, so a restart alone never produces the re-arm warning.

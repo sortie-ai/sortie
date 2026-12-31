@@ -140,6 +140,7 @@ Fields:
   - Default: `0` (disables the bound).
   - A value from `1` to `29` and any negative value are rejected when the configuration is parsed.
   - The window is evaluated by the periodic workspace sweep.
+  - The same value bounds how long a reaction watch stays on hold (Section 5.3.8).
 
 #### 5.3.4 `hooks` (object)
 
@@ -332,6 +333,8 @@ Fields:
 
 Reaction configuration. Each key under `reactions` identifies a reaction kind (e.g. `ci_failure`, `review_comments`). The orchestrator creates pending reaction entries on normal worker exit and processes them during the reconcile tick. Reaction kinds are extensible: unknown kind keys are parsed into a generic `ReactionConfig` and made available to future consumers.
 
+A *fix* is a continuation run that `ci_failure`, `review_comments`, `bot_review`, or `merge_conflicts` schedules, and the pending entry of such a kind is its *watch*. The watch is away only while its own fix is queued or running. It comes back when that fix ends, whatever the exit kind, or leaves the retry slot, unless the issue is gone, terminal, or handed to its next stage. The restored watch takes its pull request from `.sortie/scm.json`, or else from the pull request the fix was dispatched to continue. A due watch starts nothing while it is on hold, and the state API serves the hold as `wait`: `parked` under any park, `budget` while a per-issue ceiling holds the issue, and `issue_state` while the issue reads outside `tracker.handoff_state` and Sortie does not drive it. A hold restarts the watch window, and one that lasts longer than `workspace.retention_days`, when set, ends the watch. Section 7.3 (Reaction watch) states the full rules.
+
 **Common fields per reaction kind:**
 
 Each reaction kind sub-object shares a common field schema:
@@ -360,7 +363,7 @@ Remaining keys within a kind sub-object are collected into an `Extra` map for ki
 See Section 11A for the CI feedback contract. Extra fields:
 
 - `max_log_lines` (integer, via Extra): maximum number of log lines in the CI failure log excerpt (Section 11A.2). Default: `50`.
-- `watch_window_ms` (integer, via Extra): bounds a pending CI entry's age, measured from the last recorded head, or from the next check that a wait under a token-limit park set when that is later. Default: `86400000` (twenty-four hours). MUST be non-negative and MUST NOT exceed `9223372036854`. `0` removes the clock bound. A standing escalation is never aged out.
+- `watch_window_ms` (integer, via Extra): bounds a pending CI entry's age, measured from the last recorded head, or from the last restart of the watch (the put-back of a dropped fix, or the next check that a hold set) when that is later. Default: `86400000` (twenty-four hours). MUST be non-negative and MUST NOT exceed `9223372036854`. `0` removes the clock bound. A standing escalation is never aged out.
 
 **Reaction kind: `review_comments`**
 
@@ -371,7 +374,7 @@ Extra fields:
 - `poll_interval_ms` (integer, via Extra): polling interval for review comments. Default: `120000` (2 minutes). Minimum: `30000`.
 - `debounce_ms` (integer, via Extra): debounce window after the last detected comment before dispatching. Default: `60000` (60 seconds). MUST be non-negative.
 - `max_continuation_turns` (integer, via Extra): maximum review-fix continuation dispatches per issue before escalation. Default: `3`. MUST be positive.
-- `watch_window_ms` (integer, via Extra): bounds a pending review-comments entry's age, measured from the entry's creation, or from the last restart of the watch: a retry-slot deferral, or the next check that a wait under a token-limit park set. A pass that defers the entry for the retry slot or a token-limit park restarts the clock. Default: `1800000` (thirty minutes). MUST be non-negative and MUST NOT exceed `9223372036854`. `0` removes the clock bound. A standing escalation is never aged out.
+- `watch_window_ms` (integer, via Extra): bounds a pending review-comments entry's age, measured from the entry's creation, or from the last restart of the watch: a retry-slot deferral, the put-back of a dropped fix, or the next check that a hold set. A pass that defers the entry for the retry slot or a hold restarts the clock. Default: `1800000` (thirty minutes). MUST be non-negative and MUST NOT exceed `9223372036854`. `0` removes the clock bound. A standing escalation is never aged out.
 
 Example:
 
@@ -422,20 +425,20 @@ Extra fields:
 - `bot_usernames` (list of strings, via Extra): allowlist of bot logins. A comment is bot-authored when the platform reports a bot user type or when its author login matches an entry here, case-insensitively. Default: empty. A value that is not a list, or a list holding a non-string element, is rejected with a configuration error.
 - `poll_interval_ms` (integer, via Extra): polling interval for bot comments. Default: `60000` (1 minute). Minimum: `30000`.
 - `max_continuation_turns` (integer, via Extra): maximum bot-fix continuation dispatches per issue before escalation. Default: `5`. MUST be positive.
-- `watch_window_ms` (integer, via Extra): bounds a pending bot-review entry's age, measured from the entry's creation, or from the last restart of the watch: a retry-slot deferral, or the next check that a wait under a token-limit park set. A pass that defers the entry for the retry slot or a token-limit park restarts the clock. Default: `1800000` (thirty minutes). MUST be non-negative and MUST NOT exceed `9223372036854`. `0` removes the clock bound. A standing escalation is never aged out.
+- `watch_window_ms` (integer, via Extra): bounds a pending bot-review entry's age, measured from the entry's creation, or from the last restart of the watch: a retry-slot deferral, the put-back of a dropped fix, or the next check that a hold set. A pass that defers the entry for the retry slot or a hold restarts the clock. Default: `1800000` (thirty minutes). MUST be non-negative and MUST NOT exceed `9223372036854`. `0` removes the clock bound. A standing escalation is never aged out.
 
 The kind reads no `debounce_ms` field: bot comments arrive in bulk on push and dispatch immediately.
 
 **Reaction kind: `merge_conflicts`**
 
-Merge-conflict detection and resolution. When configured, the orchestrator polls mergeability on Sortie-created open PRs each reconcile cycle. Mergeability is evaluated on every due tick, and while a PR remains conflicted the orchestrator dispatches one rebase-and-resolve continuation turn per distinct conflicting head commit, subject to the retry budget; re-observing the same head dispatches nothing further. A return to no-conflict is not required between attempts. See Section 11E for the full contract. (Runtime kind value: `merge-conflict`.)
+Merge-conflict detection and resolution. When configured, the orchestrator polls mergeability on Sortie-created open PRs each reconcile cycle. Mergeability is evaluated on every due tick, and while a PR remains conflicted the orchestrator dispatches a rebase-and-resolve continuation turn per conflicting head commit, subject to the retry budget. A head that a rebase turn leaves unchanged takes the next try while the budget lasts, and the configured escalation after that (Section 7.3, Reaction watch). A return to no-conflict is not required between attempts. See Section 11E for the full contract. (Runtime kind value: `merge-conflict`.)
 
 `max_retries` defaults to `1` for this kind rather than the common default of `2`, because merge-conflict resolution by a coding agent is less likely to succeed on a second attempt.
 
 Extra fields:
 
 - `poll_interval_ms` (integer, via Extra): polling interval for the conflict-detection state machine. Default: `60000` (1 minute). Minimum: `30000`.
-- `watch_window_ms` (integer, via Extra): bounds a pending merge-conflict entry's age, measured from the entry's creation rather than from the last recorded head, or from the last restart of the watch: a retry-slot deferral, or the next check that a wait under a token-limit park set. A pass that defers the entry for the retry slot or a token-limit park restarts the clock. Default: `1800000` (thirty minutes). MUST be non-negative and MUST NOT exceed `9223372036854`. `0` removes the clock bound. A standing escalation is never aged out.
+- `watch_window_ms` (integer, via Extra): bounds a pending merge-conflict entry's age, measured from the entry's creation rather than from the last recorded head, or from the last restart of the watch: a retry-slot deferral, the put-back of a dropped fix, or the next check that a hold set. A pass that defers the entry for the retry slot or a hold restarts the clock. Default: `1800000` (thirty minutes). MUST be non-negative and MUST NOT exceed `9223372036854`. `0` removes the clock bound. A standing escalation is never aged out.
 
 **Reaction kind: `merge_completion`**
 

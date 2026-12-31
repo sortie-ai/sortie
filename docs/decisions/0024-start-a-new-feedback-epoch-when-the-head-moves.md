@@ -70,7 +70,7 @@ Unknown takes the conservative branch on each axis, and the two axes differ. It 
 
 | Counter                                                | Resets | Condition                                       |
 | ------------------------------------------------------ | ------ | ----------------------------------------------- |
-| The watch clock that bounds the pending entry           | Yes    | Any head change.                                |
+| The watch clock that bounds the pending entry           | Yes    | Any head change, a hold on the issue, or a fix dropped before it started. |
 | Attempt count for `reactions.ci_failure`                | Yes    | Only when the change is positively not the orchestrator's own work. |
 | Attempt count for `reactions.merge_conflicts`           | Yes    | Only when the change is positively not the orchestrator's own work. |
 | Attempt counts of the kinds a new epoch does not re-arm | No     |                                                 |
@@ -83,7 +83,7 @@ The condition on the attempt reset carries the whole safety argument. Without it
 
 ### The watch window
 
-`reactions.ci_failure.watch_window_ms` bounds how long the orchestrator keeps watching a pull request once every reaction condition has resolved. The age is measured from the last observed head change rather than from the entry's creation, so an actively worked pull request stays watched and only silence ages it out. The default is `86400000`, twenty-four hours: the smallest window that covers the dominant real case, a reviewer who returns the next working day and pushes a fixup. Setting `0` removes the clock bound.
+`reactions.ci_failure.watch_window_ms` bounds how long the orchestrator keeps watching a pull request once every reaction condition has resolved. The age is measured from the last observed head change rather than from the entry's creation, so an actively worked pull request stays watched and only silence ages it out. The age also restarts while the reaction may not act, because the issue is parked, out of its budget, or outside the handoff state, and when a queued fix is dropped before it starts: none of these is silence of the pull request. The default is `86400000`, twenty-four hours: the smallest window that covers the dominant real case, a reviewer who returns the next working day and pushes a fixup. Setting `0` removes the clock bound.
 
 The watch also ends, whatever the clock says, when the pull request merges or closes, or when the tracker issue enters a state listed in `tracker.terminal_states`. Past the window the pull request is not abandoned: applying `reactions.label_commands.fix_label` re-arms it by hand.
 

@@ -54,7 +54,7 @@ The CI verdict and the merge gate keep answering from one shared conclusion rule
 
 ### The mechanism already exists
 
-Nothing here is a new concept for this system. One forge's merge gate already refuses a gate verdict from a pipeline that does not describe the current head. The sibling reactions already re-resolve the head on every pass. The fingerprint that prevents a second dispatch for the same ref already clears itself when the ref changes, and was inert only because the ref could not move. The decision extends an accepted rule to the one reader that had not adopted it, and by doing so it closes two independently reported defects with a single rule rather than two unrelated patches.
+Nothing here is a new concept for this system. One forge's merge gate already refuses a gate verdict from a pipeline that does not describe the current head. The sibling reactions already re-resolve the head on every pass. The fingerprint that marks a ref as dispatched already clears its mark when the ref changes, and was inert only because the ref could not move. The decision extends an accepted rule to the one reader that had not adopted it, and by doing so it closes two independently reported defects with a single rule rather than two unrelated patches.
 
 ### Considered Options in Detail
 

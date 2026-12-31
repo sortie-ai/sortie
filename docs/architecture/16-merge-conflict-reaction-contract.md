@@ -1,6 +1,6 @@
 ## 11E. Merge Conflict Reaction Contract
 
-The `auto-merge` contract in §11C defers indefinitely when `Mergeability == dirty` (§11C.5); it does not act on the conflict. This section defines the complementary contract: the `merge-conflict` reaction kind detects that a managed open PR has merge conflicts, dispatches a single rebase-and-resolve continuation turn per no-conflict-to-conflict transition, and escalates under an independent episodic budget. Like §11B and §11D it is a read-only integration; it never calls `MergePR` or modifies the SCM platform state directly.
+The `auto-merge` contract in §11C defers indefinitely when `Mergeability == dirty` (§11C.5); it does not act on the conflict. This section defines the complementary contract: the `merge-conflict` reaction kind detects that a managed open PR has merge conflicts, dispatches a rebase-and-resolve continuation turn, dispatches another when a finished rebase leaves the conflict in place, up to `max_retries` rebases for a conflict episode, and then escalates under an independent episodic budget. Like §11B and §11D it is a read-only integration; it never calls `MergePR` or modifies the SCM platform state directly.
 
 The two kinds coexist on the same PR without interference. Each owns a distinct `pending_reactions` entry, `reaction_fingerprints` row, and `reaction_attempts` counter, because every key is composed via `ReactionKey(issue_id, kind)` and the fingerprint table primary key is `(issue_id, kind)`. There is the same YAML-versus-runtime asymmetry §11C.4 documents for auto-merge: the operator sets `reactions.merge_conflicts` in `WORKFLOW.md`, while the runtime and persisted kind discriminator is `merge-conflict`.
 
@@ -22,7 +22,7 @@ Closed     bool
 
 A PR is conflicted when `status.Mergeability == MergeabilityDirty`. `MergeabilityUnknown` is a deferral condition (the provider is still computing), not a conflict. The two values MUST NOT be conflated: `MergeabilityUnknown` defers at the poll interval without touching the fingerprint or the attempt counter, exactly as auto-merge handles it (§11C.5).
 
-Not every adapter can satisfy the rule. The Gitea adapter's single `mergeable` boolean cannot separate a conflict from an in-progress recheck, so it maps a conflicted pull request to `MergeabilityUnknown` and never to `MergeabilityDirty` (§11C.5). This reaction therefore never arms on that provider: its entry takes the unknown-mergeability deferral on every tick until its age passes the configured watch window, which escalates nothing and leaves no tracker-visible signal. A deployment that sets the window to `0` leaves such an entry polling until the tracker issue reaches a terminal state. Configuration shape is still valid, so neither the offline validator nor construction rejects the pairing.
+Not every adapter can satisfy the rule. The Gitea adapter's single `mergeable` boolean cannot separate a conflict from an in-progress recheck, so it maps a conflicted pull request to `MergeabilityUnknown` and never to `MergeabilityDirty` (§11C.5). This reaction therefore never arms on that provider: its entry takes the unknown-mergeability deferral on every tick until its age passes the configured watch window, which escalates nothing and leaves no tracker-visible signal. A deployment that sets the window to `0` leaves such an entry polling until the tracker issue reaches a terminal state, a stage hop releases it, or a hold outlasts `workspace.retention_days` (§11E.3). Configuration shape is still valid, so neither the offline validator nor construction rejects the pairing.
 
 ### 11E.3 Reconcile loop integration
 
@@ -34,7 +34,7 @@ Loop body per `ReactionKindMergeConflict` entry in `state.PendingReactions`:
 
 1. Delete the entry from the map (prevents reprocessing within the same tick).
 2. Type-assert `KindData` to `*MergeConflictReactionData`; on mismatch, log and skip.
-3. Drop the entry when its age, counted from the entry's creation, its last retry-slot deferral, or the next check its last wait `parked` set, and never from the last recorded head, exceeds the configured `reactions.merge_conflicts.watch_window_ms` (default `1800000`, thirty minutes; `0` removes the bound). The window never drops an entry whose escalation stands (§11E.5).
+3. Drop the entry when its age, counted from the entry's creation or the latest restart of the window (a retry-slot deferral, the next check a hold set, or the return of a watch whose queued rebase left the retry slot), and never from the last recorded head, exceeds the configured `reactions.merge_conflicts.watch_window_ms` (default `1800000`, thirty minutes; `0` removes the bound). The window never drops an entry whose escalation stands (§11E.5).
 4. Respect the `PendingRetryAt` poll throttle: if `now < PendingRetryAt`, re-enqueue and continue.
 5. If the entry holds a triage run that has not finished (Section 5.3.8), re-enqueue it ready for the next tick and continue. `GetMergeability` is not called and the pending-backoff counter is untouched.
 6. Call `GetMergeability`. On error, increment the pending-backoff counter, set `PendingRetryAt`, re-enqueue, count `sortie_merge_conflict_checks_total{result="error"}`, and continue.
@@ -45,18 +45,25 @@ Loop body per `ReactionKindMergeConflict` entry in `state.PendingReactions`:
 
 An entry whose escalation stands (§11E.5) runs steps 1 to 6 and the switch of step 7 as above, and the dirty branch differs. A head whose fingerprint equals the escalation's subject re-enqueues the entry at `now + poll_interval` and does nothing else: no dispatch, no escalation action, no triage run, and no counter change. A head whose fingerprint differs from the subject ends the escalation, and the pass goes on through the guards of Section 11E.4 and the head-change block as for an entry with none. A not-dirty read ends the escalation through the episode exit of step 7.
 
+The watch is on hold while its wait is `issue_state`, `parked`, or `budget`. The pass sets `parked` and `budget` (§11E.4). The tracker state refresh sets `issue_state` before this pass, on a due entry with no standing escalation whose issue reads outside `tracker.handoff_state` while Sortie does not drive it (Section 8.5 Part B), and restarts the watch window. A hold that lasts longer than `workspace.retention_days`, when set, ends the watch as an elapsed window does, with a warning that names the wait (Section 7.3).
+
 ### 11E.4 Fingerprint and deduplication
 
 Before any dispatch, the dirty branch applies the precondition guards below, in order. Each runs before any counter increment, so a deferral never burns an attempt:
 
-- **Park guard**: while the issue is parked for a token limit (park reason `turn_token_limit`, Section 14.2), the branch defers as a whole, re-enqueuing the pending entry with the wait `parked`, its next check one `reactions.merge_conflicts.poll_interval_ms` ahead, and its watch window restarted from that check, its creation time unchanged, and returning without touching the fingerprint, the counter, or `sortie_merge_conflict_checks_total`. A park of another reason does not defer the branch.
+- **Hold guard**: while the issue is held (parked, for any reason, or at a per-issue budget: `agent.max_sessions`, `agent.max_tokens`, or `agent.max_cost_usd`), the branch defers as a whole, re-enqueuing the pending entry with the wait `parked`, or `budget` when the issue is not parked, its next check one `reactions.merge_conflicts.poll_interval_ms` ahead, and its watch window restarted from that check, its creation time unchanged, and returning without touching the fingerprint, the counter, or `sortie_merge_conflict_checks_total`.
 - **Retry-slot guard**: consult the retry slot (Section 7.5) next, ahead of the remaining guards. A non-nil incumbent means the branch defers as a whole, re-enqueuing the pending entry with its watch window restarted, its creation time unchanged, and returning without touching the fingerprint, the counter, or `sortie_merge_conflict_checks_total`.
 - **D1a**: if `status.HeadSHA == ""`, defer at poll interval (no rebase anchor).
 - **D1b**: if `status.BaseBranch == ""`, defer at poll interval (no rebase target). This is defense-in-depth: every wired adapter always populates `BaseBranch` (§11E.1), so D1b is a safety net rather than a normal-operation path on any of them.
 
 After the guards pass, the fingerprint is computed as `sha256(headSHA)` and upserted into `reaction_fingerprints` with `kind = "merge-conflict"`. The reaction reuses the existing table; no migration is required. The fingerprint key `(issue_id, "merge-conflict")` is independent of the `"merge"` fingerprint the auto-merge reaction maintains.
 
-When the stored fingerprint matches the computed value and is marked dispatched, the entry is re-enqueued at `now + poll_interval` with no increment and no dispatch. This dedup prevents a persistent same-head observation from firing multiple continuations while the rebase is in flight.
+The mark holds a head, so that the entry is re-enqueued at `now + poll_interval` with no increment and no dispatch, in these cases:
+
+- No rebase for the issue has ended in this process, the stored fingerprint matches the computed value, and it is marked dispatched.
+- The head is the one the latest ended rebase was given, and either a run of the issue is in flight or less than one minute has passed since that rebase, or a later run of the issue, ended. The minute lets the forge show a pushed head.
+
+After that minute an unchanged conflicting head takes the next try and then the escalation. A rebase whose exit leaves the issue parked lifts the mark and keeps the fingerprint. A triage `handled` answer makes the pass forget an ended rebase, so its mark holds.
 
 The fingerprint churns on each new push: a new head SHA produces a new fingerprint with `dispatched = 0`, so a conflict that persists across a rebase re-arms a new attempt. The not-dirty branch deletes the row entirely when the PR is not dirty, so the first subsequent dirty observation always finds `dispatched = 0` and dispatches.
 
@@ -98,8 +105,6 @@ Cross-kind isolation: `escalateMergeConflictFailure` MUST scope all deletions to
 
 ### 11E.6 Continuation data
 
-The retry-slot guard in Section 11E.4 is unaffected by anything in this section: a deferral returns before `dispatchMergeConflictContinuation` is ever called, so the `MarkReactionDispatched` timing this section describes only ever runs on a tick that actually dispatches.
-
 `dispatchMergeConflictContinuation` schedules a continuation turn via `ScheduleRetry` with the prompt key `merge_conflict`, admitted into the slot the guard above already confirmed is free. The continuation map contains:
 
 | Key | Value |
@@ -109,13 +114,13 @@ The retry-slot guard in Section 11E.4 is unaffected by anything in this section:
 | `head_sha` | `status.HeadSHA` at dispatch time |
 | `base` | `status.BaseBranch`, the PR's real target branch, read live from `GetMergeability` on this tick |
 
-`base` is always the PR object's actual base ref, not an assumed default branch. The orchestrator already holds the PR object and cannot diverge from the platform's view; the agent does not re-derive the base independently. `MarkReactionDispatched` is called on the same tick the continuation is scheduled; this is the marker the dirty branch's dedup guard reads in subsequent ticks.
+`base` is always the PR object's actual base ref, not an assumed default branch. The orchestrator already holds the PR object and cannot diverge from the platform's view; the agent does not re-derive the base independently. The pass does not mark the fingerprint. The shared retry-dispatch path marks it when the scheduled rebase fires and dispatch succeeds, as for the other reactions that start a run, so a rebase dropped before it starts leaves no mark. The per-episode increment is given back when the scheduled rebase never starts, or when it starts and stops `blocked` (Section 7.3).
 
 The `merge_conflict` key MUST be registered in `prompt.continuationKeys` and seeded to nil in the template data map so `Option("missingkey=error")` does not reject templates that reference the field when no conflict continuation is active.
 
 ### 11E.7 Seeding and recovery
 
-Worker-exit seeding applies the same metadata predicate `review` and `bot-review` use: an entry is created only when `SCMMetadata` reports `pr_number > 0` and non-empty `owner`, `repo`, and `branch`. The seeding block runs in the `WorkerExitNormal` branch of `HandleWorkerExit`, after the existing auto-merge enqueue block, guarded on `params.SCMAdapter != nil && params.MergeConflictReactionConfigured`. The rebase continuation's own exit seeds it again (Section 7.3): the dispatch consumed the entry, and the rebase may push a head that conflicts once the base moves again. A rebase continuation whose run ends with no retry to follow it and no watch seeded by its exit puts back the entry its dispatch consumed, whatever the exit kind: a non-retryable error, a cancellation with no retry queued, a usage-limit release, or a normal exit whose workspace metadata names no pull request. It does not when the exit, or reconciliation during the run, found the issue terminal, when the issue is parked, or when another entry, run, or retry already holds the issue. The restored entry carries the pull request the rebase was dispatched for and starts a fresh watch window. A rebase retry the retry timer drops before it starts (past the paused dwell, on a second reading with no state label, or on an issue missing a required field) puts back nothing: the timer drops it because the issue left the handoff state without going terminal, and a watch put back there would schedule and drop a rebase on every pass for as long as the issue stays out. Startup recovery watches the pull request again once the issue is back in the handoff state. A "create only if absent" guard preserves an in-progress pending entry across re-exits, matching the review, bot-review, and auto-merge kinds. The guard also preserves a standing escalation, because a worker exit seeds only when no entry exists.
+Worker-exit seeding applies the same metadata predicate `review` and `bot-review` use: an entry is created only when `SCMMetadata` reports `pr_number > 0` and non-empty `owner`, `repo`, and `branch`. The seeding block runs in the `WorkerExitNormal` branch of `HandleWorkerExit`, after the existing auto-merge enqueue block, guarded on `params.SCMAdapter != nil && params.MergeConflictReactionConfigured`. Section 7.3 states when the watch returns after a rebase it fired, whatever the exit kind, or after a queued rebase leaves the retry slot, which endings leave no watch, and where the pull request comes from when the workspace names none. A returned watch has no recorded head, so its first conflicting head is attributed `unknown` and resets no counter. A "create only if absent" guard preserves an in-progress pending entry across re-exits, matching the review, bot-review, and auto-merge kinds. The guard also preserves a standing escalation, because a worker exit seeds only when no entry exists.
 
 Startup recovery re-seeds a `merge-conflict` pending entry for recent handoff-stage issues when `SCMMetadata` passes the same predicate. The recovered count is surfaced in the startup recovery log. Recovery is gated on the configured flag, so a configured-but-providerless setup recovers no entries, matching the §11D.6 pattern for bot-review.
 
@@ -149,16 +154,20 @@ Per-issue `merge-conflict` reaction lifecycle (the `issue_id:merge-conflict` slo
 | From | Event | To | Action |
 |------|-------|----|--------|
 | (none) | Worker exits normally and passes the reaction-enqueue gate or is a reaction continuation's exit that re-seeds the head watches (§7.3; a made stage hop never does either), SCM adapter and merge-conflict configured, PR metadata present | pending | Seed the entry if absent. |
+| (none) | A rebase ends, whatever the exit kind, and neither the terminal exit nor the stage hop of §7.3 applies | pending | Seed the entry if absent. While a retry of the rebase is queued, the entry is set aside with it. |
+| (none) | A queued rebase leaves the retry slot and no run of the issue is in flight (§7.3; an issue not found, or returned without id, key, or title, gets none) | pending | Put the watch back and restart its window. A rebase that never started gets its try back. |
+| pending | Issue parked or at a per-issue budget on a conflicting read, or read outside `tracker.handoff_state` while Sortie does not drive it | pending | Hold: re-enqueue with the wait and restart the watch window. |
+| pending | Hold older than `workspace.retention_days`, when set | (none) | As for an elapsed window, with a warning that names the wait. |
 | pending | Reconcile tick, `now < PendingRetryAt` | pending | Re-enqueue, no API call. |
 | pending | Reconcile tick, fetch error | pending | Increment backoff, set `PendingRetryAt`, re-enqueue, count error. |
 | pending | Reconcile tick, `Mergeability == unknown` | pending | Re-enqueue at `now + poll_interval`; do not touch fingerprint or counter. |
 | pending | Reconcile tick, `Mergeability != dirty` | pending | Delete fingerprint; delete per-episode counter; re-enqueue. Episode closes. |
 | pending | Reconcile tick, `Mergeability == dirty`, precondition guard fails (empty HeadSHA or BaseBranch) | pending | Re-enqueue at `now + poll_interval`; do not increment counter. |
-| pending | Reconcile tick, `Mergeability == dirty`, fingerprint dispatched for this head | pending | Re-enqueue at `now + poll_interval`; do not increment counter. |
-| pending | Reconcile tick, `Mergeability == dirty`, new head this reaction has not dispatched for, attribution `not_orchestrator` | pending | Delete the per-episode counter before incrementing, so the reported attempt count is `1` rather than continuing to climb across successive conflicting heads; record `HeadRecordedAt`. |
-| pending | Reconcile tick, `Mergeability == dirty`, new head this reaction has not dispatched for, attribution `unknown` | pending | Leave the per-episode counter at its prior value; record `HeadRecordedAt`. |
-| pending | Reconcile tick, `Mergeability == dirty`, new head, `attempts <= MaxRetries` | dispatched | Increment per-episode counter; schedule continuation; mark dispatched; count dispatched. |
-| pending | Reconcile tick, `Mergeability == dirty`, new head, `attempts > MaxRetries` | escalated | Apply escalation and record it on the entry; delete the fingerprint row; leave the per-episode counter at the rebases dispatched. The entry stays pending. MUST NOT release the claim or clear sibling slots (§11E.5). |
+| pending | Reconcile tick, `Mergeability == dirty`, the mark holds this head (§11E.4) | pending | Re-enqueue at `now + poll_interval`; do not increment counter. |
+| pending | Reconcile tick, `Mergeability == dirty`, a head the mark does not hold, attribution `not_orchestrator` | pending | Delete the per-episode counter before incrementing, so the reported attempt count is `1` rather than continuing to climb across successive conflicting heads; record `HeadRecordedAt`. |
+| pending | Reconcile tick, `Mergeability == dirty`, a head the mark does not hold, attribution `unknown` | pending | Leave the per-episode counter at its prior value; record `HeadRecordedAt`. |
+| pending | Reconcile tick, `Mergeability == dirty`, a head the mark does not hold, `attempts <= MaxRetries` | dispatched | Increment per-episode counter; schedule continuation; count dispatched. The mark follows when the rebase starts (§11E.6). |
+| pending | Reconcile tick, `Mergeability == dirty`, a head the mark does not hold, `attempts > MaxRetries` | escalated | Apply escalation and record it on the entry; delete the fingerprint row; leave the per-episode counter at the rebases dispatched. The entry stays pending. MUST NOT release the claim or clear sibling slots (§11E.5). |
 | escalated | Reconcile tick, no ending fact (the same head, or `Mergeability == unknown`) | escalated | Re-enqueue at `now + poll_interval`. No dispatch, action, or triage run. |
 | escalated | Reconcile tick, `Mergeability != dirty` | pending | End the escalation; delete the fingerprint row and the per-episode counter; re-enqueue. Episode closes. |
 | escalated | Reconcile tick, `Mergeability == dirty`, head fingerprint differs from the subject | pending | End the escalation; the pass goes on as for a new head. |
