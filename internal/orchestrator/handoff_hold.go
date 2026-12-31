@@ -1176,12 +1176,17 @@ func hasNextStage(dispatch config.DispatchConfig, ruleName string) bool {
 	return ok && rule.Next != ""
 }
 
-func releaseAfterHandoff(state *State, issueID string, log *slog.Logger) (retryKept bool) {
-	if incumbent := retrySlotIncumbent(state, issueID); incumbent != nil {
+// releaseAfterHandoff keeps the slot and the claim for a queued fix or label
+// command. Any other retry would run finished work again.
+func releaseAfterHandoff(ctx context.Context, state *State, store storage.RetryEntryStore, issueID string, log *slog.Logger) (retryKept bool) {
+	if incumbent := retrySlotIncumbent(state, issueID); incumbent != nil && incumbent.ReactionKind != "" {
 		logRetrySlotDeferral(log, triggerContinuation, incumbent)
 		return true
 	}
 	CancelRetry(state, issueID)
+	if err := store.DeleteRetryEntry(ctx, issueID); err != nil {
+		log.Error("failed to delete retry entry from store", slog.Any("error", err))
+	}
 	delete(state.Claimed, issueID)
 	return false
 }

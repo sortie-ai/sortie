@@ -660,6 +660,15 @@ func TestHandoffHold_Ends(t *testing.T) {
 			want: (*holdCycle).assertHeld,
 		},
 		{
+			name: "holding exit drops the retry of a stalled run",
+			act: func(c *holdCycle) {
+				c.startRun()
+				ScheduleRetry(c.state, ScheduleRetryParams{IssueID: holdIssueID, DelayMS: 60_000}, func(string) {})
+				c.finishRun(WorkerExitNormal, newHead)
+			},
+			want: (*holdCycle).assertNoRun,
+		},
+		{
 			name: "watch window is measured from the handoff",
 			opts: []func(*holdCycle){func(c *holdCycle) { c.params.CIWatchWindow = time.Hour }},
 			act: func(c *holdCycle) {

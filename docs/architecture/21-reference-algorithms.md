@@ -1644,8 +1644,8 @@ on_worker_exit(issue_id, reason, worker_result, state):
         # label, so the next poll tick dispatches the next rule.
         pass
       else if hold is not null:
-        # No transition, handed_off outcome, or handoff metric. The retry slot and the
-        # claim are treated as after a written handoff; the stage hop count stays.
+        # No transition, handed_off outcome, or handoff metric. A queued fix or label
+        # command keeps the slot and claim, else any retry is canceled; the stage hop count stays.
         if the rule of the run has next:
           save_handoff_hold(hold)                        # the hop was not made
         end any standing ci escalation of the issue

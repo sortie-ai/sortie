@@ -918,7 +918,7 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 					if started {
 						startedHold = hold
 					}
-					retryDeferred = releaseAfterHandoff(state, workerResult.IssueID, log)
+					retryDeferred = releaseAfterHandoff(ctx, state, params.Store, workerResult.IssueID, log)
 					claimRetainedForIncumbent = retryDeferred
 					log.Info("handoff held until the checks finish",
 						slog.Int("pr_number", hold.Record.PRNumber),
@@ -926,7 +926,7 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 					)
 				}
 			} else if held.kind == exitMoved || held.kind == exitElsewhere {
-				retryDeferred = releaseAfterHandoff(state, workerResult.IssueID, log)
+				retryDeferred = releaseAfterHandoff(ctx, state, params.Store, workerResult.IssueID, log)
 				claimRetainedForIncumbent = retryDeferred
 				if held.kind == exitMoved && !handoffHeld(state, workerResult.IssueID) {
 					recordWrittenHandoff(ctx, state, params.Store, metrics,

@@ -259,7 +259,7 @@ Every result that neither starts nor continues the handoff hold removes the one 
 **While it lasts.**
 
 - The handoff hold is stored in the transaction that writes the run's history row. A rule with `next` decides its hop after that row, so the hold is then saved right after a hop that was not made, and a crash between the two costs one more run.
-- The exit writes no tracker state, records no `handed_off` outcome, and counts no handoff. The retry slot and the claim are treated as after a written handoff, and the stage hop count stays until the write.
+- The exit writes no tracker state, records no `handed_off` outcome, and counts no handoff. A queued fix or label command keeps the retry slot and the claim; otherwise any queued retry is canceled and the claim released. The stage hop count stays until the write.
 - Reactions are seeded as after a handoff, except `merge-completion`, which acts only in the handoff state (Section 11G). A standing `ci` escalation of the issue ends.
 - Only a new handoff hold publishes `handoff.held` (Section 5.3.10).
 - No run of a held issue makes the dispatch-time in-progress write.
