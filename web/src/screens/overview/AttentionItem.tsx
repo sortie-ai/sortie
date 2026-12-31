@@ -40,7 +40,6 @@ export function AttentionItem({
   const link = linkActionOf(item);
   const canAct = useCanAct();
   const key = item.display_identifier || item.issue_identifier;
-  const isCritical = item.severity === "critical";
   const isOpenable = Boolean(item.issue_identifier);
   const isLook = isSelected && showSelection;
 
@@ -67,55 +66,57 @@ export function AttentionItem({
       data-nav-key={navKey}
       onClick={handleClick}
       className={cn(
-        "grid grid-cols-[minmax(0,1fr)_auto] gap-x-md gap-y-xxs p-md max-md:grid-cols-[minmax(0,1fr)]",
+        "grid grid-cols-[minmax(0,1fr)] items-center gap-x-md gap-y-xxs px-md py-sm md:col-span-full md:grid-cols-subgrid",
         rowStyles(isLook, isOpenable),
       )}
     >
-      <p className="col-span-2 flex items-baseline justify-between gap-x-md max-md:col-span-1">
-        <strong
-          className={cn("text-body-md font-bold", isCritical ? "text-error" : "text-warning")}
-        >
-          <ServedText text={item.reason_text} />
-        </strong>
-        <span
-          className={cn("text-body-sm whitespace-nowrap tabular-nums", secondLineColor(isLook))}
+      <div className="min-w-0">
+        {item.issue_title || key ? (
+          <p className="flex min-w-0 flex-wrap items-baseline gap-x-sm">
+            {item.issue_title ? (
+              <span className="text-body-md font-medium text-ink">
+                {item.issue_identifier ? (
+                  <IssueTitleLink identifier={item.issue_identifier}>
+                    {item.issue_title}
+                  </IssueTitleLink>
+                ) : (
+                  item.issue_title
+                )}
+              </span>
+            ) : undefined}
+            {key ? (
+              <span
+                className={cn(
+                  "text-body-sm whitespace-nowrap tabular-nums",
+                  secondLineColor(isLook),
+                )}
+              >
+                {item.issue_identifier && !item.issue_title ? (
+                  <IssueTitleLink identifier={item.issue_identifier}>{key}</IssueTitleLink>
+                ) : (
+                  key
+                )}
+              </span>
+            ) : undefined}
+          </p>
+        ) : undefined}
+        <p className="text-body-md text-ink-body">
+          <ServedText text={item.why_text} isPlain />
+        </p>
+      </div>
+      <div className="flex items-center justify-between gap-md max-md:flex-row-reverse md:contents">
+        <p
+          className={cn(
+            "text-right text-body-sm whitespace-nowrap tabular-nums",
+            secondLineColor(isLook),
+          )}
         >
           {item.since === null ? undefined : fmtAgo(item.since, now)}
-        </span>
-      </p>
-      <p className="flex min-w-0 flex-wrap items-baseline gap-x-sm gap-y-xxs">
-        {item.issue_title ? (
-          <span className="text-body-md font-medium text-ink">
-            {item.issue_identifier ? (
-              <IssueTitleLink identifier={item.issue_identifier}>{item.issue_title}</IssueTitleLink>
-            ) : (
-              item.issue_title
-            )}
-          </span>
-        ) : undefined}
-        {key ? (
-          <span
-            className={cn("text-body-sm whitespace-nowrap tabular-nums", secondLineColor(isLook))}
-          >
-            {item.issue_identifier && !item.issue_title ? (
-              <IssueTitleLink identifier={item.issue_identifier}>{key}</IssueTitleLink>
-            ) : (
-              key
-            )}
-          </span>
-        ) : undefined}
-      </p>
-      <p className="text-body-md text-ink-body">
-        <ServedText text={item.why_text} />
-      </p>
-      <p className={cn("text-body-sm", secondLineColor(isLook))}>
-        <ServedText text={item.clears_text} />
-      </p>
-      <div className="col-start-2 row-span-3 row-start-2 flex items-end justify-end max-md:col-start-1 max-md:row-span-1 max-md:row-start-auto max-md:mt-xs max-md:justify-start">
-        <span className="flex flex-wrap gap-xs">
+        </p>
+        <span className="flex flex-wrap gap-xs md:justify-end">
           {canAct ? (
             <Button
-              variant="primary"
+              variant="ghost"
               disabled={isPending}
               title={keyTip("Acknowledge", "E")}
               onClick={() => onAcknowledge(item)}

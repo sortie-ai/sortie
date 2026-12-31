@@ -5,6 +5,7 @@ import type {
   AttentionItemResponse,
   BudgetExhaustedResponse,
   ConfigResponse,
+  HandoffHoldResponse,
   PendingReactionResponse,
   ParkedEntryResponse,
   RetryEntryResponse,
@@ -20,7 +21,8 @@ export type RowKind =
   | "budget_exhausted"
   | "parked"
   | "pending_reactions"
-  | "between_stages";
+  | "between_stages"
+  | "handoff_held";
 
 export type Phase =
   | "running"
@@ -57,7 +59,6 @@ export interface ActiveRow {
   agentKind: string | null;
   rule: string | null;
   timeBase: string | null;
-  /** `hold.reason_text` of a deciding between-stages row that carries a hold, else `null`. */
   holdText: string | null;
 }
 
@@ -76,7 +77,8 @@ export type Deciding =
   | { kind: "budget_exhausted"; entry: BudgetExhaustedResponse }
   | { kind: "parked"; entry: ParkedEntryResponse }
   | { kind: "pending_reactions"; entry: PendingReactionResponse }
-  | { kind: "between_stages"; entry: StageHopResponse };
+  | { kind: "between_stages"; entry: StageHopResponse }
+  | { kind: "handoff_held"; entry: HandoffHoldResponse };
 
 interface RuleSource {
   stage_position: { chain: readonly string[] | null; current: string } | null;
@@ -95,6 +97,8 @@ export function phaseOf(kind: RowKind, escalatedAt: string | null): Phase {
     case "parked":
     case "budget_exhausted":
       return "needs_attention";
+    case "handoff_held":
+      return "pull_request";
     case "pending_reactions":
       return escalatedAt === null ? "pull_request" : "needs_attention";
     case "running":
@@ -177,6 +181,8 @@ export function timeBaseOf(deciding: Deciding): string | null {
       return deciding.entry.created_at;
     case "between_stages":
       return deciding.entry.hopped_at;
+    case "handoff_held":
+      return deciding.entry.started_at;
   }
 }
 
@@ -188,6 +194,7 @@ export function isRowKind(value: string): value is RowKind {
     case "parked":
     case "pending_reactions":
     case "between_stages":
+    case "handoff_held":
       return true;
     default:
       return false;
@@ -227,6 +234,10 @@ function namedRow(
       const named = (state.between_stages ?? []).find(isIssue);
       return named === undefined ? undefined : { kind, entry: named };
     }
+    case "handoff_held": {
+      const named = (state.handoff_holds ?? []).find(isIssue);
+      return named === undefined ? undefined : { kind, entry: named };
+    }
   }
 }
 
@@ -240,6 +251,20 @@ export function decidingRowOf(
   entry: ActiveIssueResponse,
 ): Deciding | undefined {
   return isRowKind(entry.status) ? namedRow(state, entry.status, entry) : undefined;
+}
+
+function holdTextOf(
+  state: StateResponse,
+  kind: RowKind,
+  issueId: string,
+  named: Deciding | undefined,
+): string | null {
+  const handoffHold =
+    kind === "parked" ? undefined : state.handoff_holds?.find((row) => row.issue_id === issueId);
+  if (handoffHold !== undefined) {
+    return handoffHold.status_text;
+  }
+  return named?.kind === "between_stages" ? (named.entry.hold?.reason_text ?? null) : null;
 }
 
 function toRow(entry: ActiveIssueResponse, kind: RowKind, state: StateResponse): ActiveRow {
@@ -259,7 +284,7 @@ function toRow(entry: ActiveIssueResponse, kind: RowKind, state: StateResponse):
     agentKind: entry.agent_kind || null,
     rule: ruleOf(entry),
     timeBase: named === undefined ? null : timeBaseOf(named),
-    holdText: named?.kind === "between_stages" ? (named.entry.hold?.reason_text ?? null) : null,
+    holdText: holdTextOf(state, kind, entry.issue_id, named),
   };
 }
 

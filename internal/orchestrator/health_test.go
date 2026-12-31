@@ -41,9 +41,14 @@ func (p *scriptedProvider) DeleteBranch(context.Context, string, string, string)
 	return p.err
 }
 
-func (p *scriptedProvider) FetchCIStatus(context.Context, string, string, string) (domain.CIResult, error) {
+func (p *scriptedProvider) FetchCIStatus(context.Context, string, string, string, ...string) (domain.CIResult, error) {
 	p.calls.Add(1)
 	return domain.CIResult{}, p.err
+}
+
+func (p *scriptedProvider) FetchPullRequestChecks(context.Context, domain.PullRequestChecksQuery) (domain.PullRequestChecks, error) {
+	p.calls.Add(1)
+	return domain.PullRequestChecks{}, p.err
 }
 
 type verifyingProvider struct {

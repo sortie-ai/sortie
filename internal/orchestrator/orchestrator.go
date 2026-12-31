@@ -59,6 +59,7 @@ type OrchestratorStore interface {
 	storage.PostedCommentStore
 	storage.GivenCommentStore
 	storage.RequestedActionStore
+	storage.HandoffHoldStore
 }
 
 // Caller is the principal an operator request acts for.
@@ -768,6 +769,8 @@ func (o *Orchestrator) handleWorkerExit(ctx context.Context, workerExit WorkerRe
 			LabelReviewReactionConfigured:     o.labelReviewReactionConfigured,
 			LabelFixReactionConfigured:        o.labelFixReactionConfigured,
 			MergeCompletionReactionConfigured: o.mergeCompletionReactionConfigured,
+			CIFeedback:                        cfg.CIFeedback,
+			Once:                              o.once != nil,
 		})
 		o.recordOutcome(result, outcome)
 	}
@@ -1036,6 +1039,7 @@ func (o *Orchestrator) applyStartConfig(cfg config.ServiceConfig) {
 	o.state.RuleAgents = o.ruleAgents(cfg)
 	o.state.HopCeiling = cfg.Dispatch.HopCeiling()
 	o.state.StallTimeoutMS = cfg.Agent.StallTimeoutMS
+	o.state.HandoffHoldTimeoutMS = cfg.CIFeedback.HoldTimeoutMS
 }
 
 // reactionMaxAttempts returns the ceiling each counting reaction kind's pass
@@ -1106,6 +1110,7 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
 	o.state.MaxTokens = cfg.Agent.MaxTokens
 	o.state.MaxCostUSD = cfg.Agent.MaxCostUSD
 	o.state.StallTimeoutMS = cfg.Agent.StallTimeoutMS
+	o.state.HandoffHoldTimeoutMS = cfg.CIFeedback.HoldTimeoutMS
 	o.state.MaxSessions = cfg.Agent.MaxSessions
 	o.state.StageChains = cfg.Dispatch.Chains()
 	o.state.RuleAgents = o.ruleAgents(cfg)
@@ -1137,6 +1142,9 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
 		StallTimeoutMS:                    cfg.Agent.StallTimeoutMS,
 		MaxRetryBackoffMS:                 cfg.Agent.MaxRetryBackoffMS,
 		Store:                             o.store,
+		MaxSessions:                       cfg.Agent.MaxSessions,
+		MaxTokens:                         cfg.Agent.MaxTokens,
+		MaxCostUSD:                        cfg.Agent.MaxCostUSD,
 		OnRetryFire:                       o.onRetryFire,
 		Ctx:                               ctx,
 		Logger:                            o.logger,
@@ -1162,6 +1170,7 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
 		LabelFixReactionConfigured:        o.labelFixReactionConfigured,
 		MergeCompletionConfig:             o.mergeCompletionConfig,
 		MergeCompletionReactionConfigured: o.mergeCompletionReactionConfigured,
+		Once:                              o.once != nil,
 		WorkspaceRoot:                     cfg.Workspace.Root,
 		RetentionDays:                     cfg.Workspace.RetentionDays,
 		CITriage:                          o.ciTriage,
@@ -1235,6 +1244,7 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
 
 	o.rebuildBudgetExhausted(ctx, cfg, sorted)
 	o.fillRetryIdentity(sorted)
+	forgetUnlistedReleases(o.state, sorted)
 	o.refreshParkedIssues(ctx, sorted, cfg.Tracker.TerminalStates)
 	o.parkExhaustedAbsences(ctx, cfg, sorted)
 
@@ -1271,6 +1281,10 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
 			held.holdEligible(input[i:], o.state, activeSet, terminalSet, HeldEntry{Reason: SkipSSHHostsFull})
 			o.once.deferAll(input[i:], deferSlot)
 			break
+		}
+		if !admitReleasedIssue(ctx, o.state, o.trackerAdapter, issue.ID, cfg.Tracker.ActiveStates, o.logger) {
+			o.once.drop(issue.ID)
+			continue
 		}
 		if !HasAvailableSlots(o.state, issue.State) {
 			held.holdEligible(input[i:i+1], o.state, activeSet, terminalSet, HeldEntry{
@@ -1973,16 +1987,15 @@ func (o *Orchestrator) refreshParkedIssues(ctx context.Context, candidates []dom
 // shows, or "" when that read fails. A listing that lags Sortie's own write
 // must not read as a person moving the issue.
 func (o *Orchestrator) confirmedParkState(ctx context.Context, entry *ParkedEntry, issueID, listed string) string {
-	if listed == "" || entry.ParkedState == "" || strings.EqualFold(listed, entry.ParkedState) {
+	if listed == "" || entry.ParkedState == "" {
 		return listed
 	}
-	issue, err := o.trackerAdapter.FetchIssueByID(ctx, issueID)
+	_, issue, err := readIssuePlace(ctx, o.trackerAdapter, issueID, listed, entry.ParkedState, nil)
 	if err != nil {
 		logging.WithIssue(o.logger, issueID, entry.Identifier).Warn(
 			"parked issue state confirmation failed, retaining park",
 			slog.Any("error", err),
 		)
-		return ""
 	}
 	return issue.State
 }
@@ -2308,6 +2321,8 @@ func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.Se
 	o.state.TokenBudgetIncomplete = freshIncomplete
 	o.state.MoneyBudgetIncomplete = freshMoneyIncomplete
 
+	dropUnrefusedHeldBudgets(o.state, prior, fresh)
+
 	o.describeBudgetHolds(ctx, cfg, prior, fresh)
 	syncBudgetPasses(ctx, o.store, prior, fresh, o.logger)
 
@@ -2359,7 +2374,7 @@ func (o *Orchestrator) rebuildBudgetExhausted(ctx context.Context, cfg config.Se
 		if _, folded := foldedForward[id]; folded {
 			continue
 		}
-		if o.state.BudgetHoldNoticed[id] == fresh[id].Reason {
+		if !budgetNoticeDue(o.state, id, fresh[id].Reason) {
 			continue
 		}
 		delivery := o.router.Route(budgetHeldNotification(id, fresh[id]))
@@ -2636,6 +2651,8 @@ func (o *Orchestrator) drainRunningWorkers() {
 				LabelReviewReactionConfigured:     o.labelReviewReactionConfigured,
 				LabelFixReactionConfigured:        o.labelFixReactionConfigured,
 				MergeCompletionReactionConfigured: o.mergeCompletionReactionConfigured,
+				CIFeedback:                        cfg.CIFeedback,
+				Once:                              o.once != nil,
 			})
 			o.recordOutcome(workerExit, outcome)
 			o.updateGauges(time.Now())

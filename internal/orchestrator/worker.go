@@ -165,12 +165,12 @@ type WorkerResult struct {
 	HandoffEvidencePolicy config.HandoffEvidencePolicy
 
 	// HandoffEvidenceBaseline is the Git state captured after workspace prep
-	// and pre-run hooks, before StartSession. Nil when capture failed or the
-	// frozen policy is off.
+	// and pre-run hooks, before StartSession. Nil when capture failed, or the
+	// frozen policy and the handoff hold are both off.
 	HandoffEvidenceBaseline *workspace.HandoffEvidenceBaseline
 
 	// HandoffEvidenceBaselineError records why baseline capture failed. Nil
-	// when capture succeeded or the frozen policy is off.
+	// when capture succeeded or was not attempted.
 	HandoffEvidenceBaselineError error
 
 	// AgentAdapter is the agent adapter kind used to dispatch this attempt:
@@ -862,8 +862,9 @@ func RunWorkerAttempt(ctx context.Context, issue domain.Issue, attempt *int, dep
 
 	// Move the issue to the in-progress state before workspace prep.
 	// Failure is non-fatal. A dispatch that does not drive issue state
-	// changes none, so it is suppressed there.
-	if cfg.Tracker.InProgressState != "" && deps.Posture.DrivesIssueState() {
+	// changes none, and neither does a run of a held issue, which stays in
+	// the state its hold recorded.
+	if cfg.Tracker.InProgressState != "" && deps.Posture.DrivesIssueState() && !heldHandoffFrom(ctx) {
 		if strings.EqualFold(issue.State, cfg.Tracker.InProgressState) {
 			logger.Debug("skipped in-progress transition, issue already in target state",
 				slog.String("issue_state", issue.State),
@@ -1208,7 +1209,8 @@ func RunWorkerAttempt(ctx context.Context, issue domain.Issue, attempt *int, dep
 		})
 	}
 
-	if handoffEvidencePolicy != config.HandoffEvidenceOff {
+	// A held handoff reads from the baseline whether the run moved HEAD.
+	if handoffEvidencePolicy != config.HandoffEvidenceOff || cfg.CIFeedback.HoldHandoff {
 		baseline, baselineErr := workspace.CaptureHandoffEvidenceBaseline(ctx, wsResult.Path)
 		if baselineErr != nil {
 			handoffEvidenceBaselineErr = baselineErr

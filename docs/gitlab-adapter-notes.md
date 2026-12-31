@@ -234,6 +234,12 @@ Two addressing mistakes on the job-set route **fail quietly**: an abbreviated co
 
 The pipeline scope on that route is load-bearing rather than defensive: a commit can carry more than one pipeline, and an unscoped read returns both pipelines' entries.
 
+### The checks of a merge request head
+
+`FetchPullRequestChecks` reads the merge request and then the commit statuses of its head pipeline, which carry both the jobs and the external statuses, addressed by the pipeline's own commit and id. A merge-train pipeline of this merge request counts for the merge request's head, and a merged-results pipeline counts when the head is a parent of its commit. No head pipeline means no checks. A head pipeline of another commit is one unfinished check named `pipeline`, unless it is not a generated one and the head commit's `last_pipeline` is null, which also means no checks.
+
+Every job without `allow_failure` is required, so no branch setting is read. Names in `ignore_checks` are removed before the verdict, the counts, and the log excerpt. A refused read is reported as needing the `read_api` scope.
+
 ### Two more CI rules worth keeping
 
 **A soft-failing job belongs in the conclusion, not in the aggregate.** Map a job that failed but is allowed to fail to a neutral conclusion, and the shared fold then agrees with the platform for free. A separate "count only hard failures" rule must not be written: it would restate in the count what the conclusion already encodes, and the two would drift. The conformance assertion that recomputes the aggregate from the returned runs exists to catch exactly that drift.

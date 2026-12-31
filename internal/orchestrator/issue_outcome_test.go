@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -21,7 +22,7 @@ func requireStoredOutcome(t *testing.T, store storage.IssueOutcomeStore, want st
 	if err != nil {
 		t.Fatalf("IssueOutcomes(%q): %v", want.IssueID, err)
 	}
-	if got[want.IssueID] != want {
+	if !reflect.DeepEqual(got[want.IssueID], want) {
 		t.Errorf("IssueOutcomes(%q) = %+v, want %+v", want.IssueID, got[want.IssueID], want)
 	}
 }

@@ -518,6 +518,13 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
 		orchestrator.PopulateParked(state, parkedRows, br.logger)
 	}
 
+	handoffHoldRows, err := store.ListHandoffHolds(ctx)
+	if err != nil {
+		br.logger.Error("failed to load handoff holds, starting with none", slog.Any("error", err))
+	} else {
+		orchestrator.PopulateHandoffHolds(state, handoffHoldRows, br.logger)
+	}
+
 	stageHopRows, err := store.ListStageHops(ctx)
 	if err != nil {
 		br.logger.Warn("failed to load stage hop records, starting with none", slog.Any("error", err))
@@ -863,6 +870,7 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
 	recoveryNow := time.Now().UTC()
 	recoveryLookback := orchestrator.PendingReactionRecoveryLookback
 	recoveryParams := orchestrator.PendingReactionRecoveryParams{
+		Store:                             store,
 		WorkspaceRoot:                     br.cfg.Workspace.Root,
 		TrackerAdapter:                    br.trackerAdapter,
 		HandoffState:                      br.cfg.Tracker.HandoffState,

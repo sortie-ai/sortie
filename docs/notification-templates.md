@@ -90,6 +90,22 @@ The event offers no values beyond the common ones.
 | --- | --- | --- | --- | --- |
 | `ref` | string |  |  | The commit under test |
 
+#### Case `handoff`
+
+| Name | Kind | Values | May be empty | Meaning |
+| --- | --- | --- | --- | --- |
+| `ref` | string |  |  | The commit under test |
+| `attempts` | int |  |  | CI-fix continuations run |
+| `failing_count` | int |  |  | Failing checks |
+| `has_failing_checks` | bool |  |  | failing_count is above zero |
+| `checks` | list of object |  |  | Every check run, in result order |
+| `checks.name` | string |  |  | The check name |
+| `checks.conclusion` | string |  |  | The conclusion the forge reports, an open set |
+| `checks.details_url` | string |  | yes | The details link, empty when none |
+| `checks.failing` | bool |  |  | Whether the check failed |
+| `failing_check_names` | list of string |  |  | The names of the failing checks |
+| `reason` | string | `limit_reached`, `fixes_used_up`, `fix_refused`, `triage`, `merge_conflict`, `checks_unreadable`, `other_app_failed`, `commit_missing`, `pull_request_closed`, `write_refused` |  | Why the handoff needs a person |
+
 ### `escalation.review_comments`
 
 #### Case `exhausted`
@@ -198,6 +214,14 @@ The event offers no values beyond the common ones.
 | `used_usd_known` | bool |  |  | The cost is exact or a lower bound above zero |
 | `stopped_in_flight` | int |  |  | Sessions stopped in flight |
 | `has_stopped_in_flight` | bool |  |  | stopped_in_flight is above zero |
+
+### `handoff.held`
+
+| Name | Kind | Values | May be empty | Meaning |
+| --- | --- | --- | --- | --- |
+| `ref` | string |  | yes | The commit under test |
+| `pr_number` | int |  |  | The pull request |
+| `limit_seconds` | float (seconds) |  |  | The longest the handoff waits |
 
 ### `stage.advanced`
 

@@ -47,7 +47,7 @@ type mergeCompletionDueEntry struct {
 // target state exactly once per merge.
 //
 // Called from [ReconcileRunningIssues] last, after
-// [reconcileLabelFixCommands]. Skipped entirely when params.SCMAdapter or
+// [reconcileLabelCommands]. Skipped entirely when params.SCMAdapter or
 // params.TrackerAdapter is nil, or params.MergeCompletionReactionConfigured
 // is false.
 func reconcileMergeCompletion(state *State, params ReconcileParams, log *slog.Logger, ctx context.Context, _ domain.Metrics) {
@@ -142,12 +142,8 @@ func warnMergeCompletionTerminalDrift(state *State, params ReconcileParams, log 
 	state.MergeCompletionTerminalDriftLogged = true
 }
 
-// processMergeCompletionEntry evaluates one due entry against the
-// tracker state read already performed for the whole due set: it drops
-// an entry whose issue is gone, terminal, or has left the handoff state;
-// defers one still claimed by the orchestrator; and otherwise observes
-// the merge, latches on the merge commit identifier, and performs the
-// transition.
+// processMergeCompletionEntry drops an entry only on a terminal issue or a
+// confirmed departure, and defers one the orchestrator still claims.
 func processMergeCompletionEntry(
 	state *State,
 	params ReconcileParams,
@@ -163,24 +159,16 @@ func processMergeCompletionEntry(
 	entryLog := logging.WithIssue(log, pending.IssueID, pending.Identifier)
 
 	stateName, known := statesByID[pending.IssueID]
-	if !known {
-		if pending.escalationStands() {
-			confirmMergeCompletionExit(state, params, key, pending, stateName, now, pollInterval, entryLog, ctx)
-			return
-		}
-		clearMergeCompletionMissingSHAObservation(params.Store, pending.IssueID, entryLog, ctx)
-		endEscalationAndCounter(ctx, state, params.Store, pending, entryLog)
-		entryLog.Warn("merge_completion issue not found in tracker state response, dropping")
+	if _, terminal := terminalSet[strings.ToLower(stateName)]; known && terminal {
+		endTerminalMergeCompletion(ctx, state, params, pending, data, stateName, now, entryLog)
 		return
 	}
-	if _, terminal := terminalSet[strings.ToLower(stateName)]; terminal {
-		clearMergeCompletionMissingSHAObservation(params.Store, pending.IssueID, entryLog, ctx)
-		endEscalationAndCounter(ctx, state, params.Store, pending, entryLog)
-		watch := mergeWatch{ReactionKind: ReactionKindMergeCompletion, PRNumber: data.PRNumber, Owner: data.Owner, Repo: data.Repo}
-		recordIssueOutcome(ctx, params.Store, releaseReadOutcome(ctx, params.SCMAdapter, watch, pending.IssueID, stateName, now, entryLog), entryLog)
-		entryLog.Info("merge_completion issue already terminal, dropping",
-			slog.String("state", stateName),
-		)
+	inHandoff := known && strings.EqualFold(stateName, params.HandoffState)
+	if inHandoff {
+		pending.NoStateObserved = false
+	}
+	if !known && pending.escalationStands() {
+		confirmMergeCompletionExit(state, params, key, pending, stateName, now, pollInterval, entryLog, ctx)
 		return
 	}
 	if _, claimed := state.Claimed[pending.IssueID]; claimed {
@@ -188,16 +176,12 @@ func processMergeCompletionEntry(
 		requeueReaction(state, key, pending, waitRetrySlot)
 		return
 	}
-	if !strings.EqualFold(stateName, params.HandoffState) {
+	if !inHandoff {
 		if pending.escalationStands() {
 			confirmMergeCompletionExit(state, params, key, pending, stateName, now, pollInterval, entryLog, ctx)
 			return
 		}
-		clearMergeCompletionMissingSHAObservation(params.Store, pending.IssueID, entryLog, ctx)
-		endEscalationAndCounter(ctx, state, params.Store, pending, entryLog)
-		entryLog.Info("merge_completion stopped: issue left the handoff state",
-			slog.String("state", stateName),
-		)
+		confirmMergeCompletionDrop(state, params, entry, now, pollInterval, entryLog, ctx)
 		return
 	}
 
@@ -304,6 +288,61 @@ func processMergeCompletionEntry(
 		slog.Int("pr_number", data.PRNumber),
 		slog.String("merge_commit_sha", status.MergeCommitSHA),
 	)
+}
+
+func endTerminalMergeCompletion(
+	ctx context.Context,
+	state *State,
+	params ReconcileParams,
+	pending *PendingReaction,
+	data *MergeCompletionReactionData,
+	stateName string,
+	now time.Time,
+	log *slog.Logger,
+) {
+	clearMergeCompletionMissingSHAObservation(params.Store, pending.IssueID, log, ctx)
+	endEscalationAndCounter(ctx, state, params.Store, pending, log)
+	watch := mergeWatch{ReactionKind: ReactionKindMergeCompletion, PRNumber: data.PRNumber, Owner: data.Owner, Repo: data.Repo}
+	recordIssueOutcome(ctx, params.Store, releaseReadOutcome(ctx, params.SCMAdapter, watch, pending.IssueID, stateName, now, log), log)
+	log.Info("merge_completion issue already terminal, dropping",
+		slog.String("state", stateName),
+	)
+}
+
+// The batched read is a search and can trail Sortie's own handoff write, so a
+// drop needs a direct read that agrees.
+func confirmMergeCompletionDrop(
+	state *State,
+	params ReconcileParams,
+	entry mergeCompletionDueEntry,
+	now time.Time,
+	pollInterval time.Duration,
+	log *slog.Logger,
+	ctx context.Context,
+) {
+	pending := entry.pending
+	place, issue, err := readIssuePlace(ctx, params.TrackerAdapter, pending.IssueID, "", params.HandoffState, params.TerminalStates, &pending.NoStateObserved)
+	switch {
+	case place == placeFinished:
+		endTerminalMergeCompletion(ctx, state, params, pending, entry.data, issue.State, now, log)
+		return
+	case domain.IsNotFound(err):
+		log.Warn("merge_completion issue not found in tracker state response, dropping")
+	case place == placeMoved:
+		log.Info("merge_completion stopped: issue left the handoff state",
+			slog.String("state", issue.State),
+		)
+	default:
+		if err != nil {
+			log.Warn("merge_completion issue state read failed",
+				slog.Any("error", err),
+			)
+		}
+		requeueMergeCompletionAtPollInterval(state, entry.key, pending, now, pollInterval)
+		return
+	}
+	clearMergeCompletionMissingSHAObservation(params.Store, pending.IssueID, log, ctx)
+	endEscalationAndCounter(ctx, state, params.Store, pending, log)
 }
 
 // handleMergeCompletionMissingSHA persists the first time a specific pull

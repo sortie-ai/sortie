@@ -14,12 +14,13 @@ const fallbackText = "Status not available"
 
 // parts holds the template sources of one table entry: short and long for a
 // state sentence, text for an outcome, condition and text for a next outcome,
-// reason, why, and clears for an attention item.
+// group, reason, why, and clears for an attention item.
 type parts struct {
 	short     string
 	long      string
 	text      string
 	condition string
+	group     string
 	reason    string
 	why       string
 	clears    string
@@ -50,6 +51,11 @@ const (
 	afterAhead = "{{if eq .Ahead \"retry\"}} after {{retry .AheadTrigger .AheadRunInline .AheadAttempt}} ends" +
 		"{{else if eq .Ahead \"run\"}} after the current run ends{{end}}"
 )
+
+const handedWithoutPass = "Handed off without passed checks"
+
+// A run can end without Sortie learning which commit it left.
+const heldForChecks = "The handoff waits for the checks of {{if .Commit}}commit `{{.Commit}}`{{else}}the pull request{{end}}."
 
 // Fragments shared by the hold templates.
 const (
@@ -200,6 +206,19 @@ var table = map[string]parts{
 		long:  "Parked: a run stopped because its prompt, its conversation, or an answer reached a token limit of the model. " + parkingLabel,
 	},
 
+	"parked_agent_refused": {
+		short: "Parked: the agent declined",
+		long:  "Parked: the agent declined to continue a run. " + parkingLabel,
+	},
+	"parked_input_required": {
+		short: "Parked: the agent asked for input",
+		long:  "Parked: a run stopped because the agent asked for input. " + parkingLabel,
+	},
+	"parked_outcome_unknown": {
+		short: "Parked: unreadable run outcome",
+		long:  "Parked: a run ended with an outcome Sortie could not read. " + parkingLabel,
+	},
+
 	"held_escalated_ci": {
 		short: "CI escalated on #{{.PR}}",
 		long:  "Sortie escalated failing CI on PR #{{.PR}}; it keeps watching the pull request." + usedCount,
@@ -207,6 +226,11 @@ var table = map[string]parts{
 	"held_escalated_reaction": {
 		short: "{{.KindInitial}} escalated on #{{.PR}}",
 		long:  "Sortie escalated {{.KindInline}} on PR #{{.PR}}." + usedCount,
+	},
+	"held_handoff": {short: heldForChecks, long: heldForChecks},
+	"held_handed_without_pass": {
+		short: handedWithoutPass,
+		long:  "{{.Text}}",
 	},
 	"wait_ci": {
 		short: "Waiting on CI for #{{.PR}}" + ciProgress,
@@ -283,6 +307,21 @@ var table = map[string]parts{
 		clears: parkedClearsWhen + "; the next run starts a new session, and a prompt that was too long by itself stops it again " +
 			"unless the issue, the prompt template, or the model changes.",
 	},
+	"attn_parked_agent_refused": {
+		reason: "Parked: the agent declined",
+		why:    "The agent declined to continue a run, so Sortie parked the issue under the label `{{.Label}}`" + parkedSeen + ".",
+		clears: parkedClears,
+	},
+	"attn_parked_input_required": {
+		reason: "Parked: the agent asked for input",
+		why:    "A run stopped because the agent asked for input, so Sortie parked the issue under the label `{{.Label}}`" + parkedSeen + ".",
+		clears: parkedClears,
+	},
+	"attn_parked_outcome_unknown": {
+		reason: "Parked: unreadable run outcome",
+		why:    "A run ended with an outcome Sortie could not read, so Sortie parked the issue under the label `{{.Label}}`" + parkedSeen + ".",
+		clears: parkedClears,
+	},
 	"attn_budget_tokens": {
 		reason: "Token budget reached",
 		why: "The issue has used {{if .AtLeast}}at least {{end}}{{tokens .Used}} tokens of its budget of {{tokens .Budget}}" +
@@ -345,13 +384,20 @@ var table = map[string]parts{
 	},
 
 	"attn_escalated_ci": {
+		group:  "CI escalated",
 		reason: "CI escalated on #{{.PR}}",
 		why: ifTrigger(orchestrator.EscalationTriggerTriage) + "Sortie escalated failing CI on PR #{{.PR}}" + triageAsked + latestCheck + "." +
 			"{{else}}Sortie escalated failing CI on PR #{{.PR}} after " + triesOfMax + " CI fixes" + latestCheck + ".{{end}}",
 		clears: "Clears when a check of PR #{{.PR}} passes, a new commit lands on it, it merges or closes" +
 			onBudget(", `reactions.ci_failure.max_retries` rises above {{count .Tries}}") + ", or " + terminalExit + ".",
 	},
+	"attn_handoff_ended": {
+		reason: handedWithoutPass,
+		why:    "{{.Text}}",
+		clears: "Clears when " + terminalExit + ".",
+	},
 	"attn_escalated_review": {
+		group:  "Review comments escalated",
 		reason: "Review comments escalated on #{{.PR}}",
 		why: ifTrigger(orchestrator.EscalationTriggerTriage) + "Sortie escalated review comments on PR #{{.PR}}" + triageAsked + "." +
 			"{{else}}Sortie used " + triesOfMax + " review fix runs on PR #{{.PR}}, and the pull request still holds review comments no Sortie run was given.{{end}}",
@@ -361,6 +407,7 @@ var table = map[string]parts{
 			", or when " + terminalExit + ".",
 	},
 	"attn_escalated_bot_review": {
+		group:  "Bot review escalated",
 		reason: "Bot review escalated on #{{.PR}}",
 		why: ifTrigger(orchestrator.EscalationTriggerTriage) + "Sortie escalated bot review comments on PR #{{.PR}}" + triageAsked + "." +
 			"{{else}}Sortie used " + triesOfMax + " bot review fix runs on PR #{{.PR}}, " +
@@ -371,6 +418,7 @@ var table = map[string]parts{
 			", or when " + terminalExit + ".",
 	},
 	"attn_escalated_merge_conflict": {
+		group:  "Merge conflict escalated",
 		reason: "Merge conflict escalated on #{{.PR}}",
 		why: ifTrigger(orchestrator.EscalationTriggerTriage) + "Sortie escalated the merge conflict on PR #{{.PR}}" + triageAsked + "." +
 			"{{else}}Sortie escalated the merge conflict on PR #{{.PR}} after " + triesOfMax + " rebase runs.{{end}}",
@@ -378,6 +426,7 @@ var table = map[string]parts{
 			onBudget(", Sortie restarts with `reactions.merge_conflicts.max_retries` above {{count .Tries}}") + ", or " + terminalExit + ".",
 	},
 	"attn_escalated_merge": {
+		group:  "Auto-merge escalated",
 		reason: "Auto-merge escalated on #{{.PR}}",
 		why: ifTrigger(orchestrator.EscalationTriggerRefused) + "Sortie stopped auto-merging PR #{{.PR}} because the forge refused the merge call." +
 			"{{else}}Sortie stopped auto-merging PR #{{.PR}} after " + triesOfMax + " merge calls did not merge it.{{end}}",
@@ -385,6 +434,7 @@ var table = map[string]parts{
 			onBudget(", Sortie restarts with `reactions.auto_merge.max_retries` above {{count .Tries}} or at `0`") + ", or " + terminalExit + ".",
 	},
 	"attn_escalated_merge_completion": {
+		group:  "Merge completion escalated",
 		reason: "Merge completion escalated on #{{.PR}}",
 		why: ifTrigger(orchestrator.EscalationTriggerRefused) +
 			"Sortie could not move the issue{{if .Target}} to {{.Target}}{{end}} after PR #{{.PR}} merged, because the tracker refused the move." +
@@ -488,13 +538,14 @@ var table = map[string]parts{
 		long:  "Not active, and Sortie recorded no ending for the latest work.",
 	},
 
-	"next_if_run_succeeds": {condition: "If the run succeeds"},
-	"next_if_run_fails":    {condition: "If the run fails"},
-	"next_if_money_reach":  {condition: "If the money budget is reached"},
-	"next_if_tokens_reach": {condition: "If tokens reach {{tokens .Budget}}"},
-	"next_when_retry_due":  {condition: "When {{retry .Trigger .RunInline .Attempt}} comes due"},
-	"next_when_label_read": {condition: "When a poll tick reads `{{.Label}}` on the issue"},
-	"next_if_ci_fails":     {condition: "If a check" + inNext + " finds CI failing on " + thePR},
+	"next_when_checks_pass": {condition: "When the checks of the pull request pass"},
+	"next_if_run_succeeds":  {condition: "If the run succeeds"},
+	"next_if_run_fails":     {condition: "If the run fails"},
+	"next_if_money_reach":   {condition: "If the money budget is reached"},
+	"next_if_tokens_reach":  {condition: "If tokens reach {{tokens .Budget}}"},
+	"next_when_retry_due":   {condition: "When {{retry .Trigger .RunInline .Attempt}} comes due"},
+	"next_when_label_read":  {condition: "When a poll tick reads `{{.Label}}` on the issue"},
+	"next_if_ci_fails":      {condition: "If a check" + inNext + " finds CI failing on " + thePR},
 	"next_if_review_comments": {condition: "{{if .Settle}}When the new review comments on " + thePR + " settle" + inNext +
 		"{{else}}If a check" + inNext + " finds new review comments on " + thePR + "{{end}}"},
 	"next_if_bot_comments": {condition: "If a check" + inNext + " finds " +
@@ -510,7 +561,8 @@ var table = map[string]parts{
 	"next_handoff": {text: "{{if .AtCeiling}}The hop count is at its ceiling ({{count .Hops}} of {{count .Ceiling}}), so stage {{.Next}} does not start: {{end}}" +
 		"Sortie moves the issue to {{.Handoff}}" +
 		"{{if .NoChange}}, or to {{.NoChange}} if the agent reports that nothing needed changing{{end}}" +
-		"{{if .Watch}}, and a pull request the run leaves gets the {{series .Watch}} {{if gt (len .Watch) 1}}reactions{{else}}reaction{{end}}{{end}}."},
+		"{{if .Watch}}, and a pull request the run leaves gets the {{series .Watch}} {{if gt (len .Watch) 1}}reactions{{else}}reaction{{end}}{{end}}." +
+		"{{if .HoldsHandoff}} If the run leaves a pull request, the move waits for its checks.{{end}}"},
 	"next_continue":   {text: "Sortie dispatches another session if the issue is still in an active state."},
 	"next_backoff":    {text: "Sortie retries with exponential backoff."},
 	"next_money_stop": {text: "Sortie stops the session and holds the issue at its money budget."},
@@ -526,6 +578,7 @@ var table = map[string]parts{
 	"next_held":             {text: "Sortie holds the issue at its " + heldAt + "."},
 	"next_auto_merge":       {text: "Auto-merge merges it with the {{.Strategy}} strategy{{if .DeleteBranch}} and deletes its branch{{end}}."},
 	"next_merge_completion": {text: "Sortie moves the issue to {{.State}}."},
+	"next_handoff_held":     {text: "Sortie moves the issue to {{.State}}."},
 	"next_label_command":    {text: "Sortie dispatches {{.What}} of the pull request" + afterAhead + "."},
 
 	"ctl_refresh":           {text: "Tracker poll and reconciliation queued."},
@@ -615,6 +668,7 @@ func mustParse(entries map[string]parts) *template.Template {
 			{"long", entry.long},
 			{"text", entry.text},
 			{"condition", entry.condition},
+			{"group", entry.group},
 			{"reason", entry.reason},
 			{"why", entry.why},
 			{"clears", entry.clears},

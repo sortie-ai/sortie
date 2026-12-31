@@ -63,6 +63,30 @@ type CICheckFacts struct {
 	Failing    bool
 }
 
+const HandoffReasonWriteRefused = "write_refused"
+
+// HandoffEscalationFacts is the content of escalation.ci_failure for a hold.
+// Ref is the branch when no commit is known, so it is never empty.
+type HandoffEscalationFacts struct {
+	CIFailureFacts
+
+	// Reason is the reason the hold ended, or [HandoffReasonWriteRefused].
+	Reason string
+
+	Text string
+
+	// State is the refused tracker state, read only with [HandoffReasonWriteRefused].
+	State string
+}
+
+type HandoffHeldFacts struct {
+	// Ref is the pushed commit, empty when it is not known.
+	Ref      string
+	PRNumber int
+
+	Limit time.Duration
+}
+
 // TriageEscalationFacts is the content of a triage escalation:
 // escalation.ci_failure, escalation.review_comments,
 // escalation.bot_review, or escalation.merge_conflicts.
@@ -165,6 +189,8 @@ func (SessionCompletedFacts) messageFacts()          {}
 func (SessionStoppedFacts) messageFacts()            {}
 func (SessionFailedFacts) messageFacts()             {}
 func (CIFailureFacts) messageFacts()                 {}
+func (HandoffEscalationFacts) messageFacts()         {}
+func (HandoffHeldFacts) messageFacts()               {}
 func (TriageEscalationFacts) messageFacts()          {}
 func (ReviewEscalationFacts) messageFacts()          {}
 func (BotReviewEscalationFacts) messageFacts()       {}

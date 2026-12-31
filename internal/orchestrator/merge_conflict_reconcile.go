@@ -63,7 +63,7 @@ func reconcileMergeConflicts(state *State, params ReconcileParams, log *slog.Log
 
 		entryLog := logging.WithIssue(log, pending.IssueID, pending.Identifier)
 
-		if ttl > 0 && !pending.escalationStands() && now.Sub(watchWindowStart(pending)) > ttl {
+		if watchWindowElapsed(state, pending, ttl, now) {
 			cancelReactionTriage(pending)
 			delete(state.ReactionAttempts, ReactionKey(pending.IssueID, ReactionKindMergeConflict))
 			entryLog.Warn("merge conflict watch window elapsed, dropping",
@@ -177,7 +177,7 @@ func handleMergeConflictDirty(
 		return
 	}
 
-	if wait, held := reactionHold(state, pending.IssueID); held {
+	if wait, held := holdOn(state, pending.IssueID, onFix); held {
 		logHoldDeferral(log, ReactionKindMergeConflict, wait)
 		pending.PendingRetryAt = now.Add(pollInterval)
 		pending.WatchRestartedAt = pending.PendingRetryAt
@@ -185,7 +185,7 @@ func handleMergeConflictDirty(
 		return
 	}
 
-	if incumbent := retrySlotIncumbent(state, pending.IssueID); incumbent != nil {
+	if incumbent := retrySlotIncumbent(state, pending.IssueID); incumbent != nil || fixWaitsForRun(state, pending.IssueID, params.HandoffState) {
 		logRetrySlotDeferral(log, ReactionKindMergeConflict, incumbent)
 		pending.WatchRestartedAt = now
 		requeueReaction(state, key, pending, waitRetrySlot)

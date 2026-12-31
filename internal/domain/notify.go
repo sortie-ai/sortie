@@ -48,6 +48,7 @@ const (
 	EventEscalationMergeCompletion EventType = "escalation.merge_completion"
 	EventAutoMergeMerged           EventType = "auto_merge.merged"
 	EventBudgetHeld                EventType = "budget.held"
+	EventHandoffHeld               EventType = "handoff.held"
 	EventStageAdvanced             EventType = "stage.advanced"
 	EventStageNotAdvanced          EventType = "stage.not_advanced"
 	EventAgentMessage              EventType = "agent.message"
@@ -70,6 +71,7 @@ var eventTypes = []EventType{
 	EventEscalationMergeCompletion,
 	EventAutoMergeMerged,
 	EventBudgetHeld,
+	EventHandoffHeld,
 	EventStageAdvanced,
 	EventStageNotAdvanced,
 	EventAgentMessage,
@@ -96,7 +98,7 @@ func (t EventType) FromOrchestrator() bool {
 // t, or "" for [EventAgentMessage] and for a value outside the catalog.
 func (t EventType) Severity() string {
 	switch t {
-	case EventTypeSessionStarted, EventSessionCompleted, EventAutoMergeMerged, EventStageAdvanced:
+	case EventTypeSessionStarted, EventSessionCompleted, EventAutoMergeMerged, EventStageAdvanced, EventHandoffHeld:
 		return "info"
 	case EventSessionStopped,
 		EventSessionFailed,

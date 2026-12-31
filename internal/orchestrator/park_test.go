@@ -337,8 +337,8 @@ func TestParkSurvivesRestart(t *testing.T) {
 	activeSet := stateSet([]string{"In Progress"})
 	terminalSet := stateSet([]string{"Done"})
 
-	if ShouldDispatchWithSets(candidate, fresh, activeSet, terminalSet) {
-		t.Error("ShouldDispatchWithSets dispatched an issue whose park was restored across a restart")
+	if EvaluateCandidate(context.Background(), candidate, fresh, activeSet, terminalSet, nil, &TickResolution{}).Dispatch {
+		t.Error("EvaluateCandidate dispatched an issue whose park was restored across a restart")
 	}
 }
 

@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { Fragment, useId } from "react";
 
 import { useCanAct } from "@/api/queries";
 import { useNow } from "@/app/live";
@@ -22,6 +22,7 @@ import { useIssueActions } from "@/components/use-issue-actions";
 import { rowMark } from "@/lib/active-rows";
 import { budgetOf, moneyBudgetFigure } from "@/lib/budget";
 import { cn } from "@/lib/cn";
+import { hasHandoffReasonCard } from "@/lib/ended";
 import {
   LABEL_CACHE_HIT_RATE,
   MODEL_AGENT_DEFAULT,
@@ -37,6 +38,7 @@ import {
   fmtClock,
   fmtCount,
   fmtDue,
+  fmtDuration,
   fmtMoney,
   fmtPercent,
   fmtStamp,
@@ -45,16 +47,19 @@ import {
   plural,
 } from "@/lib/format";
 import { agentLabel, modelLabel, reactionLabel, ruleLabel, startLabel } from "@/lib/labels";
-import { reactionRank } from "@/lib/lane";
+import { holdOf, reactionRank } from "@/lib/lane";
 import { safeHttpUrl } from "@/lib/links";
 
 import type { ReactNode } from "react";
 
 import type {
   AttentionItemResponse,
+  HandoffHoldResponse,
   IssueDetailResponse,
   NextOutcomeResponse,
   PendingReactionResponse,
+  PullRequestResponse,
+  ReactionCheckResponse,
   RunResponse,
   RunningEntryResponse,
   StateResponse,
@@ -212,13 +217,39 @@ function RetryPanel({ detail, now }: RetryPanelProps) {
   );
 }
 
-function triesText(row: PendingReactionResponse): string | undefined {
-  if (row.used_attempts === null) {
+function triesText(used: number | null, max: number | null): string | undefined {
+  if (used === null) {
     return undefined;
   }
-  return row.max_attempts === null
-    ? `${row.used_attempts} fixes used`
-    : `${row.used_attempts} of ${row.max_attempts} fixes used`;
+  return max === null ? `${used} fixes used` : `${used} of ${max} fixes used`;
+}
+
+export function lastReadingOf(check: ReactionCheckResponse | null): ReactNode | undefined {
+  if (check === null) {
+    return undefined;
+  }
+  const { failing = 0, passing = 0, pending = 0, failing_checks: names = [] } = check;
+  if (names.length > 0) {
+    return (
+      <span>
+        {names.map((name, index) => (
+          <Fragment key={index}>
+            {index > 0 ? ", " : undefined}
+            <span className={MONO}>{name}</span>
+          </Fragment>
+        ))}{" "}
+        failed
+      </span>
+    );
+  }
+  if (failing > 0) {
+    return `${fmtCount(failing)} failed`;
+  }
+  const counts = [
+    ...(passing > 0 ? [`${fmtCount(passing)} passed`] : []),
+    ...(pending > 0 ? [`${fmtCount(pending)} pending`] : []),
+  ];
+  return counts.length === 0 ? "no checks reported" : counts.join(", ");
 }
 
 function watchState(
@@ -249,19 +280,45 @@ function watchState(
   return { word: "waiting", mark: "waiting" };
 }
 
+interface WatchLineProps {
+  mark: Mark;
+  label: string;
+  parts: readonly ReactNode[];
+  children?: ReactNode;
+}
+
+function WatchLine({ mark, label, parts, children }: WatchLineProps) {
+  return (
+    <li className="flex items-center gap-x-sm border-t border-line py-xs first:border-t-0">
+      <div className="flex min-w-0 grow flex-col gap-y-xxs">
+        <StatusMark
+          mark={mark}
+          label={label}
+          className="items-start text-body-md font-medium text-ink"
+        />
+        <div className="pl-[calc(var(--size-icon)+var(--spacing-xs))]">
+          <Parts className="text-body-sm text-ink-muted tabular-nums" parts={parts} />
+        </div>
+      </div>
+      <div className="flex shrink-0">{children}</div>
+    </li>
+  );
+}
+
 interface ReactionLineProps {
   row: PendingReactionResponse;
   detail: IssueDetailResponse;
   state: StateResponse | undefined;
+  reading?: ReactNode;
 }
 
-function ReactionLine({ row, detail, state }: ReactionLineProps) {
+function ReactionLine({ row, detail, state, reading }: ReactionLineProps) {
   const actions = useIssueActions();
   const canAct = useCanAct();
   const label = reactionLabel(row.config_key);
   // The check reads the CI signal, not the fix Sortie makes, so the CI station's new name does not apply here.
   const checked = row.config_key === "ci_failure" ? "CI" : label;
-  const tries = triesText(row);
+  const tries = triesText(row.used_attempts, row.max_attempts);
   const watch =
     row.escalated_at === null
       ? watchState(row, detail)
@@ -271,60 +328,125 @@ function ReactionLine({ row, detail, state }: ReactionLineProps) {
         };
 
   return (
-    // The watch and its figures stack beside the check.
-    <li className="flex items-center gap-x-sm border-t border-line py-xs first:border-t-0">
-      <div className="flex min-w-0 grow flex-col gap-y-xxs">
-        <StatusMark
-          mark={watch.mark}
-          label={`${label}: ${watch.word}`}
-          className="items-start text-body-md font-medium text-ink"
+    <WatchLine
+      mark={watch.mark}
+      label={`${label}: ${watch.word}`}
+      parts={[
+        ...(tries === undefined ? [] : [tries]),
+        ...(reading === undefined ? [] : [reading]),
+        `next check ${fmtClock(row.next_poll_at)}`,
+      ]}
+    >
+      {canAct ? (
+        <EffectButton
+          label="Check now"
+          effect={`Checks ${checked} now instead of at ${fmtClock(row.next_poll_at)}.`}
+          isDisabled={actions.isChecking(detail.issue_identifier, row.kind)}
+          onActivate={() => actions.checkNow(detail.issue_identifier, row.kind)}
         />
-        <div className="pl-[calc(var(--size-icon)+var(--spacing-xs))]">
-          <Parts
-            className="text-body-sm text-ink-muted tabular-nums"
-            parts={[
-              ...(tries === undefined ? [] : [tries]),
-              `next check ${fmtClock(row.next_poll_at)}`,
-            ]}
-          />
-        </div>
-      </div>
-      <div className="flex shrink-0">
-        {canAct ? (
-          <EffectButton
-            label="Check now"
-            effect={`Checks ${checked} now instead of at ${fmtClock(row.next_poll_at)}.`}
-            isDisabled={actions.isChecking(detail.issue_identifier, row.kind)}
-            onActivate={() => actions.checkNow(detail.issue_identifier, row.kind)}
-          />
-        ) : undefined}
-      </div>
+      ) : undefined}
+    </WatchLine>
+  );
+}
+
+interface HeldFixLineProps {
+  hold: HandoffHoldResponse;
+  detail: IssueDetailResponse;
+  state: StateResponse | undefined;
+}
+
+/** A queued or running CI fix has no watch of its own until the run ends. */
+function HeldFixLine({ hold, detail, state }: HeldFixLineProps) {
+  const word = detail.running?.reaction_kind === "ci" ? "fixing" : "waiting";
+  const tries = triesText(
+    hold.used_fixes,
+    state?.config?.reactions.ci_failure?.max_retries ?? null,
+  );
+  const reading = lastReadingOf(hold.last_check);
+  return (
+    <WatchLine
+      mark={word === "fixing" ? "running" : "waiting"}
+      label={`${reactionLabel("ci_failure")}: ${word}`}
+      parts={[...(tries === undefined ? [] : [tries]), ...(reading === undefined ? [] : [reading])]}
+    />
+  );
+}
+
+interface HandoffLimitProps {
+  hold: HandoffHoldResponse;
+}
+
+function HandoffLimit({ hold }: HandoffLimitProps) {
+  const now = useNow();
+  const endsAt = parseInstant(hold.ends_at);
+  if (hold.ends_at === null || endsAt === null) {
+    return undefined;
+  }
+  const left = Math.max(0, (endsAt - now) / 1000);
+  return (
+    <li className="flex flex-col gap-xxs pb-xs pl-[calc(var(--size-icon)+var(--spacing-xs))]">
+      <BudgetMeter
+        name="Handoff limit"
+        line={{ used: hold.limit_seconds - left, limit: hold.limit_seconds, limitKnown: true }}
+        format={fmtDuration}
+        text={`${fmtDuration(left)} left of ${fmtDuration(hold.limit_seconds)}`}
+      />
+      <Parts
+        className="text-body-sm text-ink-muted tabular-nums"
+        parts={[`waiting since ${fmtStamp(hold.started_at)}`, `ends ${fmtStamp(hold.ends_at)}`]}
+      />
     </li>
   );
 }
 
-function pullRequestGroups(rows: readonly PendingReactionResponse[]): PendingReactionResponse[][] {
-  const groups = new Map<string, PendingReactionResponse[]>();
+interface PullRequestGroup {
+  key: string;
+  pullRequest: PullRequestResponse;
+  rows: PendingReactionResponse[];
+  hold: HandoffHoldResponse | null;
+}
+
+function pullRequestKey({ repository, number }: PullRequestResponse): string {
+  return JSON.stringify([repository, number]);
+}
+
+function pullRequestGroups(
+  rows: readonly PendingReactionResponse[],
+  hold: HandoffHoldResponse | null,
+): PullRequestGroup[] {
+  const groups = new Map<string, PullRequestGroup>();
+  const groupOf = (pullRequest: PullRequestResponse): PullRequestGroup => {
+    const key = pullRequestKey(pullRequest);
+    const group = groups.get(key) ?? { key, pullRequest, rows: [], hold: null };
+    groups.set(key, group);
+    return group;
+  };
   for (const row of rows) {
-    const key = JSON.stringify([row.pull_request.repository, row.pull_request.number]);
-    groups.set(key, [...(groups.get(key) ?? []), row]);
+    groupOf(row.pull_request).rows.push(row);
+  }
+  if (hold !== null) {
+    groupOf(hold.pull_request).hold = hold;
   }
   return [...groups.values()];
 }
 
 interface PullRequestPanelProps {
-  rows: readonly PendingReactionResponse[];
+  group: PullRequestGroup;
   detail: IssueDetailResponse;
   state: StateResponse | undefined;
 }
 
-function PullRequestPanel({ rows, detail, state }: PullRequestPanelProps) {
-  const [first] = rows;
-  if (first === undefined) {
-    return undefined;
-  }
-  const { number, repository, url, branch, head_sha: head } = first.pull_request;
+function PullRequestPanel({ group, detail, state }: PullRequestPanelProps) {
+  const { pullRequest, rows, hold } = group;
+  const { number, repository, url, branch, head_sha: head } = pullRequest;
   const href = safeHttpUrl(url);
+  const cardCommit = hasHandoffReasonCard(state?.attention ?? [], detail.issue_id)
+    ? detail.history?.issue_outcome?.handoff_checks?.commit
+    : undefined;
+  // The sentence or the card over the panel already names this head.
+  const isHeadNamed =
+    detail.status === "handoff_held" ||
+    cardCommit?.slice(0, HEAD_LENGTH) === head?.slice(0, HEAD_LENGTH);
 
   return (
     <Panel isRuled title={`Pull request #${number}`}>
@@ -343,18 +465,36 @@ function PullRequestPanel({ rows, detail, state }: PullRequestPanelProps) {
             <span className={MONO}>{branch}</span>
           </Pair>
         ) : undefined}
-        {head ? (
+        {head && !isHeadNamed ? (
           <Pair label="Head">
             <span className={MONO}>{head.slice(0, HEAD_LENGTH)}</span>
           </Pair>
         ) : undefined}
       </Pairs>
       <ul className="flex flex-col">
+        {/* CI stands first among the reactions, so its line leads when the hold draws it. */}
+        {hold === null || rows.some((row) => row.kind === "ci") ? undefined : (
+          <>
+            <HeldFixLine hold={hold} detail={detail} state={state} />
+            <HandoffLimit hold={hold} />
+          </>
+        )}
         {[...rows]
           .sort((a, b) => reactionRank(a.config_key) - reactionRank(b.config_key))
-          .map((row) => (
-            <ReactionLine key={row.kind} row={row} detail={detail} state={state} />
-          ))}
+          .map((row) => {
+            const heldBy = row.kind === "ci" ? hold : null;
+            return (
+              <Fragment key={row.kind}>
+                <ReactionLine
+                  row={row}
+                  detail={detail}
+                  state={state}
+                  reading={heldBy === null ? undefined : lastReadingOf(heldBy.last_check)}
+                />
+                {heldBy === null ? undefined : <HandoffLimit hold={heldBy} />}
+              </Fragment>
+            );
+          })}
       </ul>
     </Panel>
   );
@@ -797,7 +937,7 @@ export interface IssueMarginProps {
 export function IssueMargin({ detail, state, position }: IssueMarginProps) {
   const now = useNow();
   const attention = (state?.attention ?? []).filter((item) => item.issue_id === detail.issue_id);
-  const pullRequests = pullRequestGroups(detail.pending_reactions ?? []);
+  const pullRequests = pullRequestGroups(detail.pending_reactions ?? [], holdOf(detail));
   const nextOutcomes = detail.next_outcomes ?? [];
 
   return (
@@ -815,13 +955,8 @@ export function IssueMargin({ detail, state, position }: IssueMarginProps) {
           <NextOutcomes outcomes={nextOutcomes} />
         </Panel>
       )}
-      {pullRequests.map((rows) => (
-        <PullRequestPanel
-          key={JSON.stringify([rows[0]?.pull_request.repository, rows[0]?.pull_request.number])}
-          rows={rows}
-          detail={detail}
-          state={state}
-        />
+      {pullRequests.map((group) => (
+        <PullRequestPanel key={group.key} group={group} detail={detail} state={state} />
       ))}
       <BudgetPanel detail={detail} state={state} chained={position !== null} />
       <RoutePanel detail={detail} position={position} />

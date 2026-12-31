@@ -654,7 +654,7 @@ func TestHandleRetryTimerKeepsRecoveredExhaustedAbsenceParkedWhenLabelFails(t *t
 	if entry := state.Parked[issueID]; entry == nil || entry.Reason != parkReasonHandoffAbsence {
 		t.Errorf("Parked[%s] = %+v, want reason %q", issueID, entry, parkReasonHandoffAbsence)
 	}
-	if ShouldDispatch(candidateIssue(issueID, "PROJ-RECOVERED", "In Progress"), state, params.ActiveStates, params.TerminalStates) {
+	if dispatchable(candidateIssue(issueID, "PROJ-RECOVERED", "In Progress"), state, params.ActiveStates, params.TerminalStates) {
 		t.Error("ordinary polling would dispatch after the parking label failed")
 	}
 	if !strings.Contains(logs.String(), "park label write failed") {
@@ -743,7 +743,7 @@ func TestRebuildBudgetExhaustedRetainsAbsenceParkingOnQueryError(t *testing.T) {
 	if entry == nil || entry.Reason != parkReasonHandoffAbsence {
 		t.Errorf("Parked[%s] = %+v, want the parking retained across a query error", issueID, entry)
 	}
-	if ShouldDispatch(issue, state, []string{"To Do"}, []string{"Done"}) {
+	if dispatchable(issue, state, []string{"To Do"}, []string{"Done"}) {
 		t.Error("a query error released a parked issue")
 	}
 }
@@ -818,7 +818,7 @@ func TestRebuildBudgetExhaustedSkipsAbsenceGateUnderOffPolicy(t *testing.T) {
 	if _, ok := state.Parked[issueID]; ok {
 		t.Error("the off policy parked an issue by the absence ceiling")
 	}
-	if !ShouldDispatch(issue, state, []string{"To Do"}, []string{"Done"}) {
+	if !dispatchable(issue, state, []string{"To Do"}, []string{"Done"}) {
 		t.Error("the off policy left an issue gated by the absence ceiling")
 	}
 	if calls := tracker.labels(); len(calls) != 0 {
@@ -865,7 +865,7 @@ func TestRebuildBudgetExhaustedRestoresAbsenceParkingAfterRestart(t *testing.T) 
 	orchestrator.parkExhaustedAbsences(context.Background(), reloadedCfg, []domain.Issue{issue})
 	state.TrackerOpsWg.Wait()
 
-	if ShouldDispatch(issue, state, []string{"To Do"}, []string{"Done"}) {
+	if dispatchable(issue, state, []string{"To Do"}, []string{"Done"}) {
 		t.Error("ordinary polling would dispatch an absence-exhausted issue after restart")
 	}
 	entry := state.Parked[issueID]

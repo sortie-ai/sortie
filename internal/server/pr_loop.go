@@ -104,8 +104,8 @@ func passOfRun(row RunHistoryEntry) PassRef {
 
 // activePasses names, for each issue the snapshot lists, the pass of the row
 // that decides its status. The rows are taken in the order the per-issue
-// status ranks them; a pending reaction decides by its first row whose
-// escalation stands, else its first row.
+// status ranks them; a held handoff decides by its ci watch, and a pending
+// reaction by its first row whose escalation stands, else its first row.
 func activePasses(snap orchestrator.RuntimeSnapshotResult) map[string]PassRef {
 	passes := make(map[string]PassRef)
 	add := func(ref PassRef) {
@@ -124,6 +124,16 @@ func activePasses(snap orchestrator.RuntimeSnapshotResult) map[string]PassRef {
 	}
 	for _, e := range snap.Parked {
 		add(PassRef{IssueID: e.IssueID, ChainID: e.ChainID, DispatchedAt: e.DispatchedAt})
+	}
+
+	held := make(map[string]bool, len(snap.HandoffHolds))
+	for _, e := range snap.HandoffHolds {
+		held[e.IssueID] = true
+	}
+	for _, e := range snap.PendingReactions {
+		if held[e.IssueID] && e.Kind == orchestrator.ReactionKindCI {
+			add(PassRef{IssueID: e.IssueID, ChainID: e.ChainID, DispatchedAt: e.DispatchedAt})
+		}
 	}
 
 	deciding := make(map[string]orchestrator.SnapshotPendingReaction)

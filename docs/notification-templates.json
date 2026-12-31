@@ -273,6 +273,83 @@
               "description": "The commit under test"
             }
           ]
+        },
+        {
+          "case": "handoff",
+          "values": [
+            {
+              "name": "ref",
+              "kind": "string",
+              "description": "The commit under test"
+            },
+            {
+              "name": "attempts",
+              "kind": "int",
+              "description": "CI-fix continuations run"
+            },
+            {
+              "name": "failing_count",
+              "kind": "int",
+              "description": "Failing checks"
+            },
+            {
+              "name": "has_failing_checks",
+              "kind": "bool",
+              "description": "failing_count is above zero"
+            },
+            {
+              "name": "checks",
+              "kind": "list",
+              "element": "object",
+              "members": [
+                {
+                  "name": "name",
+                  "kind": "string",
+                  "description": "The check name"
+                },
+                {
+                  "name": "conclusion",
+                  "kind": "string",
+                  "description": "The conclusion the forge reports, an open set"
+                },
+                {
+                  "name": "details_url",
+                  "kind": "string",
+                  "may_be_empty": true,
+                  "description": "The details link, empty when none"
+                },
+                {
+                  "name": "failing",
+                  "kind": "bool",
+                  "description": "Whether the check failed"
+                }
+              ],
+              "description": "Every check run, in result order"
+            },
+            {
+              "name": "failing_check_names",
+              "kind": "list",
+              "element": "string",
+              "description": "The names of the failing checks"
+            },
+            {
+              "name": "reason",
+              "kind": "string",
+              "values": [
+                "limit_reached",
+                "fixes_used_up",
+                "fix_refused",
+                "triage",
+                "merge_conflict",
+                "checks_unreadable",
+                "other_app_failed",
+                "commit_missing",
+                "pull_request_closed",
+                "write_refused"
+              ],
+              "description": "Why the handoff needs a person"
+            }
+          ]
         }
       ]
     },
@@ -593,6 +670,28 @@
           "name": "has_stopped_in_flight",
           "kind": "bool",
           "description": "stopped_in_flight is above zero"
+        }
+      ]
+    },
+    {
+      "event": "handoff.held",
+      "values": [
+        {
+          "name": "ref",
+          "kind": "string",
+          "may_be_empty": true,
+          "description": "The commit under test"
+        },
+        {
+          "name": "pr_number",
+          "kind": "int",
+          "description": "The pull request"
+        },
+        {
+          "name": "limit_seconds",
+          "kind": "float",
+          "unit": "seconds",
+          "description": "The longest the handoff waits"
         }
       ]
     },

@@ -101,6 +101,23 @@ func PopulateUsageLimitHolds(state *State, holds []storage.UsageLimitHold) {
 	}
 }
 
+// PopulateHandoffHolds runs before [RecoverPendingReactions] and the event loop.
+func PopulateHandoffHolds(state *State, rows []storage.HandoffHold, log *slog.Logger) {
+	if log == nil {
+		log = slog.Default()
+	}
+	if state.HandoffHolds == nil {
+		state.HandoffHolds = make(map[string]*HandoffHoldEntry, len(rows))
+	}
+	for _, row := range rows {
+		if row.IssueID == "" || row.Condition != handoffHoldCondition {
+			log.Warn("skipping malformed handoff hold record", slog.String("issue_id", row.IssueID))
+			continue
+		}
+		state.HandoffHolds[row.IssueID] = &HandoffHoldEntry{Record: row}
+	}
+}
+
 // PendingReactionRecoveryLookback is the maximum age of a run_history row or
 // SCM activity timestamp considered eligible for pending reaction recovery on
 // startup.
@@ -112,6 +129,7 @@ const PendingReactionRecoveryMaxCandidates = 200
 
 // PendingReactionRecoveryParams holds all inputs for [RecoverPendingReactions].
 type PendingReactionRecoveryParams struct {
+	Store                             ReconcileStore // nil keeps every stored mark in force
 	WorkspaceRoot                     string
 	TrackerAdapter                    domain.TrackerAdapter
 	HandoffState                      string
@@ -211,6 +229,7 @@ func RecoverPendingReactions(ctx context.Context, state *State, runs []storage.R
 	}
 	outcome.StateChecked = len(issueIDs)
 
+	params.Logger = log
 	terminalSet := stateSet(params.TerminalStates)
 	if state.PendingReactions == nil {
 		state.PendingReactions = make(map[string]*PendingReaction)
@@ -230,7 +249,7 @@ func RecoverPendingReactions(ctx context.Context, state *State, runs []storage.R
 			outcome.Skipped++
 			continue
 		}
-		if !strings.EqualFold(stateName, params.HandoffState) {
+		if !handoffHeld(state, run.IssueID) && !strings.EqualFold(stateName, params.HandoffState) {
 			outcome.Skipped++
 			continue
 		}
@@ -252,7 +271,7 @@ func RecoverPendingReactions(ctx context.Context, state *State, runs []storage.R
 			continue
 		}
 
-		if recoverPendingReactionKinds(state, run, meta, now, params, &outcome) == 0 {
+		if recoverPendingReactionKinds(ctx, state, run, meta, now, params, &outcome) == 0 {
 			outcome.Skipped++
 		}
 	}
@@ -334,6 +353,7 @@ func issueIdentityOfRun(run storage.RunHistory) IssueIdentity {
 }
 
 func recoverPendingReactionKinds(
+	ctx context.Context,
 	state *State,
 	run storage.RunHistory,
 	meta domain.SCMMetadata,
@@ -341,100 +361,90 @@ func recoverPendingReactionKinds(
 	params PendingReactionRecoveryParams,
 	outcome *PendingReactionRecoveryResult,
 ) int {
-	pr := pullRequestRef{Number: meta.PRNumber, Owner: meta.Owner, Repo: meta.Repo, Branch: meta.Branch, HeadSHA: meta.SHA}
-	hasPullRequest := pr.Number > 0 && pr.Owner != "" && pr.Repo != ""
-	hasCheckout := hasPullRequest && pr.Branch != ""
+	pr := metadataPullRequest(meta)
+	pr.HeadSHA = meta.SHA
+	held := handoffHeld(state, run.IssueID)
 	added := 0
 
-	recoverKind := func(kind string, counter *int) {
+	for _, kind := range watchedKinds {
+		rule := reactionKinds[kind].watch
+		if held && rule.restart == leftToHold {
+			continue
+		}
 		key := ReactionKey(run.IssueID, kind)
 		if _, exists := state.PendingReactions[key]; exists {
-			return
+			continue
 		}
-		state.PendingReactions[key] = recoveredPendingReaction(run, kind, pr, now)
-		*counter++
+		watch := buildWatch(kind, params, func() pullRequestRef { return pr }, recoveredRun(run, now))
+		if watch == nil {
+			continue
+		}
+		state.PendingReactions[key] = watch
+		*rule.recovered(outcome)++
 		added++
-	}
-
-	if reactionKindConfigured(params, ReactionKindReview) && hasCheckout {
-		recoverKind(ReactionKindReview, &outcome.ReviewRecovered)
-	}
-	if reactionKindConfigured(params, ReactionKindBotReview) && hasCheckout {
-		recoverKind(ReactionKindBotReview, &outcome.BotReviewRecovered)
-	}
-	if reactionKindConfigured(params, ReactionKindCI) && hasCheckout {
-		recoverKind(ReactionKindCI, &outcome.CIRecovered)
-	}
-	if reactionKindConfigured(params, ReactionKindAutoMerge) && hasCheckout {
-		recoverKind(ReactionKindAutoMerge, &outcome.AutoMergeRecovered)
-	}
-	if reactionKindConfigured(params, ReactionKindMergeConflict) && hasCheckout {
-		recoverKind(ReactionKindMergeConflict, &outcome.MergeConflictRecovered)
-	}
-
-	// The label-review reaction has no checkout and requires no branch, so
-	// unlike the sibling kinds its guard omits the branch clause.
-	if reactionKindConfigured(params, ReactionKindLabelReview) && hasPullRequest {
-		recoverKind(ReactionKindLabelReview, &outcome.LabelReviewRecovered)
-	}
-
-	// The label-fix reaction checks out the PR head branch, so unlike
-	// label-review its guard requires a branch, matching every other
-	// checkout-bearing sibling kind.
-	if reactionKindConfigured(params, ReactionKindLabelFix) && hasCheckout {
-		recoverKind(ReactionKindLabelFix, &outcome.LabelFixRecovered)
-	}
-
-	// The merge-completion reaction has no checkout and requires no
-	// branch, so unlike the checkout-bearing kinds its guard omits the
-	// branch clause, matching label-review.
-	if reactionKindConfigured(params, ReactionKindMergeCompletion) && hasPullRequest {
-		recoverKind(ReactionKindMergeCompletion, &outcome.MergeCompletionRecovered)
+		endRestartedFix(ctx, state, params.Store, run.IssueID, kind, now, logging.WithIssue(params.Logger, run.IssueID, run.Identifier))
 	}
 
 	return added
 }
 
-// reactionKindConfigured reports whether params carries what recovery needs
-// to watch a pull request under the kind.
-func reactionKindConfigured(params PendingReactionRecoveryParams, kind string) bool {
-	switch kind {
-	case ReactionKindCI:
-		return params.CIProvider != nil && params.SCMAdapter != nil
-	case ReactionKindReview:
-		return params.SCMAdapter != nil && params.ReviewReactionConfigured
-	case ReactionKindBotReview:
-		return params.BotReviewReactionConfigured
-	case ReactionKindAutoMerge:
-		return params.SCMAdapter != nil && params.AutoMergeReactionConfigured
-	case ReactionKindMergeConflict:
-		return params.SCMAdapter != nil && params.MergeConflictReactionConfigured
-	case ReactionKindLabelReview:
-		return params.SCMAdapter != nil && params.LabelReviewReactionConfigured
-	case ReactionKindLabelFix:
-		return params.SCMAdapter != nil && params.LabelFixReactionConfigured
-	case ReactionKindMergeCompletion:
-		return params.SCMAdapter != nil && params.MergeCompletionReactionConfigured
-	default:
-		return false
+// No run outlives its process, so a dispatched subject is that of an ended fix.
+func endRestartedFix(ctx context.Context, state *State, store ReconcileStore, issueID, kind string, now time.Time, log *slog.Logger) {
+	key := ReactionKey(issueID, kind)
+	if _, ended := state.FixEnds[key]; ended || store == nil || !isFixKind(kind) {
+		return
+	}
+	// A person who moved the issue before its checks passed marked this commit
+	// so that no fix pulls the issue back.
+	var answered string
+	if kind == ReactionKindCI {
+		outcomes, err := store.IssueOutcomes(ctx, []string{issueID})
+		if err != nil {
+			log.Warn("failed to read the outcome of a recovered issue", slog.Any("error", err))
+			return
+		}
+		answered = outcomes[issueID].AnsweredCommit
+	}
+
+	subject, dispatched, err := store.GetReactionFingerprint(ctx, issueID, kind)
+	if err != nil {
+		log.Warn("failed to read the fingerprint of an ended fix", slog.String("reaction_kind", kind), slog.Any("error", err))
+		state.FixEnds[key] = fixEnd{at: now}
+		return
+	}
+	if !dispatched || sameCommit(subject, answered) {
+		return
+	}
+	// A subject that triage handled never had a run to end.
+	disposition, _, err := store.LatestReactionTriageDisposition(ctx, issueID, kind, subject)
+	if err != nil {
+		log.Warn("failed to read the triage outcome of an ended fix", slog.String("reaction_kind", kind), slog.Any("error", err))
+	}
+	if disposition != string(TriageHandled) {
+		state.FixEnds[key] = fixEnd{at: now, subject: subject}
 	}
 }
 
+func reactionKindConfigured(params PendingReactionRecoveryParams, kind string) bool {
+	spec, known := reactionKinds[kind]
+	return known && spec.watch.configured(params)
+}
+
 // recoveredPendingReaction builds the entry startup rebuilds for a pull
-// request the run's workspace carried. HeadRecordedAt stays zero: a head
-// recorded by a previous process cannot bound this process's attribution
-// query, so the first pass after a restart records a baseline and
-// classifies it unknown rather than resetting a counter against a boundary
-// this process never observed.
+// request, whether or not the kind could be watched anew.
 func recoveredPendingReaction(run storage.RunHistory, kind string, pr pullRequestRef, now time.Time) *PendingReaction {
-	return &PendingReaction{
+	return watchOfKind(kind, pr, recoveredRun(run, now))
+}
+
+// HeadRecordedAt stays zero: a previous process's head cannot bound this one's
+// attribution query, so the first pass records a baseline as unknown.
+func recoveredRun(run storage.RunHistory, now time.Time) PendingReaction {
+	return PendingReaction{
 		IssueID:    run.IssueID,
 		Identifier: run.Identifier,
 		DisplayID:  run.DisplayID,
 		Attempt:    run.Attempt,
-		Kind:       kind,
 		CreatedAt:  now,
-		KindData:   recoveredKindData(kind, pr),
 
 		AgentKind:       run.AgentAdapter,
 		RuleName:        run.RuleName,
@@ -443,31 +453,6 @@ func recoveredPendingReaction(run storage.RunHistory, kind string, pr pullReques
 		TemplateID:      run.TemplateID,
 
 		IssueIdentity: issueIdentityOfRun(run),
-	}
-}
-
-// recoveredKindData returns the kind data of a rebuilt entry, or nil for a
-// kind that rebuilds none.
-func recoveredKindData(kind string, pr pullRequestRef) any {
-	switch kind {
-	case ReactionKindCI:
-		return &CIReactionData{PRNumber: pr.Number, Owner: pr.Owner, Repo: pr.Repo, Branch: pr.Branch, SHA: pr.HeadSHA}
-	case ReactionKindReview:
-		return &ReviewReactionData{PRNumber: pr.Number, Owner: pr.Owner, Repo: pr.Repo, Branch: pr.Branch, SHA: pr.HeadSHA}
-	case ReactionKindBotReview:
-		return &BotReviewReactionData{PRNumber: pr.Number, Owner: pr.Owner, Repo: pr.Repo, Branch: pr.Branch, SHA: pr.HeadSHA}
-	case ReactionKindAutoMerge:
-		return &AutoMergeReactionData{PRNumber: pr.Number, Owner: pr.Owner, Repo: pr.Repo, Branch: pr.Branch, SHA: pr.HeadSHA}
-	case ReactionKindMergeConflict:
-		return &MergeConflictReactionData{PRNumber: pr.Number, Owner: pr.Owner, Repo: pr.Repo, Branch: pr.Branch, SHA: pr.HeadSHA}
-	case ReactionKindLabelReview:
-		return &LabelReviewReactionData{PRNumber: pr.Number, Owner: pr.Owner, Repo: pr.Repo}
-	case ReactionKindLabelFix:
-		return &LabelFixReactionData{PRNumber: pr.Number, Owner: pr.Owner, Repo: pr.Repo, Branch: pr.Branch}
-	case ReactionKindMergeCompletion:
-		return &MergeCompletionReactionData{PRNumber: pr.Number, Owner: pr.Owner, Repo: pr.Repo}
-	default:
-		return nil
 	}
 }
 

@@ -1,6 +1,6 @@
 import { useRef } from "react";
 
-import { CircleAlertFilledIcon } from "@/components/icons";
+import { ArrowRightIcon, CircleAlertFilledIcon } from "@/components/icons";
 import { Panel } from "@/components/Panel";
 import { markWord } from "@/components/StatusMark";
 import { useWidth } from "@/components/use-width";
@@ -24,9 +24,16 @@ const GAPS =
   "before:absolute before:inset-0 before:rounded-full before:border-current before:[mask:repeating-conic-gradient(from_20deg,#000_0_50deg,transparent_0_90deg)]";
 const WAITING_MARK = `size-3.5 bg-(--ground) text-ink-muted before:border-2 ${GAPS}`;
 
-// The alert icon's circle stops short of its box, so the mark fills its ground behind it.
+// A glyph stops short of its box, so its mark fills the ground behind it and hides the track.
 function markGlyph(mark: LaneMarker) {
-  return mark === "needs" ? <CircleAlertFilledIcon className="size-4" /> : undefined;
+  switch (mark) {
+    case "needs":
+      return <CircleAlertFilledIcon className="size-4" />;
+    case "handed":
+      return <ArrowRightIcon className="size-4" />;
+    default:
+      return undefined;
+  }
 }
 
 const MARKER: Record<LaneMarker, string> = {
@@ -38,7 +45,7 @@ const MARKER: Record<LaneMarker, string> = {
   held: WAITING_MARK,
   stopped: WAITING_MARK,
   needs: "size-4 bg-(--ground) text-warning-fill",
-  handed: WAITING_MARK,
+  handed: "size-4 bg-(--ground) text-ink-body",
   succeeded: "size-3.5 bg-ink-body",
   failed: "size-3.5 border-2 border-error-fill bg-(--ground)",
   degraded: "size-3.5 border-2 border-error-fill bg-(--ground)",
@@ -277,6 +284,8 @@ export function Lane({
                   `absolute ${BELOW_SECOND} text-body-sm whitespace-nowrap text-ink-muted`,
                   place.className,
                   !isCurrent && (isCrowded ? "hidden" : "max-md:hidden"),
+                  // Under a narrow track the handoff's detail runs into the stage note beside it.
+                  hasNote && index === handoff && "max-md:hidden",
                 )}
                 style={place.style}
               >

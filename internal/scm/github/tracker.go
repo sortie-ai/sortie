@@ -1,10 +1,10 @@
 // Package github provides GitHub SCM adapter implementations for Sortie.
 // The package includes [GitHubAdapter], which implements [domain.TrackerAdapter]
 // against the GitHub Issues and Labels REST API, and [GitHubCIProvider], which
-// implements [domain.CIStatusProvider] against the GitHub Checks API. Both
-// adapters share the internal HTTP transport and ETag cache ([etagCache]).
-// Start with [NewGitHubAdapter] for tracker integration or
-// [NewGitHubCIProvider] for CI status queries.
+// implements [domain.CIStatusProvider] against the GitHub Checks, commit
+// status, and Actions APIs. Both adapters share the internal HTTP transport
+// and ETag cache ([etagCache]). Start with [NewGitHubAdapter] for tracker
+// integration or [NewGitHubCIProvider] for CI status queries.
 //
 // The adapter does not read GitHub issue statuses. It derives Sortie
 // states from labels through
@@ -17,8 +17,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -313,7 +315,7 @@ func (a *GitHubAdapter) FetchIssueByID(ctx context.Context, issueID string) (dom
 
 		body, _, err := a.client.Get(ctx, basePath, nil)
 		if err != nil {
-			if domain.IsNotFound(err) {
+			if isMissingIssue(err) {
 				return &domain.TrackerError{
 					Kind:    domain.ErrTrackerNotFound,
 					Message: fmt.Sprintf("issue not found: %s", issueID),
@@ -656,6 +658,12 @@ func (a *GitHubAdapter) fetchStatesByNumbers(ctx context.Context, numbers []stri
 	})
 }
 
+// isMissingIssue also takes a 410, GitHub's answer for a deleted issue.
+func isMissingIssue(err error) bool {
+	trackerErr, ok := errors.AsType[*domain.TrackerError](err)
+	return domain.IsNotFound(err) || (ok && trackerErr.Status == http.StatusGone)
+}
+
 // readState reads one issue's state and labels, reporting false for an
 // issue that does not exist or is a pull request.
 func (a *GitHubAdapter) readState(ctx context.Context, snapshot issuekit.LabelStates, num string) (domain.IssueStateAndLabels, bool, error) {
@@ -664,7 +672,7 @@ func (a *GitHubAdapter) readState(ctx context.Context, snapshot issuekit.LabelSt
 
 	body, responseETag, notModified, err := a.client.GetConditional(ctx, path, etag, nil)
 	if err != nil {
-		if domain.IsNotFound(err) {
+		if isMissingIssue(err) {
 			return domain.IssueStateAndLabels{}, false, nil
 		}
 		return domain.IssueStateAndLabels{}, false, err

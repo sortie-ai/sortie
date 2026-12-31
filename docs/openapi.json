@@ -3274,6 +3274,9 @@
           "evidence": {
             "$ref": "#/components/schemas/AttentionEvidenceResponse"
           },
+          "group_text": {
+            "type": "string"
+          },
           "id": {
             "type": "string"
           },
@@ -3319,6 +3322,7 @@
           "severity",
           "since",
           "acknowledged_at",
+          "group_text",
           "reason_text",
           "why_text",
           "clears_text",
@@ -4246,6 +4250,117 @@
         ],
         "type": "object"
       },
+      "HandoffChecksResponse": {
+        "properties": {
+          "checks": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "commit": {
+            "type": "string"
+          },
+          "needs_person": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "text",
+          "checks",
+          "needs_person"
+        ],
+        "type": "object"
+      },
+      "HandoffHoldResponse": {
+        "properties": {
+          "commit": {
+            "type": "string"
+          },
+          "display_identifier": {
+            "type": "string"
+          },
+          "ends_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "issue_id": {
+            "type": "string"
+          },
+          "issue_identifier": {
+            "type": "string"
+          },
+          "issue_title": {
+            "type": "string"
+          },
+          "issue_url": {
+            "type": "string"
+          },
+          "last_check": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReactionCheckResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "limit_seconds": {
+            "type": "integer"
+          },
+          "pull_request": {
+            "$ref": "#/components/schemas/PullRequestResponse"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "status_text": {
+            "type": "string"
+          },
+          "status_text_full": {
+            "type": "string"
+          },
+          "used_fixes": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "issue_id",
+          "issue_identifier",
+          "pull_request",
+          "started_at",
+          "limit_seconds",
+          "ends_at",
+          "used_fixes",
+          "last_check",
+          "status_text",
+          "status_text_full"
+        ],
+        "type": "object"
+      },
       "HealthCheckResponse": {
         "properties": {
           "checked_at": {
@@ -4683,6 +4798,16 @@
               }
             ]
           },
+          "handoff_hold": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HandoffHoldResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "history": {
             "anyOf": [
               {
@@ -4838,6 +4963,7 @@
           "parked",
           "pending_reactions",
           "between_stages",
+          "handoff_hold",
           "recent_events",
           "last_error",
           "tracked",
@@ -5031,6 +5157,9 @@
       },
       "IssueOutcomeResponse": {
         "properties": {
+          "handoff_checks": {
+            "$ref": "#/components/schemas/HandoffChecksResponse"
+          },
           "kind": {
             "type": "string"
           },
@@ -8677,6 +8806,9 @@
           "budget_exhausted": {
             "type": "integer"
           },
+          "handoff_holds": {
+            "type": "integer"
+          },
           "held": {
             "type": "integer"
           },
@@ -8701,6 +8833,7 @@
           "pending_reactions",
           "between_stages",
           "held",
+          "handoff_holds",
           "attention"
         ],
         "type": "object"
@@ -8825,6 +8958,19 @@
             "format": "date-time",
             "type": "string"
           },
+          "handoff_holds": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/HandoffHoldResponse"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "health": {
             "$ref": "#/components/schemas/StateHealthResponse"
           },
@@ -8947,6 +9093,7 @@
           "between_stages",
           "active",
           "held",
+          "handoff_holds",
           "attention",
           "agent_totals",
           "rate_limits",

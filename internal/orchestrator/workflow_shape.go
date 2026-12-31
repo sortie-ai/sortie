@@ -125,6 +125,7 @@ type ShapeCIFailure struct {
 	MaxRetries int  `json:"max_retries"`
 	Triage     bool `json:"triage"`
 	ShapeEscalation
+	HoldsHandoff bool `json:"-"` // read by the served sentences only
 }
 
 // ShapeReviewComments reports the review comments reaction.
@@ -328,6 +329,7 @@ func (o *Orchestrator) shapeReactions(cfg config.ServiceConfig) ShapeReactions {
 			MaxRetries:      cfg.CIFeedback.MaxRetries,
 			Triage:          o.ciTriage.Enabled(),
 			ShapeEscalation: shapeEscalation(cfg.CIFeedback.Escalation, cfg.CIFeedback.EscalationLabel),
+			HoldsHandoff:    holdEnabled(cfg.CIFeedback, o.ciProvider, o.scmAdapter, o.once != nil),
 		}
 	}
 	if o.reviewReactionConfigured {

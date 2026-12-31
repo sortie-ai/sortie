@@ -6,7 +6,13 @@ import { keyTip } from "@/app/key-tips";
 import { useNow } from "@/app/live";
 import { Link } from "@/components/carried-links";
 import { ExternalLinkIcon } from "@/components/icons";
-import { IssueMargin, NextOutcomes, agentRecordOf, modelNameOf } from "@/components/IssueMargin";
+import {
+  IssueMargin,
+  NextOutcomes,
+  agentRecordOf,
+  lastReadingOf,
+  modelNameOf,
+} from "@/components/IssueMargin";
 import { IssueStory, storyRunsOf } from "@/components/IssueStory";
 import { Lane } from "@/components/Lane";
 import { Panel } from "@/components/Panel";
@@ -31,12 +37,21 @@ import {
   runningTokensText,
 } from "@/lib/figures";
 import { cn } from "@/lib/cn";
-import { closingClock } from "@/lib/ended";
-import { fmtClock, fmtMoney, lowerFirst, plural, upperFirst } from "@/lib/format";
+import { closingClock, hasHandoffReasonCard } from "@/lib/ended";
+import {
+  fmtClock,
+  fmtDuration,
+  fmtMoney,
+  fmtStamp,
+  lowerFirst,
+  plural,
+  upperFirst,
+} from "@/lib/format";
 import { issueLinkOf, latestSessionOf, sessionLinkOf } from "@/lib/issue-link";
 import { agentLabel, hopLabel, modelLabel, ruleLabel } from "@/lib/labels";
 import {
   decidingOf,
+  holdOf,
   laneOf,
   lastStageRunOf,
   positionOf,
@@ -52,6 +67,8 @@ import type { ReactNode } from "react";
 
 import type {
   AttentionItemResponse,
+  ConfigResponse,
+  HandoffHoldResponse,
   IssueDetailResponse,
   PullRequestResponse,
   RunsResponse,
@@ -110,7 +127,13 @@ function viewOf(
     lane:
       stations === undefined
         ? undefined
-        : laneOf(stations, standing, detail.pending_reactions ?? [], detail.pr_loop),
+        : laneOf(
+            stations,
+            standing,
+            detail.pending_reactions ?? [],
+            detail.pr_loop,
+            holdOf(detail) !== null,
+          ),
     position,
     progress:
       position === null
@@ -126,7 +149,19 @@ function viewOf(
 }
 
 function pullRequestOf(detail: IssueDetailResponse): PullRequestResponse | undefined {
-  return detail.pending_reactions?.[0]?.pull_request ?? detail.history?.issue_outcome?.pull_request;
+  return (
+    detail.pending_reactions?.[0]?.pull_request ??
+    holdOf(detail)?.pull_request ??
+    detail.history?.issue_outcome?.pull_request
+  );
+}
+
+/** The page gives the outcome's sentence while its card gives the reason, so the reason is not said twice. */
+function pageSentenceOf(detail: IssueDetailResponse, state: StateResponse | undefined): string {
+  const outcome = detail.history?.issue_outcome;
+  return outcome && hasHandoffReasonCard(state?.attention ?? [], detail.issue_id)
+    ? outcome.status_text_full
+    : detail.status_text_full;
 }
 
 interface ExternalButtonProps {
@@ -223,6 +258,37 @@ function agentParts(detail: IssueDetailResponse): ReactNode[] {
   return model ? [agent, <NameText key="model" name={model} label={modelLabel(model)} />] : [agent];
 }
 
+function holdFactsOf(
+  detail: IssueDetailResponse,
+  hold: HandoffHoldResponse,
+  config: ConfigResponse | undefined,
+): [string, ReactNode][] {
+  const since = fmtStamp(hold.started_at);
+  const facts: [string, ReactNode][] = [
+    detail.status === "handoff_held"
+      ? ["Waiting since", since]
+      : ["Handoff", `waiting since ${since}`],
+  ];
+  if (hold.ends_at !== null) {
+    facts.push([
+      "Handoff limit",
+      `${fmtDuration(hold.limit_seconds)}, ends at ${fmtStamp(hold.ends_at)}`,
+    ]);
+  }
+  if (detail.running === null) {
+    const max = config?.reactions.ci_failure?.max_retries;
+    facts.push([
+      "CI fixes",
+      max === undefined ? String(hold.used_fixes) : `${hold.used_fixes} of ${max}`,
+    ]);
+  }
+  const reading = lastReadingOf(hold.last_check);
+  if (reading !== undefined) {
+    facts.push(["Checks", reading]);
+  }
+  return facts;
+}
+
 interface PeekFactsProps {
   detail: IssueDetailResponse;
   state: StateResponse | undefined;
@@ -236,6 +302,7 @@ function PeekFacts({ detail, state, position }: PeekFactsProps) {
   const moneyFigure = moneyBudgetFigure(figures);
   const { running } = detail;
   const pullRequest = pullRequestOf(detail);
+  const hold = holdOf(detail);
   const agent = agentParts(detail);
   const facts: [string, ReactNode][] = [];
   if (position !== null) {
@@ -330,6 +397,9 @@ function PeekFacts({ detail, state, position }: PeekFactsProps) {
       ),
     ]);
   }
+  if (hold !== null) {
+    facts.push(...holdFactsOf(detail, hold, config));
+  }
   return (
     <dl className="grid grid-cols-[120px_minmax(0,1fr)] gap-x-md gap-y-xs text-body-md">
       {facts.map(([label, value]) => (
@@ -391,7 +461,7 @@ function PeekRuns({ detail, now }: PeekRunsProps) {
             </span>
           </Beat>
         ))}
-        <Beat time={closingClock(detail, now)} node="now">
+        <Beat time={closingClock(detail, detail.status_text_full, now)} node="now">
           <span className="text-ink">
             <ServedText text={detail.status_text_full} />
           </span>
@@ -414,7 +484,9 @@ export function IssueDetail({ identifier, row, peek = false }: IssueDetailProps)
   const isGone = failure?.status === 404 && row === undefined;
   const isHistoryDown = failure?.status === 503 && failure.code === "history_unavailable";
   const title = data?.issue.title || row?.title;
-  const sentence = data?.status_text_full || row?.statusTextFull;
+  const sentence =
+    (data === undefined || peek ? data?.status_text_full : pageSentenceOf(data, state)) ||
+    row?.statusTextFull;
   const view = data === undefined ? undefined : viewOf(data, state, now, older?.pages ?? []);
   const needsAttention = (state?.attention ?? []).some(
     (item) => item.issue_id === data?.issue_id && item.acknowledged_at === null,
@@ -531,6 +603,7 @@ export function IssueDetail({ identifier, row, peek = false }: IssueDetailProps)
                   position={view.position}
                   progress={view.progress}
                   needsAttention={needsAttention}
+                  sentence={pageSentenceOf(data, state)}
                 />
               </div>
               <div className="flex min-w-0 flex-col gap-xl">

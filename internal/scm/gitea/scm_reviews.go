@@ -33,10 +33,11 @@ type giteaReview struct {
 	SubmittedAt string    `json:"submitted_at"`
 }
 
-// giteaBranch is the branch route response, decoding only the approvals the
-// branch protection requires. The field reads zero for an unprotected branch.
+// giteaBranch's fields read zero for an unprotected branch.
 type giteaBranch struct {
-	RequiredApprovals int `json:"required_approvals"`
+	RequiredApprovals   int      `json:"required_approvals"`
+	EnableStatusCheck   bool     `json:"enable_status_check"`
+	StatusCheckContexts []string `json:"status_check_contexts"`
 }
 
 // giteaReviewComment is one inline comment from a review. Position is the

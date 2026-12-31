@@ -1,12 +1,14 @@
 package orchestrator
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 
+	"github.com/sortie-ai/sortie/internal/config"
 	"github.com/sortie-ai/sortie/internal/domain"
 	"github.com/sortie-ai/sortie/internal/logging"
 	"github.com/sortie-ai/sortie/internal/scm/scmcore"
@@ -55,6 +57,7 @@ func computeCIPendingDelay(base time.Duration, attempts int) time.Duration {
 // params.CIWatchWindow the entry and its attempt counter are dropped and a
 // warning is logged, unless an escalation stands, which the window never ages
 // out. A zero or negative CIWatchWindow disables the bound.
+// A held issue's watch has no window; its due check decides about the hold.
 func reconcileCIStatus(state *State, params ReconcileParams, log *slog.Logger, ctx context.Context, metrics domain.Metrics) {
 	if params.CIProvider == nil || params.SCMAdapter == nil {
 		return
@@ -86,8 +89,12 @@ func reconcileCIStatus(state *State, params ReconcileParams, log *slog.Logger, c
 		entryLog := logging.WithIssue(log, pending.IssueID, pending.Identifier)
 		rkey := ReactionKey(pending.IssueID, ReactionKindCI)
 
+		hold := handoffHold(state, pending.IssueID)
+		if hold != nil {
+			pending.WatchRestartedAt = now
+		}
 		ageBasis := watchBasis(pending)
-		if params.CIWatchWindow > 0 && !pending.escalationStands() && now.Sub(ageBasis) > params.CIWatchWindow {
+		if hold == nil && params.CIWatchWindow > 0 && !pending.escalationStands() && now.Sub(ageBasis) > params.CIWatchWindow {
 			cancelReactionTriage(pending)
 			delete(state.ReactionAttempts, rkey)
 			entryLog.Warn("ci watch window elapsed, dropping",
@@ -109,6 +116,14 @@ func reconcileCIStatus(state *State, params ReconcileParams, log *slog.Logger, c
 		if pending.Triage != nil && !triageRunFinished(pending.Triage) {
 			pending.PendingRetryAt = now
 			requeueReaction(state, key, pending, waitTriage)
+			continue
+		}
+
+		if hold != nil {
+			(&heldCheck{
+				ctx: ctx, state: state, params: params, hold: hold, pending: pending, pr: ciData,
+				now: now, base: base, log: entryLog, metrics: metrics,
+			}).run()
 			continue
 		}
 
@@ -152,6 +167,14 @@ func reconcileCIStatus(state *State, params ReconcileParams, log *slog.Logger, c
 		}
 		if status.Closed {
 			cancelReactionTriage(pending)
+			// The closed pull request is what this escalation asks a person
+			// about, so reading it closed again must not end it.
+			if pending.EscalationTrigger == EscalationTriggerPullRequestClosed {
+				pending.PendingAttempts++
+				pending.PendingRetryAt = now.Add(computeCIPendingDelay(base, pending.PendingAttempts))
+				requeueReaction(state, key, pending, waitPollInterval)
+				continue
+			}
 			endEscalation(ctx, params.Store, pending, entryLog)
 			delete(state.ReactionAttempts, rkey)
 			entryLog.Info("ci watch ended: pull request closed without merging",
@@ -171,58 +194,26 @@ func reconcileCIStatus(state *State, params ReconcileParams, log *slog.Logger, c
 			continue
 		}
 
-		// The epoch record is read before it is written, because this
-		// pass needs the previous head to detect a change; an
-		// upsert-then-read ordering would always read back the value
-		// just written and no head change would ever be detected. The
-		// durable observation helper is not used here: its timestamp
-		// survives a restart, and the attribution boundary this pass
-		// maintains (PendingReaction.HeadRecordedAt) deliberately must
-		// not. The exception is a restored standing escalation, whose
-		// escalation time bounds the query because no run of the previous
-		// process can precede it.
-		storedHead, dispatched, fpErr := params.Store.GetReactionFingerprint(ctx, pending.IssueID, ReactionKindCI)
-		if fpErr != nil {
-			entryLog.Warn("failed to get ci reaction fingerprint, proceeding without epoch detection",
-				slog.Any("error", fpErr),
+		marked, changed, recordErr := recordCIHead(ctx, state, params, pending, rkey, status.HeadSHA, now, entryLog)
+		if recordErr != nil {
+			pending.PendingAttempts++
+			delay := computeCIPendingDelay(base, pending.PendingAttempts)
+			pending.PendingRetryAt = now.Add(delay)
+			entryLog.Warn("failed to upsert reaction fingerprint, deferring the epoch transition",
+				slog.Any("error", recordErr),
+				slog.Int("pending_attempts", pending.PendingAttempts),
+				slog.Int64("retry_after_ms", int64(delay/time.Millisecond)),
 			)
-			// A read failure suppresses epoch detection for this pass
-			// rather than fabricate one: treating it as a head change
-			// would reset the retry budget on a database error, which
-			// is the unsafe direction.
-			storedHead = status.HeadSHA
-			dispatched = false
+			requeueReaction(state, key, pending, waitBackoff)
+			continue
 		}
 
-		if storedHead != status.HeadSHA {
-			// The durable head advances before the runtime boundary does.
-			// The transition restarts the watch clock and re-arms the
-			// once-per-epoch escalation, so applying it against a record
-			// that did not advance would repeat both on every later pass:
-			// the age basis would never grow old enough to elapse, and the
-			// escalation would fire once per pass instead of once per
-			// epoch. Deferring costs one poll and keeps the entry bounded.
-			if upsertErr := params.Store.UpsertReactionFingerprint(ctx, pending.IssueID, ReactionKindCI, status.HeadSHA); upsertErr != nil {
-				pending.PendingAttempts++
-				delay := computeCIPendingDelay(base, pending.PendingAttempts)
-				pending.PendingRetryAt = now.Add(delay)
-				entryLog.Warn("failed to upsert reaction fingerprint, deferring the epoch transition",
-					slog.Any("error", upsertErr),
-					slog.Int("pending_attempts", pending.PendingAttempts),
-					slog.Int64("retry_after_ms", int64(delay/time.Millisecond)),
-				)
-				requeueReaction(state, key, pending, waitBackoff)
-				continue
-			}
-			// The epoch transition already clears dispatched through the
-			// fingerprint upsert; the status read below proceeds
-			// unconditionally on this branch, so the local dispatched
-			// value needs no update here.
-			applyCIEpochTransition(state, params, pending, rkey, storedHead, status.HeadSHA, now, ctx, entryLog)
-		} else if !pending.escalationStands() && markHolds(state, pending.IssueID, ReactionKindCI, status.HeadSHA, dispatched, now) {
-			// A standing escalation reads the status of a dispatched head
-			// too: a triage escalation marks its head dispatched, and a
-			// passing re-run must still end it.
+		// A standing escalation reads the status of a dispatched head
+		// too: a triage escalation marks its head dispatched, and a
+		// passing re-run must still end it.
+		passOnly := !changed && !pending.escalationStands() &&
+			markHolds(state, pending.IssueID, ReactionKindCI, status.HeadSHA, marked, now)
+		skipHead := func() {
 			pending.PendingAttempts++
 			delay := computeCIPendingDelay(base, pending.PendingAttempts)
 			pending.PendingRetryAt = now.Add(delay)
@@ -230,10 +221,15 @@ func reconcileCIStatus(state *State, params ReconcileParams, log *slog.Logger, c
 				slog.String("head_sha", status.HeadSHA),
 			)
 			requeueReaction(state, key, pending, waitPollInterval)
+		}
+		// A passing marked head is still read while a label of an earlier
+		// hold can go.
+		if passOnly && !params.CIFeedback.HoldHandoff && storedHoldLabel(ctx, params.Store, pending.IssueID, entryLog) == "" {
+			skipHead()
 			continue
 		}
 
-		result, err := params.CIProvider.FetchCIStatus(ctx, ciData.Owner, ciData.Repo, status.HeadSHA)
+		result, err := readCIResult(ctx, params, ciData, status)
 		if err != nil {
 			pending.PendingAttempts++
 			delay := computeCIPendingDelay(base, pending.PendingAttempts)
@@ -256,6 +252,11 @@ func reconcileCIStatus(state *State, params ReconcileParams, log *slog.Logger, c
 			pending.LastCheck = ciReactionCheck(result, status.HeadSHA, now)
 		}
 
+		if passOnly && result.Status != domain.CIStatusPassing {
+			skipHead()
+			continue
+		}
+
 		switch result.Status {
 		case domain.CIStatusPassing:
 			// The episode closes while the entry keeps watching, so the
@@ -267,8 +268,13 @@ func reconcileCIStatus(state *State, params ReconcileParams, log *slog.Logger, c
 			if pending.EscalationTrigger == EscalationTriggerTriage {
 				clearDispatchedMark(ctx, params.Store, pending.IssueID, ReactionKindCI, status.HeadSHA, entryLog)
 			}
-			endEscalation(ctx, params.Store, pending, entryLog)
-			delete(state.ReactionAttempts, rkey)
+			// A green head that never received the pushed commit says nothing
+			// about that work. Another head ends the escalation before this.
+			if pending.HandoffEndReason != HandoffReasonCommitMissing {
+				endEscalation(ctx, params.Store, pending, entryLog)
+				removeHoldLabel(ctx, state, params, pending.IssueID, entryLog)
+				delete(state.ReactionAttempts, rkey)
+			}
 			pending.PendingAttempts++
 			delay := computeCIPendingDelay(base, pending.PendingAttempts)
 			pending.PendingRetryAt = now.Add(delay)
@@ -298,7 +304,7 @@ func reconcileCIStatus(state *State, params ReconcileParams, log *slog.Logger, c
 				continue
 			}
 
-			if wait, held := reactionHold(state, pending.IssueID); held {
+			if wait, held := holdOn(state, pending.IssueID, onFix); held {
 				logHoldDeferral(entryLog, ReactionKindCI, wait)
 				pending.PendingAttempts++
 				delay := computeCIPendingDelay(base, pending.PendingAttempts)
@@ -308,7 +314,7 @@ func reconcileCIStatus(state *State, params ReconcileParams, log *slog.Logger, c
 				continue
 			}
 
-			if incumbent := retrySlotIncumbent(state, pending.IssueID); incumbent != nil {
+			if incumbent := retrySlotIncumbent(state, pending.IssueID); incumbent != nil || fixWaitsForRun(state, pending.IssueID, params.HandoffState) {
 				logRetrySlotDeferral(entryLog, ReactionKindCI, incumbent)
 				pending.PendingAttempts++
 				delay := computeCIPendingDelay(base, pending.PendingAttempts)
@@ -320,19 +326,8 @@ func reconcileCIStatus(state *State, params ReconcileParams, log *slog.Logger, c
 			// The gate sits above handleCIFailure because that function
 			// appends a run history row as its first act, which the
 			// resuming pass would append a second time.
-			triageVerdict := reactionTriageGate(state, params, pending, params.CITriage, ReactionTriageRequest{
-				Kind:          ReactionKindCI,
-				WorkspaceRoot: params.WorkspaceRoot,
-				IssueID:       pending.IssueID,
-				Identifier:    pending.Identifier,
-				DisplayID:     pending.DisplayID,
-				Attempt:       pending.Attempt,
-				SSHHost:       pending.LastSSHHost,
-				Fingerprint:   status.HeadSHA,
-				AttemptsUsed:  state.ReactionAttempts[rkey],
-				MaxAttempts:   params.CIFeedback.MaxRetries,
-				Subject:       result.ToTemplateMap(),
-			}, entryLog, ctx)
+			request := ciTriageRequest(params, pending, result, status.HeadSHA, state.ReactionAttempts[rkey])
+			triageVerdict := reactionTriageGate(state, params, pending, params.CITriage, request, entryLog, ctx)
 
 			switch triageVerdict {
 			case triageWait:
@@ -365,6 +360,72 @@ func reconcileCIStatus(state *State, params ReconcileParams, log *slog.Logger, c
 			pending.PendingRetryAt = now.Add(computeCIPendingDelay(base, pending.PendingAttempts))
 			requeueReaction(state, key, pending, waitBackoff)
 		}
+	}
+}
+
+// recordCIHead reports in changed a new head, and in marked an unchanged one
+// already given to a fix. It does not use the durable observation helper, whose
+// restart-surviving timestamp must not become PendingReaction.HeadRecordedAt,
+// except on a restored standing escalation, which no earlier run can precede.
+func recordCIHead(
+	ctx context.Context,
+	state *State,
+	params ReconcileParams,
+	pending *PendingReaction,
+	rkey, head string,
+	now time.Time,
+	log *slog.Logger,
+) (marked, changed bool, err error) {
+	storedHead, dispatched, fpErr := params.Store.GetReactionFingerprint(ctx, pending.IssueID, ReactionKindCI)
+	if fpErr != nil {
+		log.Warn("failed to get ci reaction fingerprint, proceeding without epoch detection",
+			slog.Any("error", fpErr),
+		)
+		// Treating a read failure as a head change would renew the retry budget on a
+		// database error, so this pass detects nothing.
+		return false, false, nil
+	}
+	if storedHead == head {
+		return dispatched, false, nil
+	}
+
+	// The durable head advances first: a transition that the record missed would
+	// repeat on every pass, so the watch would never age out and would escalate
+	// on each one.
+	if err := params.Store.UpsertReactionFingerprint(ctx, pending.IssueID, ReactionKindCI, head); err != nil {
+		return false, false, err
+	}
+	applyCIEpochTransition(state, params, pending, rkey, storedHead, head, now, ctx, log)
+	return false, true, nil
+}
+
+// With the handoff hold on, only a required check turns the status failing.
+func readCIResult(ctx context.Context, params ReconcileParams, pr *CIReactionData, status domain.PRMergeStatus) (domain.CIResult, error) {
+	if !params.CIFeedback.HoldHandoff {
+		return params.CIProvider.FetchCIStatus(ctx, pr.Owner, pr.Repo, status.HeadSHA, params.CIFeedback.IgnoreChecks...)
+	}
+	checks, err := params.CIProvider.FetchPullRequestChecks(ctx, pullRequestChecksQuery(params, pr, status))
+	if err != nil {
+		return domain.CIResult{}, err
+	}
+	result := checks.Result
+	result.Status = scmcore.FoldChecks(checks).ReactionStatus()
+	return result, nil
+}
+
+func ciTriageRequest(params ReconcileParams, pending *PendingReaction, result domain.CIResult, head string, attempts int) ReactionTriageRequest {
+	return ReactionTriageRequest{
+		Kind:          ReactionKindCI,
+		WorkspaceRoot: params.WorkspaceRoot,
+		IssueID:       pending.IssueID,
+		Identifier:    pending.Identifier,
+		DisplayID:     pending.DisplayID,
+		Attempt:       pending.Attempt,
+		SSHHost:       pending.LastSSHHost,
+		Fingerprint:   head,
+		AttemptsUsed:  attempts,
+		MaxAttempts:   params.CIFeedback.MaxRetries,
+		Subject:       result.ToTemplateMap(),
 	}
 }
 
@@ -419,8 +480,9 @@ func applyCIEpochTransition(
 	endEscalation(ctx, params.Store, pending, log)
 	pending.LastCheck = nil
 
-	// Conditional: a needless reset costs an unbounded loop.
-	resetAttempts := attribution == headChangeNotOurs
+	// Conditional: a needless reset costs an unbounded loop. A hold ends
+	// only if someone else's push cannot renew its budget.
+	resetAttempts := attribution == headChangeNotOurs && !handoffHeld(state, pending.IssueID)
 	if resetAttempts {
 		delete(state.ReactionAttempts, rkey)
 	}
@@ -635,31 +697,9 @@ func applyCIEscalation(
 	delivery := params.Router.Route(reactionNotification(domain.EventEscalationCIFailure, pending, facts))
 
 	if params.CIFeedback.Escalation == "label" {
-		label := params.CIFeedback.EscalationLabel
-		if label == "" {
-			label = "needs-human"
-		}
 		if params.TrackerAdapter != nil {
-			issueID := pending.IssueID
-			tracker := params.TrackerAdapter
-			m := metrics
-			escalLog := log
-			escalAction := params.CIFeedback.Escalation
-
-			state.TrackerOpsWg.Go(func() {
-				dctx, cancel := context.WithTimeout(
-					context.WithoutCancel(ctx), 30*time.Second)
-				defer cancel()
-
-				if err := tracker.AddLabel(dctx, issueID, label); err != nil {
-					escalLog.Warn("CI escalation label failed",
-						slog.Any("error", err),
-					)
-					m.IncCIEscalations("error")
-				} else {
-					m.IncCIEscalations(escalAction)
-				}
-			})
+			addCIEscalationLabel(ctx, state, params.TrackerAdapter, metrics, pending.IssueID,
+				ciEscalationLabel(params.CIFeedback), params.CIFeedback.Escalation, log)
 		}
 	}
 
@@ -670,6 +710,25 @@ func applyCIEscalation(
 	}
 	publishEscalation(ctx, &state.TrackerOpsWg, delivery, log, record, func(err error) {
 		log.Warn("CI escalation comment failed", slog.Any("error", err))
+	})
+}
+
+func ciEscalationLabel(cfg config.CIFeedbackConfig) string {
+	return cmp.Or(cfg.EscalationLabel, "needs-human")
+}
+
+// addCIEscalationLabel returns before the tracker answers.
+func addCIEscalationLabel(ctx context.Context, state *State, tracker domain.TrackerAdapter, metrics domain.Metrics, issueID, label, action string, log *slog.Logger) {
+	state.TrackerOpsWg.Go(func() {
+		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), outboundDeliveryTimeout)
+		defer cancel()
+
+		if err := tracker.AddLabel(dctx, issueID, label); err != nil {
+			log.Warn("CI escalation label failed", slog.Any("error", err))
+			metrics.IncCIEscalations(outcomeError)
+			return
+		}
+		metrics.IncCIEscalations(action)
 	})
 }
 

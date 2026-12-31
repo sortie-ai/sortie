@@ -2803,7 +2803,7 @@ func TestNewServiceConfig_CIFeedback(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewServiceConfig: %v", err)
 		}
-		if cfg.CIFeedback != (CIFeedbackConfig{}) {
+		if !reflect.DeepEqual(cfg.CIFeedback, CIFeedbackConfig{}) {
 			t.Errorf("CIFeedback = %+v, want zero value when no CI feedback is configured", cfg.CIFeedback)
 		}
 	})
@@ -3251,6 +3251,7 @@ func TestPopulateCIFeedbackFromReactions(t *testing.T) {
 				Escalation:      "label",
 				EscalationLabel: "needs-human",
 				WatchWindowMS:   ciWatchWindowDefaultMS,
+				HoldTimeoutMS:   7200000,
 			},
 		},
 		{
@@ -3263,6 +3264,7 @@ func TestPopulateCIFeedbackFromReactions(t *testing.T) {
 				Kind:          "github-actions",
 				MaxLogLines:   50,
 				WatchWindowMS: ciWatchWindowDefaultMS,
+				HoldTimeoutMS: 7200000,
 			},
 		},
 		{
@@ -3275,6 +3277,7 @@ func TestPopulateCIFeedbackFromReactions(t *testing.T) {
 				Kind:          "github-actions",
 				MaxLogLines:   100,
 				WatchWindowMS: ciWatchWindowDefaultMS,
+				HoldTimeoutMS: 7200000,
 			},
 		},
 		{
@@ -3287,6 +3290,7 @@ func TestPopulateCIFeedbackFromReactions(t *testing.T) {
 				Kind:          "github",
 				MaxLogLines:   200,
 				WatchWindowMS: ciWatchWindowDefaultMS,
+				HoldTimeoutMS: 7200000,
 			},
 		},
 		{
@@ -3342,6 +3346,7 @@ func TestPopulateCIFeedbackFromReactions(t *testing.T) {
 				Kind:          "github-actions",
 				MaxLogLines:   50,
 				WatchWindowMS: 3600000,
+				HoldTimeoutMS: 7200000,
 			},
 		},
 		{
@@ -3354,6 +3359,7 @@ func TestPopulateCIFeedbackFromReactions(t *testing.T) {
 				Kind:          "github-actions",
 				MaxLogLines:   50,
 				WatchWindowMS: 0,
+				HoldTimeoutMS: 7200000,
 			},
 		},
 		{
@@ -3384,6 +3390,7 @@ func TestPopulateCIFeedbackFromReactions(t *testing.T) {
 				Kind:          "github-actions",
 				MaxLogLines:   50,
 				WatchWindowMS: 9223372036854,
+				HoldTimeoutMS: 7200000,
 			},
 		},
 		{
@@ -3438,6 +3445,7 @@ func TestPopulateCIFeedbackFromReactions(t *testing.T) {
 				Escalation:      "comment",
 				EscalationLabel: "blocked",
 				WatchWindowMS:   ciWatchWindowDefaultMS,
+				HoldTimeoutMS:   7200000,
 			},
 		},
 	}
@@ -3461,8 +3469,54 @@ func TestPopulateCIFeedbackFromReactions(t *testing.T) {
 			if err != nil {
 				t.Fatalf("populateCIFeedbackFromReactions() unexpected error: %v", err)
 			}
-			if got != tt.want {
+			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("populateCIFeedbackFromReactions() = %+v, want %+v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestHoldHandoffConfigRejected(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		handoffState string
+		extra        map[string]any
+		wantField    string
+		wantMessage  string
+	}{
+		{
+			name:         "a timeout of zero",
+			handoffState: "In Review",
+			extra:        map[string]any{"hold_handoff": true, "hold_timeout_ms": 0},
+			wantField:    "reactions.ci_failure.hold_timeout_ms",
+		},
+		{
+			name:        "a hold without a handoff state",
+			extra:       map[string]any{"hold_handoff": true},
+			wantField:   "tracker.handoff_state",
+			wantMessage: "tracker.handoff_state is required when reactions.ci_failure.hold_handoff is true",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			reaction := map[string]any{"provider": "github"}
+			maps.Copy(reaction, tt.extra)
+			raw := map[string]any{"reactions": map[string]any{"ci_failure": reaction}}
+			if tt.handoffState != "" {
+				raw["tracker"] = map[string]any{"handoff_state": tt.handoffState}
+			}
+
+			_, err := NewServiceConfig(raw)
+
+			assertConfigErrorField(t, err, tt.wantField)
+			var ce *ConfigError
+			if tt.wantMessage != "" && errors.As(err, &ce) && ce.Message != tt.wantMessage {
+				t.Errorf("ConfigError.Message = %q, want %q", ce.Message, tt.wantMessage)
 			}
 		})
 	}

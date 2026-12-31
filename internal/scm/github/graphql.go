@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sortie-ai/sortie/internal/domain"
+	"github.com/sortie-ai/sortie/internal/httpkit"
 	"github.com/sortie-ai/sortie/internal/scm/scmcore"
 )
 
@@ -105,7 +106,11 @@ type mergeCommitResponseData struct {
 // the trailing "/v3" is stripped so the GraphQL request lands on
 // "/api/graphql". All other base URLs pass through unchanged.
 func (a *GitHubSCMAdapter) graphqlBasePath() string {
-	trimmed := strings.TrimRight(a.baseURL, "/")
+	return graphqlBaseURL(a.baseURL)
+}
+
+func graphqlBaseURL(restBaseURL string) string {
+	trimmed := strings.TrimRight(restBaseURL, "/")
 	if strings.HasSuffix(trimmed, "/api/v3") {
 		return strings.TrimSuffix(trimmed, "/v3")
 	}
@@ -120,33 +125,42 @@ func (a *GitHubSCMAdapter) graphqlBasePath() string {
 // performs no conflict promotion, so this read surface never produces
 // ErrSCMConflict.
 func (a *GitHubSCMAdapter) postGraphQL(ctx context.Context, query string, variables map[string]any, dest envelopeWithErrors) error {
-	body := graphqlRequestBody{Query: query, Variables: variables}
-	raw, marshalErr := json.Marshal(body)
-	if marshalErr != nil {
-		return &domain.SCMError{
-			Kind:    domain.ErrSCMPayload,
-			Message: "failed to encode graphql request body",
-			Err:     marshalErr,
-		}
-	}
-
-	respBody, err := a.graphqlClient.Send(ctx, http.MethodPost, graphqlEndpointPath, bytes.NewReader(raw))
-	if err != nil {
+	if err := sendGraphQL(ctx, a.graphqlClient, query, variables, dest); err != nil {
 		return scmcore.ToSCMError(err)
-	}
-
-	if unmarshalErr := json.Unmarshal(respBody, dest); unmarshalErr != nil {
-		return &domain.SCMError{
-			Kind:    domain.ErrSCMPayload,
-			Message: "failed to parse graphql response",
-			Err:     unmarshalErr,
-		}
 	}
 
 	if errs := dest.envelopeErrors(); len(errs) > 0 {
 		return &domain.SCMError{
 			Kind:    domain.ErrSCMAPI,
 			Message: "graphql query returned errors: " + joinErrorMessages(errs),
+		}
+	}
+
+	return nil
+}
+
+// The caller must check the errors that the response carries.
+func sendGraphQL(ctx context.Context, client *httpkit.Client, query string, variables map[string]any, dest any) error {
+	body := graphqlRequestBody{Query: query, Variables: variables}
+	raw, marshalErr := json.Marshal(body)
+	if marshalErr != nil {
+		return &domain.TrackerError{
+			Kind:    domain.ErrTrackerPayload,
+			Message: "failed to encode graphql request body",
+			Err:     marshalErr,
+		}
+	}
+
+	respBody, err := client.Send(ctx, http.MethodPost, graphqlEndpointPath, bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+
+	if unmarshalErr := json.Unmarshal(respBody, dest); unmarshalErr != nil {
+		return &domain.TrackerError{
+			Kind:    domain.ErrTrackerPayload,
+			Message: "failed to parse graphql response",
+			Err:     unmarshalErr,
 		}
 	}
 

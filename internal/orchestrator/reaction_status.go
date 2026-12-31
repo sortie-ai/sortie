@@ -190,6 +190,15 @@ func continuationTargetOf(entry *PendingReaction, attempt int) ContinuationTarge
 	return ContinuationTarget{PRNumber: pr.Number, Owner: pr.Owner, Repo: pr.Repo, Branch: pr.Branch, Attempt: attempt}
 }
 
+// A call restarts a held issue's window, so it is measured from the handoff.
+func watchWindowElapsed(state *State, entry *PendingReaction, ttl time.Duration, now time.Time) bool {
+	if handoffHeld(state, entry.IssueID) {
+		entry.WatchRestartedAt = now
+		return false
+	}
+	return ttl > 0 && !entry.escalationStands() && now.Sub(watchWindowStart(entry)) > ttl
+}
+
 // watchWindowStart returns when entry's watch window began: its last
 // restart, or its creation.
 func watchWindowStart(entry *PendingReaction) time.Time {

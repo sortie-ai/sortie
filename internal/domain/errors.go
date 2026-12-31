@@ -265,13 +265,16 @@ func (k TrackerErrorKind) RetryClassification() RetryClassification {
 	}
 }
 
+// LaunchFailure reports a host setup error that fails every try until repaired.
+func (k AgentErrorKind) LaunchFailure() bool {
+	return k == ErrAgentNotFound || k == ErrInvalidWorkspaceCwd
+}
+
 // RetryClassification returns the default retry semantics for this
 // agent error kind. The orchestrator uses this to decide between
 // exponential-backoff retry and releasing the claim.
 func (k AgentErrorKind) RetryClassification() RetryClassification {
 	switch k {
-	case ErrAgentNotFound, ErrInvalidWorkspaceCwd:
-		return RetryClassification{Backoff: BackoffNone}
 	// Stall-induced cancellations are retried by the reconciliation path,
 	// not by the generic retry classification. The exit handler for
 	// cancelled workers should only perform bookkeeping.
@@ -283,7 +286,9 @@ func (k AgentErrorKind) RetryClassification() RetryClassification {
 		return RetryClassification{Backoff: BackoffNone}
 	case ErrTurnTokenLimit:
 		return RetryClassification{Backoff: BackoffNone}
-	case ErrResponseTimeout, ErrTurnTimeout, ErrPortExit, ErrResponseError, ErrTurnFailed, ErrTurnIncomplete, ErrTurnRequestLimit, ErrCredentialUnverified, ErrUsageLimit:
+	// A launch failure is retried so that the issue recovers on its own once
+	// the host is repaired.
+	case ErrAgentNotFound, ErrInvalidWorkspaceCwd, ErrResponseTimeout, ErrTurnTimeout, ErrPortExit, ErrResponseError, ErrTurnFailed, ErrTurnIncomplete, ErrTurnRequestLimit, ErrCredentialUnverified, ErrUsageLimit:
 		return RetryClassification{Retryable: true, Backoff: BackoffExponential}
 	default:
 		return RetryClassification{Retryable: true, Backoff: BackoffExponential}

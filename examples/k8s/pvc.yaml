@@ -1,4 +1,3 @@
-# PersistentVolumeClaim for the Sortie SQLite database.
 # SQLite requires exclusive access - ReadWriteOnce is mandatory.
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -13,4 +12,5 @@ spec:
     - ReadWriteOnce
   resources:
     requests:
-      storage: 1Gi
+      # The database file can approach 4 GB. Add space for large repositories.
+      storage: 5Gi

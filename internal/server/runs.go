@@ -166,8 +166,21 @@ type issueOutcomeResponse struct {
 	MergePath   string               `json:"merge_path,omitempty"`
 	PullRequest *pullRequestResponse `json:"pull_request,omitempty"`
 
+	// HandoffChecks is how the checks stood when a handoff hold ended; absent
+	// when no hold ended.
+	HandoffChecks *handoffChecksResponse `json:"handoff_checks,omitempty"`
+
 	StatusText     string `json:"status_text"`
 	StatusTextFull string `json:"status_text_full"`
+}
+
+// Commit is absent when Text names none.
+type handoffChecksResponse struct {
+	Reason      string   `json:"reason"`
+	Text        string   `json:"text"`
+	Commit      string   `json:"commit,omitempty"`
+	Checks      []string `json:"checks"`
+	NeedsPerson bool     `json:"needs_person"`
 }
 
 // selfReviewResponse is the self-review outcome of one run.
@@ -512,9 +525,27 @@ func toIssueOutcomeResponse(o IssueOutcome, identifier, displayID string) *issue
 	} else {
 		resp.State = new(outcome.State)
 	}
+	resp.HandoffChecks = toHandoffChecksResponse(o)
 	finished := &sentence.Finished{Identifier: identifier, DisplayIdentifier: displayID, Outcome: &outcome}
 	resp.StatusText, resp.StatusTextFull = sentencesOf(sentence.Entry{Finished: finished}, sentence.Context{})
 	return resp
+}
+
+func toHandoffChecksResponse(o IssueOutcome) *handoffChecksResponse {
+	if o.ChecksReason == "" {
+		return nil
+	}
+	checks := make([]string, len(o.ChecksNamed))
+	for i, name := range o.ChecksNamed {
+		checks[i] = redact.Mask(name)
+	}
+	return &handoffChecksResponse{
+		Reason:      o.ChecksReason,
+		Text:        redact.Mask(o.ChecksText),
+		Commit:      redact.Mask(o.ChecksCommit),
+		Checks:      checks,
+		NeedsPerson: o.ChecksNeedPerson,
+	}
 }
 
 // sentenceOutcomeOf is the outcome as the sentence table reads it: the
@@ -537,6 +568,7 @@ func finishedOf(newest RunHistoryEntry, o IssueOutcome, hasOutcome bool) *senten
 	}
 	if hasOutcome {
 		outcome := sentenceOutcomeOf(o)
+		outcome.ChecksText = o.ChecksText
 		finished.Outcome = &outcome
 	}
 	return finished

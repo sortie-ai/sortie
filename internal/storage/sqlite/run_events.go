@@ -21,6 +21,14 @@ const runEventsSavepoint = "run_events"
 // row, its parts, its amounts, and its turn records were stored and the events
 // were not; any other error means none of them was.
 func (s *Store) AppendRunHistoryWithEvents(ctx context.Context, run storage.RunHistory, events []storage.RunEvent, limits storage.RunEventLimits) (storage.RunHistory, error) {
+	return s.appendRunHistory(ctx, run, events, limits, nil)
+}
+
+func (s *Store) AppendRunHistoryWithHold(ctx context.Context, run storage.RunHistory, events []storage.RunEvent, limits storage.RunEventLimits, hold storage.HandoffHold) (storage.RunHistory, error) {
+	return s.appendRunHistory(ctx, run, events, limits, &hold)
+}
+
+func (s *Store) appendRunHistory(ctx context.Context, run storage.RunHistory, events []storage.RunEvent, limits storage.RunEventLimits, hold *storage.HandoffHold) (storage.RunHistory, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return storage.RunHistory{}, fmt.Errorf("begin append run history for %q: %w", run.IssueID, err)
@@ -42,6 +50,12 @@ func (s *Store) AppendRunHistoryWithEvents(ctx context.Context, run storage.RunH
 
 	if err := insertRunTurns(ctx, tx, row.ID, run.Turns); err != nil {
 		return storage.RunHistory{}, err
+	}
+
+	if hold != nil {
+		if err := saveHandoffHold(ctx, tx, *hold); err != nil {
+			return storage.RunHistory{}, err
+		}
 	}
 
 	if _, err := tx.ExecContext(ctx, "SAVEPOINT "+runEventsSavepoint); err != nil {

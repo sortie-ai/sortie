@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -26,16 +27,19 @@ func init() {
 // Compile-time interface satisfaction check.
 var _ domain.CIStatusProvider = (*GitLabCIProvider)(nil)
 
+const readAPIScope = "read_api"
+
 // runnerPrefixPattern matches the timestamp and stream-token prefix a
 // GitLab runner writes at the start of every trace line, including the
 // continuation form that ends in "+" with no trailing space.
 var runnerPrefixPattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z \d{2}[OE]\+? ?`)
 
-// gitlabResolvedCommit is the commit-resolution response. Two fields are
-// consumed: the canonical full SHA, and the id of the pipeline the
-// platform reports as the commit's current one.
+// gitlabResolvedCommit is the commit-resolution response. These fields are
+// consumed: the canonical full SHA, its parents, and the id of the pipeline
+// the platform reports as the commit's current one.
 type gitlabResolvedCommit struct {
 	ID           string                `json:"id"`
+	ParentIDs    []string              `json:"parent_ids"`
 	LastPipeline *gitlabCommitPipeline `json:"last_pipeline"`
 }
 
@@ -164,6 +168,18 @@ func (p *GitLabCIProvider) resolveCommit(ctx context.Context, project, ref strin
 	return commit.ID, pipelineID, nil
 }
 
+func (p *GitLabCIProvider) hasParent(ctx context.Context, project, sha, parent string) (bool, error) {
+	body, _, err := p.client.Get(ctx, "/projects/"+project+"/repository/commits/"+url.PathEscape(sha), nil)
+	if err != nil {
+		return false, err
+	}
+	var commit gitlabResolvedCommit
+	if err := json.Unmarshal(body, &commit); err != nil {
+		return false, &domain.CIError{Kind: domain.ErrCIPayload, Message: "failed to parse commit response", Err: err}
+	}
+	return slices.ContainsFunc(commit.ParentIDs, func(id string) bool { return strings.EqualFold(id, parent) }), nil
+}
+
 // fetchCommitStatuses walks every page of the commit-status route for sha
 // through [httpkit.NewLinkPaginator], scoped to pipelineID both on the
 // wire, via the pipeline_id query parameter, and again after decoding, by
@@ -263,10 +279,7 @@ func (p *GitLabCIProvider) logExcerpt(ctx context.Context, project string, statu
 	}
 
 	idx := -1
-	for i := range statuses {
-		if !scmcore.IsFailingConclusion(runs[i].Conclusion) {
-			continue
-		}
+	for _, i := range scmcore.LogCandidates(runs) {
 		if _, ok := jobIDs[statuses[i].ID]; !ok {
 			continue
 		}
@@ -322,14 +335,15 @@ func (p *GitLabCIProvider) logExcerpt(ctx context.Context, project string, statu
 // carries no pipeline or the pipeline carries no statuses. Status and
 // FailingCount come from [scmcore.AggregateCIStatus] and
 // [scmcore.FailingCount]; Ref echoes the caller's ref verbatim, never the
-// resolved SHA. On a failing verdict with log fetching enabled, LogExcerpt
+// resolved SHA. Entries whose name is in ignore are left out. On a failing
+// verdict with log fetching enabled, LogExcerpt
 // carries an excerpt of the first failing job's trace anchored on the runner
 // stage in which the job stopped, or the empty string when no failing entry
 // is a job or the trace could not be read. A
 // failure returns a [*domain.CIError]; a context cancellation or deadline
 // error is returned without conversion to one, so a caller can still
 // match it with [errors.Is].
-func (p *GitLabCIProvider) FetchCIStatus(ctx context.Context, owner, repo, ref string) (domain.CIResult, error) {
+func (p *GitLabCIProvider) FetchCIStatus(ctx context.Context, owner, repo, ref string, ignore ...string) (domain.CIResult, error) {
 	project := projectPath(owner, repo)
 	sha, pipelineID, err := p.resolveCommit(ctx, project, ref)
 	if err != nil {
@@ -344,13 +358,8 @@ func (p *GitLabCIProvider) FetchCIStatus(ctx context.Context, owner, repo, ref s
 		}
 	}
 
-	runs, unknownExample, unknownCount := normalizeCommitStatuses(statuses)
-	if unknownCount > 0 {
-		p.log.Warn("unrecognized gitlab job status",
-			slog.String("status", unknownExample),
-			slog.Int("count", unknownCount))
-	}
-
+	statuses, _ = scmcore.SplitIgnored(statuses, ignore, func(s gitlabCommitStatus) string { return s.Name })
+	runs := p.checkRuns(statuses)
 	status := scmcore.AggregateCIStatus(runs)
 
 	var excerpt string
@@ -365,4 +374,111 @@ func (p *GitLabCIProvider) FetchCIStatus(ctx context.Context, owner, repo, ref s
 		FailingCount: scmcore.FailingCount(runs),
 		Ref:          ref,
 	}, nil
+}
+
+// FetchPullRequestChecks returns the head pipeline's jobs and external statuses,
+// required unless allowed to fail. A failed head pipeline without any is one
+// failed check named "pipeline". A head pipeline of another commit is one
+// unfinished check of that name, or no check when the head has no pipeline of
+// its own. Context errors are returned unconverted.
+func (p *GitLabCIProvider) FetchPullRequestChecks(ctx context.Context, query domain.PullRequestChecksQuery) (domain.PullRequestChecks, error) {
+	project := projectPath(query.Owner, query.Repo)
+	statuses, pipelineID, err := p.headPipelineStatuses(ctx, project, query)
+	if err != nil {
+		return domain.PullRequestChecks{}, scmcore.ToCIError(scmcore.NamePermission(err, readAPIScope))
+	}
+
+	runs := p.checkRuns(statuses)
+	reported := make([]scmcore.ReportedCheck[gitlabCommitStatus], len(statuses))
+	for i := range statuses {
+		runs[i].Required = !statuses[i].AllowFailure
+		// A blocking manual job waits for a person, so it has not finished.
+		if runs[i].Required && statuses[i].Status == "manual" {
+			runs[i].Status, runs[i].Conclusion = domain.CheckRunStatusQueued, domain.CheckConclusionPending
+		}
+		reported[i] = scmcore.ReportedCheck[gitlabCommitStatus]{CheckRun: runs[i], Source: statuses[i]}
+	}
+	checks, kept, _ := scmcore.AssembleChecks(query, reported, nil, nil)
+	// The merge gate stays pending while the merge request names an older
+	// pipeline, so it must not be asked about a head without one.
+	if pipelineID == 0 {
+		checks.Total = domain.ChecksTotalEmpty
+	}
+
+	if checks.Result.FailingCount > 0 && p.maxLogLines > 0 {
+		checks.Result.LogExcerpt = p.logExcerpt(ctx, project, kept, checks.Result.CheckRuns, pipelineID)
+	}
+	return checks, nil
+}
+
+func (p *GitLabCIProvider) headPipelineStatuses(ctx context.Context, project string, query domain.PullRequestChecksQuery) ([]gitlabCommitStatus, int64, error) {
+	body, _, err := p.client.Get(ctx, "/projects/"+project+"/merge_requests/"+strconv.Itoa(query.PRNumber), nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	var mr gitlabMergeRequest
+	if err := json.Unmarshal(body, &mr); err != nil {
+		return nil, 0, &domain.CIError{
+			Kind:    domain.ErrCIPayload,
+			Message: "failed to parse merge request response",
+			Err:     err,
+		}
+	}
+
+	pipeline := mr.HeadPipeline
+	if pipeline == nil {
+		return nil, 0, nil
+	}
+	describedSHA := pipeline.SHA
+	generated := isGeneratedMergeRefPipeline(pipeline, query.PRNumber)
+	// A pipeline generated for the merge request runs on a commit of its own,
+	// so it stands for the merge request's head.
+	if generated {
+		describedSHA = mr.SHA
+		// GitLab moves the head before it replaces the head pipeline. A merge
+		// train commit can leave the head out of its parents.
+		if strings.HasSuffix(pipeline.Ref, "/merge") {
+			merged, err := p.hasParent(ctx, project, pipeline.SHA, mr.SHA)
+			if err != nil {
+				return nil, 0, err
+			}
+			if !merged {
+				describedSHA = pipeline.SHA
+			}
+		}
+	}
+	if !strings.EqualFold(describedSHA, query.HeadSHA) {
+		// A generated pipeline never runs on the head itself, so the head
+		// commit cannot tell whether its successor is still coming.
+		if !generated {
+			_, own, err := p.resolveCommit(ctx, project, query.HeadSHA)
+			if err != nil || own == 0 {
+				return nil, 0, err
+			}
+		}
+		return []gitlabCommitStatus{{Name: "pipeline", Status: "running"}}, pipeline.ID, nil
+	}
+	if pipeline.SHA == "" || pipeline.ID == 0 {
+		return nil, 0, &domain.CIError{
+			Kind:    domain.ErrCIPayload,
+			Message: "head pipeline missing sha or id",
+		}
+	}
+
+	statuses, err := p.fetchCommitStatuses(ctx, project, pipeline.SHA, pipeline.ID)
+	// A pipeline can fail before it has a job, as an invalid CI file makes it.
+	if err == nil && len(statuses) == 0 && pipeline.Status == "failed" {
+		statuses = []gitlabCommitStatus{{Name: "pipeline", Status: "failed"}}
+	}
+	return statuses, pipeline.ID, err
+}
+
+func (p *GitLabCIProvider) checkRuns(statuses []gitlabCommitStatus) []domain.CheckRun {
+	runs, unknownExample, unknownCount := normalizeCommitStatuses(statuses)
+	if unknownCount > 0 {
+		p.log.Warn("unrecognized gitlab job status",
+			slog.String("status", unknownExample),
+			slog.Int("count", unknownCount))
+	}
+	return runs
 }

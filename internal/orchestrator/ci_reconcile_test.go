@@ -28,11 +28,15 @@ type mockCIProvider struct {
 
 var _ domain.CIStatusProvider = (*mockCIProvider)(nil)
 
-func (m *mockCIProvider) FetchCIStatus(_ context.Context, owner, repo, ref string) (domain.CIResult, error) {
+func (m *mockCIProvider) FetchCIStatus(_ context.Context, owner, repo, ref string, _ ...string) (domain.CIResult, error) {
 	m.calls++
 	m.lastRef = append(m.lastRef, ref)
 	m.lastRepo = append(m.lastRepo, owner+"/"+repo)
 	return m.result, m.err
+}
+
+func (m *mockCIProvider) FetchPullRequestChecks(context.Context, domain.PullRequestChecksQuery) (domain.PullRequestChecks, error) {
+	return domain.PullRequestChecks{Result: m.result}, m.err
 }
 
 // ciReconcileSCM is a controllable SCMAdapter whose GetMergeability

@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -92,6 +93,10 @@ func (m *mockExitStore) AppendRunHistoryWithEvents(_ context.Context, run storag
 	}
 	run.ID = int64(len(m.runHistories))
 	return run, nil
+}
+
+func (m *mockExitStore) AppendRunHistoryWithHold(ctx context.Context, run storage.RunHistory, events []storage.RunEvent, limits storage.RunEventLimits, _ storage.HandoffHold) (storage.RunHistory, error) {
+	return m.AppendRunHistoryWithEvents(ctx, run, events, limits)
 }
 
 func (m *mockExitStore) UpsertAggregateMetrics(_ context.Context, metrics storage.AggregateMetrics) error {
@@ -276,9 +281,9 @@ func TestClassifyWorkerError(t *testing.T) {
 		wantRetryable bool
 	}{
 		{
-			name:          "AgentError agent_not_found is non-retryable",
+			name:          "AgentError agent_not_found is retryable",
 			err:           &domain.AgentError{Kind: domain.ErrAgentNotFound, Message: "not found"},
-			wantRetryable: false,
+			wantRetryable: true,
 		},
 		{
 			name:          "AgentError turn_timeout is retryable",
@@ -302,7 +307,7 @@ func TestClassifyWorkerError(t *testing.T) {
 		},
 		{
 			name:          "wrapped AgentError preserves classification",
-			err:           fmt.Errorf("worker failed: %w", &domain.AgentError{Kind: domain.ErrAgentNotFound, Message: "gone"}),
+			err:           fmt.Errorf("worker failed: %w", &domain.AgentError{Kind: domain.ErrTurnInputRequired, Message: "gone"}),
 			wantRetryable: false,
 		},
 		{
@@ -1358,6 +1363,7 @@ func TestHandleWorkerExit_NonRetryableError(t *testing.T) {
 	store := &mockExitStore{}
 	state := exitState(t, "ISSUE-3", nil)
 	params := defaultExitParams(t, store)
+	params.ReleaseHeld = true
 
 	notFoundErr := &domain.AgentError{Kind: domain.ErrAgentNotFound, Message: "binary missing"}
 
@@ -1506,38 +1512,6 @@ func TestHandleWorkerExit_InputRequiredMessageDistinctFromFailedAndZeroWork(t *t
 	}
 	if needsPersonMessage == zeroWorkMessage {
 		t.Errorf("needs_person and zero-work RunHistory.Error are identical: %q", needsPersonMessage)
-	}
-}
-
-func TestHandleWorkerExit_InputRequiredReleasesClaimNoRetry(t *testing.T) {
-	t.Parallel()
-
-	store := &mockExitStore{}
-	state := exitState(t, "ISSUE-IR-6", nil)
-	params := defaultExitParams(t, store)
-
-	wrappedErr := fmt.Errorf("agent turn 1: %w", &domain.AgentError{
-		Kind:    domain.ErrTurnInputRequired,
-		Message: "agent asked for a decision only a person can make",
-	})
-
-	HandleWorkerExit(state, WorkerResult{
-		IssueID:       "ISSUE-IR-6",
-		Identifier:    "ISSUE-IR-6-ident",
-		ExitKind:      WorkerExitError,
-		Error:         wrappedErr,
-		AgentAdapter:  "mock",
-		WorkspacePath: "/tmp/ws",
-	}, params)
-
-	if _, ok := state.Claimed["ISSUE-IR-6"]; ok {
-		t.Error("claim preserved after human-input-required exit, should be released")
-	}
-	if _, ok := state.RetryAttempts["ISSUE-IR-6"]; ok {
-		t.Error("retry scheduled after human-input-required exit, should not be")
-	}
-	if len(store.retryEntries) != 0 {
-		t.Errorf("SaveRetryEntry called %d times, want 0", len(store.retryEntries))
 	}
 }
 
@@ -2213,53 +2187,6 @@ func TestHandleWorkerExit_ClaimPreservedOnRetryablePaths(t *testing.T) {
 	})
 }
 
-func TestHandleWorkerExit_ClaimReleasedOnNonRetryableAndCancelled(t *testing.T) {
-	t.Parallel()
-
-	t.Run("non-retryable error releases claim", func(t *testing.T) {
-		t.Parallel()
-		store := &mockExitStore{}
-		state := exitState(t, "REL-1", nil)
-		params := defaultExitParams(t, store)
-
-		HandleWorkerExit(state, WorkerResult{
-			IssueID:      "REL-1",
-			Identifier:   "REL-1-ident",
-			ExitKind:     WorkerExitError,
-			Error:        &domain.AgentError{Kind: domain.ErrAgentNotFound, Message: "not found"},
-			AgentAdapter: "mock",
-		}, params)
-
-		if _, ok := state.Claimed["REL-1"]; ok {
-			t.Error("claim preserved after non-retryable error, should be released")
-		}
-		if _, ok := state.RetryAttempts["REL-1"]; ok {
-			t.Error("retry scheduled after non-retryable error, should not be")
-		}
-	})
-
-	t.Run("cancelled exit releases claim", func(t *testing.T) {
-		t.Parallel()
-		store := &mockExitStore{}
-		state := exitState(t, "REL-2", nil)
-		params := defaultExitParams(t, store)
-
-		HandleWorkerExit(state, WorkerResult{
-			IssueID:      "REL-2",
-			Identifier:   "REL-2-ident",
-			ExitKind:     WorkerExitCancelled,
-			AgentAdapter: "mock",
-		}, params)
-
-		if _, ok := state.Claimed["REL-2"]; ok {
-			t.Error("claim preserved after cancelled exit, should be released")
-		}
-		if _, ok := state.RetryAttempts["REL-2"]; ok {
-			t.Error("retry scheduled after cancelled exit, should not be")
-		}
-	})
-}
-
 func TestHandleWorkerExit_RunHistoryFields(t *testing.T) {
 	t.Parallel()
 
@@ -2682,29 +2609,6 @@ func TestHandleWorkerExit_CancelledWithPreScheduledRetryKeepsClaim(t *testing.T)
 
 	if _, ok := state.RetryAttempts["CAN-1"]; !ok {
 		t.Error("pre-scheduled retry entry removed")
-	}
-}
-
-func TestHandleWorkerExit_CancelledWithoutRetryReleasesClaim(t *testing.T) {
-	t.Parallel()
-
-	store := &mockExitStore{}
-	state := exitState(t, "CAN-2", nil)
-	params := defaultExitParams(t, store)
-
-	HandleWorkerExit(state, WorkerResult{
-		IssueID:      "CAN-2",
-		Identifier:   "CAN-2-ident",
-		ExitKind:     WorkerExitCancelled,
-		AgentAdapter: "mock",
-	}, params)
-
-	if _, ok := state.Running["CAN-2"]; ok {
-		t.Error("Running entry not removed after cancelled exit")
-	}
-
-	if _, ok := state.Claimed["CAN-2"]; ok {
-		t.Error("claim preserved without pre-scheduled retry")
 	}
 }
 
@@ -5248,7 +5152,7 @@ func TestHandleWorkerExit_NonRetryableErrorLogsError(t *testing.T) {
 		IssueID:       "LOGE-1",
 		Identifier:    "LOGE-1-ident",
 		ExitKind:      WorkerExitError,
-		Error:         &domain.AgentError{Kind: domain.ErrAgentNotFound, Message: "binary missing"},
+		Error:         &domain.AgentError{Kind: domain.ErrTurnCancelled, Message: "binary missing"},
 		AgentAdapter:  "mock",
 		WorkspacePath: "/tmp/ws",
 	}, params)
@@ -6441,14 +6345,25 @@ func TestHandleWorkerExit_TokenLimit(t *testing.T) {
 		queued   string
 		observed string
 		blocked  bool
+		agentErr domain.AgentErrorKind
+		once     bool
+		retries  bool
 		wantPark string
 	}{
 		{name: "new run", wantPark: held},
+		{name: "refused new run", agentErr: domain.ErrTurnRefused, wantPark: "agent_refused at In Progress under needs-human"},
+		{name: "new run that needs input", agentErr: domain.ErrTurnInputRequired, wantPark: "input_required at In Progress under needs-human"},
+		{name: "new run of unknown outcome", agentErr: domain.ErrTurnOutcomeUnknown, wantPark: "outcome_unknown at In Progress under needs-human"},
+		{name: "refused fix run", kind: ReactionKindCI, agentErr: domain.ErrTurnRefused},
+		{name: "refused run on an issue seen terminal", agentErr: domain.ErrTurnRefused, observed: "Done"},
 		{name: "new run with a review run queued behind it", queued: ReactionKindReview, wantPark: held},
 		{name: "review run", kind: ReactionKindReview, wantPark: held},
 		{name: "label review run", kind: ReactionKindLabelReview},
 		{name: "run on an issue seen terminal", observed: "Done"},
 		{name: "blocked review run", kind: ReactionKindReview, blocked: true, wantPark: "agent_blocked at In Progress under needs-human"},
+		{name: "agent not found", agentErr: domain.ErrAgentNotFound, retries: true},
+		{name: "invalid workspace cwd", agentErr: domain.ErrInvalidWorkspaceCwd, retries: true},
+		{name: "invalid workspace cwd in a single pass", agentErr: domain.ErrInvalidWorkspaceCwd, once: true},
 	}
 
 	for _, tt := range tests {
@@ -6489,12 +6404,12 @@ func TestHandleWorkerExit_TokenLimit(t *testing.T) {
 			params := defaultExitParams(t, &mockExitStore{})
 			params.Store, params.NowFunc, params.TrackerAdapter = store, clock, &mockTrackerAdapter{}
 			params.TerminalStates, params.HandoffParkingLabel = []string{"Done"}, "needs-human"
-			params.SCMAdapter, params.ReviewReactionConfigured = reconcile.SCMAdapter, true
+			params.SCMAdapter, params.ReviewReactionConfigured, params.ReleaseHeld = reconcile.SCMAdapter, true, tt.once
 
 			result := WorkerResult{
 				IssueID:            issueID,
 				ExitKind:           WorkerExitError,
-				Error:              errTurnTokenLimit,
+				Error:              &domain.AgentError{Kind: cmp.Or(tt.agentErr, domain.ErrTurnTokenLimit)},
 				ObservedIssueState: tt.observed,
 				AgentAdapter:       "mock",
 				WorkspacePath:      wsPath,
@@ -6508,8 +6423,8 @@ func TestHandleWorkerExit_TokenLimit(t *testing.T) {
 
 			_, claimed := state.Claimed[issueID]
 			_, retrying := state.RetryAttempts[issueID]
-			if claimed || retrying {
-				t.Errorf("claimed, retrying = %v, %v, want false, false", claimed, retrying)
+			if claimed != tt.retries || retrying != tt.retries {
+				t.Errorf("claimed, retrying = %v, %v, want both %v", claimed, retrying, tt.retries)
 			}
 			var park string
 			if entry := state.Parked[issueID]; entry != nil {
@@ -6638,8 +6553,12 @@ func writePRSCMMetadata(t *testing.T, wsPath string, prNumber int, owner, repo, 
 
 type ciProviderStubExit struct{}
 
-func (c *ciProviderStubExit) FetchCIStatus(_ context.Context, _, _, _ string) (domain.CIResult, error) {
+func (c *ciProviderStubExit) FetchCIStatus(_ context.Context, _, _, _ string, _ ...string) (domain.CIResult, error) {
 	panic("FetchCIStatus must not be called by HandleWorkerExit")
+}
+
+func (c *ciProviderStubExit) FetchPullRequestChecks(context.Context, domain.PullRequestChecksQuery) (domain.PullRequestChecks, error) {
+	panic("FetchPullRequestChecks must not be called by HandleWorkerExit")
 }
 
 type scmAdapterStubExit struct{}

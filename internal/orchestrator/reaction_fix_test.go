@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sortie-ai/sortie/internal/config"
 	"github.com/sortie-ai/sortie/internal/domain"
 	"github.com/sortie-ai/sortie/internal/storage"
 )
@@ -194,6 +195,60 @@ func TestReactionFix_DroppedFix(t *testing.T) {
 			_, watched := c.state.PendingReactions[c.key]
 			if running, got := c.state.Running[fixIssueID] != nil, c.state.ReactionAttempts[c.key]; c.queued() || watched || running != (tt.tries > 0) || got != tt.tries {
 				t.Errorf("after the release: queued, watched, running, tries = %v, %v, %v, %d, want false, false, %v, %d", c.queued(), watched, running, got, tt.tries > 0, tt.tries)
+			}
+		})
+	}
+}
+
+type ciByHead struct {
+	domain.CIStatusProvider
+	heads map[string]domain.CIStatus
+}
+
+func (p ciByHead) FetchCIStatus(_ context.Context, _, _, ref string, _ ...string) (domain.CIResult, error) {
+	return domain.CIResult{Status: p.heads[ref]}, nil
+}
+
+func TestReactionFix_WaitsForActiveRun(t *testing.T) {
+	t.Parallel()
+
+	for _, kind := range []string{ReactionKindCI, ReactionKindReview, ReactionKindBotReview, ReactionKindMergeConflict} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			c := newFixCycle(t, kind)
+			issueState := "In Progress"
+			tracker := &mockTrackerAdapter{
+				fetchStatesFn: func(context.Context, []string) (map[string]string, error) {
+					return map[string]string{fixIssueID: issueState}, nil
+				},
+				transitionIssueFn: func(_ context.Context, _, target string) error {
+					issueState = target
+					return nil
+				},
+			}
+			c.params.TrackerAdapter, c.exit.TrackerAdapter = tracker, tracker
+			c.params.CIProvider = ciByHead{heads: map[string]domain.CIStatus{"head-1": domain.CIStatusFailing, "head-2": domain.CIStatusPassing}}
+			c.state.Running[fixIssueID] = &RunningEntry{Identifier: fixIssueID + "-ident", StartedAt: c.now, Issue: candidateIssue(fixIssueID, fixIssueID+"-ident", issueState)}
+
+			c.pass(2 * time.Minute)
+
+			if wait := c.watch().Wait; c.queued() || wait != waitRetrySlot {
+				t.Fatalf("pass during a run: queued, wait = %v, %q, want false, %q", c.queued(), wait, waitRetrySlot)
+			}
+			if kind != ReactionKindCI {
+				return
+			}
+
+			writePRSCMMetadata(t, c.ws, 50, "acme", "widgets", "feature/x", "head-2")
+			c.params.SCMAdapter.(*retrySlotSCM).mergeStatus.HeadSHA = "head-2"
+			HandleWorkerExit(c.state, WorkerResult{IssueID: fixIssueID, Identifier: fixIssueID + "-ident", ExitKind: WorkerExitNormal, WorkspacePath: c.ws, HandoffEvidencePolicy: config.HandoffEvidenceOff}, c.exit)
+			c.pass(10 * time.Minute)
+
+			if check := c.watch().LastCheck; check == nil || check.HeadSHA != "head-2" {
+				t.Fatalf("LastCheck after the run = %+v, want a read of head-2", check)
+			}
+			if c.queued() || issueState != "Human Review" {
+				t.Errorf("after the run: queued, issue state = %v, %q, want false, \"Human Review\"", c.queued(), issueState)
 			}
 		})
 	}

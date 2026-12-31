@@ -44,6 +44,7 @@ type mgcTrackerFake struct {
 	statesErr error
 
 	directStates map[string]string
+	directErr    error
 
 	statesCalls atomic.Int32
 
@@ -74,7 +75,7 @@ func (f *mgcTrackerFake) FetchCandidateIssues(context.Context) ([]domain.Issue, 
 
 func (f *mgcTrackerFake) SetTrackerStates(func() domain.TrackerStates) {}
 func (f *mgcTrackerFake) FetchIssueByID(_ context.Context, issueID string) (domain.Issue, error) {
-	return domain.Issue{State: f.directStates[issueID]}, nil
+	return domain.Issue{State: f.directStates[issueID]}, f.directErr
 }
 func (f *mgcTrackerFake) FetchIssueStatesByIdentifiers(context.Context, []string) (map[string]string, error) {
 	return nil, nil
@@ -1494,7 +1495,7 @@ func TestReconcileMergeCompletion_DropConditions(t *testing.T) {
 		store.fingerprints[issueID+":"+mergeCompletionMissingSHAObservationKind] = mgcFingerprintRecord{
 			fingerprint: "owner/repo#22", updatedAt: mgcBaseTime,
 		}
-		tracker := &mgcTrackerFake{states: map[string]string{issueID: "Backlog"}}
+		tracker := &mgcTrackerFake{states: map[string]string{issueID: "Backlog"}, directStates: map[string]string{issueID: "Backlog"}}
 		scm := &mgcSCMFake{}
 		params := mgcParams(store, scm, tracker)
 
@@ -1592,17 +1593,22 @@ func TestReconcileMergeCompletion_DropConditions(t *testing.T) {
 	})
 }
 
-func TestReconcileMergeCompletion_DefinitiveStopCleansMissingSHAObservation(t *testing.T) {
+func TestReconcileMergeCompletion_DropOnlyWhenConfirmed(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
 		name       string
 		states     map[string]string
 		mergeError error
+		direct     string
+		directErr  error
+		ticks      int
+		wantKept   bool
 	}{
 		{
 			name:   "issue missing from tracker response",
 			states: map[string]string{},
+			direct: "Backlog",
 		},
 		{
 			name:   "pull request not found",
@@ -1612,6 +1618,11 @@ func TestReconcileMergeCompletion_DefinitiveStopCleansMissingSHAObservation(t *t
 				Message: "gone",
 			},
 		},
+		{name: "listing shows an active state", states: map[string]string{"MGC-CLEANUP": "In Progress"}, direct: "In Review", wantKept: true},
+		{name: "listing lacks the issue", direct: "In Review", wantKept: true},
+		{name: "direct read fails", directErr: mgcTransportError(), ticks: 2, wantKept: true},
+		{name: "one empty direct read", wantKept: true},
+		{name: "two empty direct reads", ticks: 2},
 	}
 
 	for _, tt := range tests {
@@ -1624,19 +1635,30 @@ func TestReconcileMergeCompletion_DefinitiveStopCleansMissingSHAObservation(t *t
 			store.fingerprints[issueID+":"+mergeCompletionMissingSHAObservationKind] = mgcFingerprintRecord{
 				fingerprint: "owner/repo#40", updatedAt: mgcBaseTime,
 			}
-			tracker := &mgcTrackerFake{states: tt.states}
+			tracker := &mgcTrackerFake{states: tt.states, directStates: map[string]string{issueID: tt.direct}, directErr: tt.directErr}
 			scm := &mgcSCMFake{fn: func(int, string, string) (domain.PRMergeStatus, error) {
-				return domain.PRMergeStatus{}, tt.mergeError
+				return mergedStatus("sha-1"), tt.mergeError
 			}}
 			params := mgcParams(store, scm, tracker)
 
-			reconcileMergeCompletion(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
-
-			if _, ok := state.PendingReactions[ReactionKey(issueID, ReactionKindMergeCompletion)]; ok {
-				t.Error("PendingReactions entry remains after definitive stop, want removed")
+			now := mgcBaseTime
+			params.NowFunc = func() time.Time {
+				now = now.Add(time.Hour)
+				return now
 			}
-			if _, ok := store.missingSHAObservation(issueID); ok {
-				t.Error("missing-SHA observation remains after definitive stop, want cleaned")
+
+			for range max(tt.ticks, 1) {
+				reconcileMergeCompletion(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+			}
+
+			_, kept := state.PendingReactions[ReactionKey(issueID, ReactionKindMergeCompletion)]
+			if _, observed := store.missingSHAObservation(issueID); kept != tt.wantKept || observed != tt.wantKept {
+				t.Fatalf("entry, missing-SHA observation kept = %t, %t, want both %t", kept, observed, tt.wantKept)
+			}
+			tracker.states = map[string]string{issueID: "In Review"}
+			reconcileMergeCompletion(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+			if got := len(tracker.transitionCalls); (got == 1) != tt.wantKept {
+				t.Errorf("TransitionIssue calls after the merge = %d, want one only for a kept entry (%t)", got, tt.wantKept)
 			}
 		})
 	}

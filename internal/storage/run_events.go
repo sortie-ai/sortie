@@ -55,6 +55,9 @@ type RunEventStore interface {
 	// means none of them was. [RunHistoryStore.AppendRunHistory] writes no turn
 	// records.
 	AppendRunHistoryWithEvents(ctx context.Context, run RunHistory, events []RunEvent, limits RunEventLimits) (RunHistory, error)
+	// AppendRunHistoryWithHold is AppendRunHistoryWithEvents that also saves
+	// hold in the same write, so run and hold are both stored or neither.
+	AppendRunHistoryWithHold(ctx context.Context, run RunHistory, events []RunEvent, limits RunEventLimits, hold HandoffHold) (RunHistory, error)
 	AppendRunEvents(ctx context.Context, dispatchID, completedAt string, events []RunEvent, limits RunEventLimits) error
 	RunEvents(ctx context.Context, dispatchID string, newest int) ([]RunEvent, error)
 }

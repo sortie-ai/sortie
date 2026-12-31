@@ -768,6 +768,14 @@ const (
 	// for, with no budget spent on the subject.
 	EscalationTriggerTriage ReactionEscalationTrigger = "triage"
 
+	// EscalationTriggerHandoffHold is the escalation of a handoff hold that
+	// ended without passed checks.
+	EscalationTriggerHandoffHold ReactionEscalationTrigger = "handoff_hold"
+
+	// EscalationTriggerPullRequestClosed is the escalation of a handoff hold
+	// whose pull request was closed without a merge.
+	EscalationTriggerPullRequestClosed ReactionEscalationTrigger = "pull_request_closed"
+
 	// EscalationTriggerRefused is the escalation a kind fires when the
 	// forge or the tracker answered a write with an authentication or
 	// payload error, so repeating the write cannot help.

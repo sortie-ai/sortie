@@ -34,6 +34,7 @@ type RetryTimerStore interface {
 	storage.BudgetHoldNoticeStore
 	storage.StageHopStore
 	storage.IssueOutcomeStore
+	storage.HandoffHoldStore
 }
 
 // HandleRetryTimerParams holds the dependencies for [HandleRetryTimer]
@@ -163,6 +164,39 @@ func putBackSchedule(popped *RetryEntry, attempt int, maxRetryBackoffMS int) (in
 		return popped.Attempt, max(0, popped.dueBeforeRequestMS-time.Now().UnixMilli())
 	}
 	return attempt, computeBackoffDelay(attempt, maxRetryBackoffMS)
+}
+
+type issueBudget struct {
+	sessions    int
+	sessionsErr error
+	usage       storage.IssueTokenUsage
+	usageErr    error
+	usedUSD     float64
+	costStatus  pricing.CostStatus
+
+	sessionsSpent, tokensSpent, moneySpent bool
+}
+
+// A failed read reaches no ceiling: the budget gates fail open.
+func readIssueBudget(ctx context.Context, store storage.RunHistoryStore, issueID string, maxSessions, maxTokens int, maxCostUSD float64) issueBudget {
+	var b issueBudget
+	if maxSessions > 0 {
+		b.sessions, b.sessionsErr = store.CountRunHistoryByIssue(ctx, issueID)
+		b.sessionsSpent = b.sessionsErr == nil && b.sessions >= maxSessions
+	}
+	if maxTokens <= 0 && maxCostUSD <= 0 {
+		return b
+	}
+	b.usage, b.usageErr = store.TokenUsageByIssue(ctx, issueID)
+	if b.usageErr != nil {
+		return b
+	}
+	b.tokensSpent = maxTokens > 0 && b.usage.UncachedTokens >= int64(maxTokens)
+	if maxCostUSD > 0 {
+		b.usedUSD, b.costStatus = pricing.IssueCost(recordedOf(b.usage), pricing.SessionCost{}, !b.usage.SpendIncomplete())
+		b.moneySpent = pricing.CeilingReached(b.usedUSD, maxCostUSD)
+	}
+	return b
 }
 
 // retryClock returns the instant the spend ceiling and usage-limit hold
@@ -311,24 +345,30 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
 		return
 	}
 
-	// Two gates precede any fetch or dispatch, both exempt for a known
-	// reaction continuation: an already-parked issue is refused regardless
-	// of policy, and an issue whose absence count just reached the ceiling
-	// is parked (skipped under the off policy, which records no absence).
-	if !isKnownReactionKind(popped.ReactionKind) {
+	// Both gates precede any fetch or dispatch. The absence gate exempts a
+	// queued fix, and the off policy records no absence for it to count.
+	queuedFix := isKnownReactionKind(popped.ReactionKind)
+	act := onWaitingRetry
+	if queuedFix {
+		act = onQueuedFix
+	}
+	if wait, held := holdOn(state, issueID, act); held {
 		if parked := state.Parked[issueID]; parked != nil {
-			log.Info("issue parked, releasing claim",
-				slog.String("reason", parked.Reason),
-			)
-			delete(state.Claimed, issueID)
-			if err := params.Store.DeleteRetryEntry(ctx, issueID); err != nil {
-				log.Error("failed to delete retry entry for parked issue",
-					slog.Any("error", err),
-				)
-			}
-			return
+			wait = parked.Reason
 		}
+		log.Info("issue parked, releasing claim",
+			slog.String("reason", wait),
+		)
+		delete(state.Claimed, issueID)
+		if err := params.Store.DeleteRetryEntry(ctx, issueID); err != nil {
+			log.Error("failed to delete retry entry for parked issue",
+				slog.Any("error", err),
+			)
+		}
+		return
+	}
 
+	if !queuedFix {
 		if params.HandoffEvidencePolicy.Effective() != config.HandoffEvidenceOff {
 			absenceCeiling := handoffAbsenceCeiling(params.MaxConsecutiveAbsences)
 			absenceCounts, absenceErr := params.Store.QueryConsecutiveHandoffAbsenceCounts(ctx, []string{issueID})
@@ -442,82 +482,71 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
 		return
 	}
 
-	// Effort budget gate: release the claim if completed sessions have
-	// reached max_sessions. Runs before the tracker fetch.
-	if params.MaxSessions > 0 {
-		count, countErr := params.Store.CountRunHistoryByIssue(ctx, issueID)
-		if countErr != nil {
-			log.Warn("effort budget check failed, proceeding with dispatch",
-				slog.Any("error", countErr),
-			)
-		} else if count >= params.MaxSessions {
-			log.Warn("effort budget exhausted, blocking re-dispatch",
-				slog.String("reason", budgetReasonSession),
-				slog.Int("count", count),
-				slog.Int("max_sessions", params.MaxSessions),
-			)
-			blockBudget(budgetReasonSession, count, nil)
-		}
+	// Money is applied last and token before it, so an issue exhausted on several
+	// axes reports the money budget.
+	budget := readIssueBudget(ctx, params.Store, issueID, params.MaxSessions, params.MaxTokens, params.MaxCostUSD)
+	if budget.sessionsErr != nil {
+		log.Warn("effort budget check failed, proceeding with dispatch",
+			slog.Any("error", budget.sessionsErr),
+		)
+	} else if budget.sessionsSpent {
+		log.Warn("effort budget exhausted, blocking re-dispatch",
+			slog.String("reason", budgetReasonSession),
+			slog.Int("count", budget.sessions),
+			slog.Int("max_sessions", params.MaxSessions),
+		)
+		blockBudget(budgetReasonSession, budget.sessions, nil)
 	}
 
-	// Token and money gates share one usage read. They run after the session
-	// gate, token before money, so an issue exhausted on several axes reports
-	// the money budget, then the token budget; a query error fails open on
-	// both axes, leaving any session block above intact.
-	if params.MaxTokens > 0 || params.MaxCostUSD > 0 {
-		usage, usageErr := params.Store.TokenUsageByIssue(ctx, issueID)
-		if usageErr != nil {
-			if params.MaxTokens > 0 {
-				log.Warn("token budget check failed, proceeding with dispatch",
-					slog.Any("error", usageErr),
+	if usage := budget.usage; budget.usageErr != nil {
+		if params.MaxTokens > 0 {
+			log.Warn("token budget check failed, proceeding with dispatch",
+				slog.Any("error", budget.usageErr),
+			)
+		}
+		if params.MaxCostUSD > 0 {
+			log.Warn("money budget check failed, proceeding with dispatch",
+				slog.Any("error", budget.usageErr),
+			)
+		}
+	} else {
+		if params.MaxTokens > 0 {
+			if budget.tokensSpent {
+				log.Warn("token budget exhausted, blocking re-dispatch",
+					slog.String("reason", budgetReasonToken),
+					slog.Int64("used_tokens", usage.UncachedTokens),
+					slog.Int("budget_tokens", params.MaxTokens),
+					slog.Int("used_sessions", usage.Sessions),
+					slog.Int("budget_sessions", params.MaxSessions),
 				)
-			}
-			if params.MaxCostUSD > 0 {
-				log.Warn("money budget check failed, proceeding with dispatch",
-					slog.Any("error", usageErr),
-				)
-			}
-		} else {
-			if params.MaxTokens > 0 {
-				if usage.UncachedTokens >= int64(params.MaxTokens) {
-					log.Warn("token budget exhausted, blocking re-dispatch",
-						slog.String("reason", budgetReasonToken),
-						slog.Int64("used_tokens", usage.UncachedTokens),
-						slog.Int("budget_tokens", params.MaxTokens),
-						slog.Int("used_sessions", usage.Sessions),
-						slog.Int("budget_sessions", params.MaxSessions),
-					)
-					blockBudget(budgetReasonToken, usage.Sessions, &usage)
-				} else {
-					if blocked {
-						// Session gate already blocked; enrich the entry with the
-						// token fields, mirroring the rebuild's enrichment.
-						state.BudgetExhausted[issueID].setTokenUsage(usage)
-					}
-					if usage.SpendIncomplete() {
-						warnTokenBudgetIncomplete(log, usage, params.MaxTokens)
-					}
+				blockBudget(budgetReasonToken, usage.Sessions, &usage)
+			} else {
+				if blocked {
+					// Matches what the rebuild records for a session-blocked issue.
+					state.BudgetExhausted[issueID].setTokenUsage(usage)
+				}
+				if usage.SpendIncomplete() {
+					warnTokenBudgetIncomplete(log, usage, params.MaxTokens)
 				}
 			}
-			if params.MaxCostUSD > 0 {
-				used, status := pricing.IssueCost(recordedOf(usage), pricing.SessionCost{}, !usage.SpendIncomplete())
-				if pricing.CeilingReached(used, params.MaxCostUSD) {
-					log.Warn("money budget exhausted, blocking re-dispatch",
-						slog.String("reason", budgetReasonMoney),
-						slog.Float64("used_usd", used),
-						slog.Float64("budget_usd", params.MaxCostUSD),
-						slog.Int("used_sessions", usage.Sessions),
-						slog.Int("budget_sessions", params.MaxSessions),
-					)
-					blockBudget(budgetReasonMoney, usage.Sessions, &usage)
+		}
+		if params.MaxCostUSD > 0 {
+			if budget.moneySpent {
+				log.Warn("money budget exhausted, blocking re-dispatch",
+					slog.String("reason", budgetReasonMoney),
+					slog.Float64("used_usd", budget.usedUSD),
+					slog.Float64("budget_usd", params.MaxCostUSD),
+					slog.Int("used_sessions", usage.Sessions),
+					slog.Int("budget_sessions", params.MaxSessions),
+				)
+				blockBudget(budgetReasonMoney, usage.Sessions, &usage)
+				state.BudgetExhausted[issueID].setMoneyUsage(usage)
+			} else {
+				if blocked {
 					state.BudgetExhausted[issueID].setMoneyUsage(usage)
-				} else {
-					if blocked {
-						state.BudgetExhausted[issueID].setMoneyUsage(usage)
-					}
-					if status != pricing.CostEstimated {
-						warnMoneyBudgetIncomplete(log, usage, params.MaxCostUSD)
-					}
+				}
+				if budget.costStatus != pricing.CostEstimated {
+					warnMoneyBudgetIncomplete(log, usage, params.MaxCostUSD)
 				}
 			}
 		}
@@ -531,7 +560,7 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
 			metrics.IncBudgetExhaustions(held.Reason)
 		}
 
-		if state.BudgetHoldNoticed[issueID] != held.Reason {
+		if budgetNoticeDue(state, issueID, held.Reason) {
 			delivery := params.Router.Route(budgetHeldNotification(issueID, held))
 			if !delivery.Empty() && budgetHoldNoticeAllowed(state, time.Now().UTC()) {
 				postBudgetHoldNotice(state, budgetHoldNoticeParams{
@@ -955,6 +984,10 @@ func HandleRetryTimer(state *State, issueID string, params HandleRetryTimerParam
 		recordRunningPass(ctx, params.Store, issueID, entry, log)
 	}
 	metrics.IncDispatches(outcomeSuccess)
+
+	if popped.ReactionKind == ReactionKindCI {
+		recordHeldFix(ctx, state, params.Store, issueID, log)
+	}
 
 	// An entry seeded while the fix waited in the slot is consumed too. A
 	// label command's entry was queued again for its next label and stays.

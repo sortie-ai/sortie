@@ -1125,8 +1125,8 @@ func TestHandleRetryTimer(t *testing.T) {
 				if entry.Reason != budgetReasonToken {
 					t.Errorf("BudgetExhausted[%s].Reason = %q, want %q", id, entry.Reason, budgetReasonToken)
 				}
-				if ShouldDispatch(candidateIssue(id, "PROJ-TOK", "To Do"), state, []string{"To Do", "In Progress"}, []string{"Done"}) {
-					t.Errorf("ShouldDispatch(%s) = true, want false (token budget exhausted)", id)
+				if dispatchable(candidateIssue(id, "PROJ-TOK", "To Do"), state, []string{"To Do", "In Progress"}, []string{"Done"}) {
+					t.Errorf("dispatchable(%s) = true, want false (token budget exhausted)", id)
 				}
 				if tracker.fetchCount != 0 {
 					t.Errorf("FetchIssueByID call count = %d, want 0", tracker.fetchCount)
@@ -2204,7 +2204,7 @@ func TestHandleRetryTimer_UsageDispositionFrozen(t *testing.T) {
 	}
 }
 
-func TestHandleRetryTimer_BudgetExhaustedBlocksShouldDispatch(t *testing.T) {
+func TestHandleRetryTimer_BudgetExhaustedBlocksDispatch(t *testing.T) {
 	t.Parallel()
 
 	const id = "ISS-COMP"
@@ -2231,8 +2231,8 @@ func TestHandleRetryTimer_BudgetExhaustedBlocksShouldDispatch(t *testing.T) {
 		t.Errorf("dispatches = %v, want [] (budget exhaustion is not a dispatch)", spy.dispatches)
 	}
 
-	if ShouldDispatch(candidateIssue(id, "PROJ-COMP", "To Do"), state, params.ActiveStates, params.TerminalStates) {
-		t.Error("ShouldDispatch() = true after budget exhaustion, want false")
+	if dispatchable(candidateIssue(id, "PROJ-COMP", "To Do"), state, params.ActiveStates, params.TerminalStates) {
+		t.Error("dispatchable() = true after budget exhaustion, want false")
 	}
 
 	requireLivePasses(t, "UpsertLivePass", store.upserted, []storage.LivePass{{IssueID: id, Kind: storage.LivePassBudget, ChainID: "chain-1", RuleName: "plan", StagePrevious: "specify"}})

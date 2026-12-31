@@ -1141,6 +1141,55 @@ func TestReconcileAutoMerge_WatchWindowNonDefaultTakesEffect(t *testing.T) {
 	})
 }
 
+func TestReconcileAutoMerge_WaitDoesNotAgeTheWatch(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name, runKind string
+		held, noState bool
+		age           time.Duration
+		wantEarly     int
+	}{
+		{name: "run that can push", age: time.Hour},
+		{name: "review-only run", runKind: ReactionKindLabelReview, wantEarly: 1},
+		{name: "handoff hold", held: true, age: time.Hour},
+		{name: "run without a handoff state", noState: true, wantEarly: 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			state := stateWithAutoMergePending(t, "AM-WAIT", 60)
+			pending := state.PendingReactions[ReactionKey("AM-WAIT", ReactionKindAutoMerge)]
+			metrics := newAutoMergeMetricsSpy()
+			params := autoMergeParams(&reviewReconcileStore{}, &controlledSCMAdapter{}, nil)
+			params.AutoMergePendingTTL = 5 * time.Minute
+			params.NowFunc = func() time.Time { return autoMergeBaseTime.Add(tt.age) }
+			if !tt.noState {
+				params.HandoffState = "Human Review"
+			}
+			if tt.held {
+				state.HandoffHolds["AM-WAIT"] = &HandoffHoldEntry{}
+				params.SCMAdapter = dirtyMergeabilitySCM(new(int))
+			} else {
+				state.Running["AM-WAIT"] = &RunningEntry{ReactionKind: tt.runKind}
+			}
+
+			reconcileAutoMerge(state, params, discardLogger(), context.Background(), metrics)
+			early := metrics.autoMerge["merged"]
+			delete(state.Running, "AM-WAIT")
+			delete(state.HandoffHolds, "AM-WAIT")
+			params.SCMAdapter, pending.PendingRetryAt = &controlledSCMAdapter{}, time.Time{}
+			reconcileAutoMerge(state, params, discardLogger(), context.Background(), metrics)
+
+			if total := metrics.autoMerge["merged"]; early != tt.wantEarly || total != 1 || !pending.CreatedAt.Equal(autoMergeBaseTime) {
+				t.Errorf("merges during the wait, in all = %d, %d, CreatedAt = %v; want %d, 1, %v", early, total, pending.CreatedAt, tt.wantEarly, autoMergeBaseTime)
+			}
+		})
+	}
+}
+
 // TestBuildAutoMergeFingerprint verifies the SHA-256 hex fingerprint builder.
 func TestBuildAutoMergeFingerprint(t *testing.T) {
 	t.Parallel()

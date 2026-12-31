@@ -27,6 +27,7 @@ function start_service(once_mode):
   start_price_table_fetch_unless_disabled(refresh_every=24h)  // on unless price_table.fetch is false; a failure never blocks startup
 
   persisted_retries = sqlite.load_retry_entries()
+  persisted_holds = sqlite.list_handoff_holds()          // handoff holds (Section 7.3); a failure is logged and none are held
   sqlite.delete_all_live_passes()                        // a failure is logged; startup continues
 
   state = {
@@ -36,6 +37,7 @@ function start_service(once_mode):
     claimed: set(),
     retry_attempts: {},
     completed: set(),
+    handoff_holds: by_issue_id(persisted_holds),
     agent_totals: {input_tokens: 0, output_tokens: 0, total_tokens: 0, seconds_running: 0},
     usage_windows: {}
   }
@@ -169,11 +171,15 @@ on_tick(state, once):
 
   # Also re-evaluates an issue it already holds that has a pending fix reaction
   # (ci, review, bot-review, merge-conflict) not waiting as "issue_state".
+  # It adds no issue with a handoff hold, except one whose queued run a budget
+  # gate refused.
   state = rebuild_budget_exhausted(state, sorted)
   # A release by a person's gesture moves the park from state.parked to
   # state.park_releases and keeps its persisted row; a release by a worker
   # exit that observed work deletes the row (Section 14.2). A state that would
   # release a park is confirmed first (confirmed_park_state, below).
+  # A person's release of the park of a held issue also removes the hold and
+  # resets its count of CI fixes.
   state = refresh_parked_issues(state, sorted)
   state = park_exhausted_absences(state, sorted)
 
@@ -193,6 +199,9 @@ on_tick(state, once):
         once.defer_from(issue, sorted, slot)            // this candidate and every later one wait for capacity
       break
 
+    # Refuses an issue with a handoff hold, and, after a hold ended outside the
+    # active states, one that no direct read has shown active since and no
+    # listing has lacked (Section 8.2).
     if should_dispatch(issue, state):
       # A candidate that failed a gate of its own keeps that reason; this
       # one passed them all and only the hold keeps it from starting.
@@ -294,7 +303,7 @@ function reconcile_running_issues(state):
   state = return_dropped_watches(state)
   state = reconcile_stalled_runs(state)
 
-  read_ids = keys(state.running) and keys(state.stage_hops) plus the issue IDs of state.pending_reactions
+  read_ids = keys(state.running) and keys(state.stage_hops) plus the issue IDs of state.pending_reactions and state.handoff_holds
   if read_ids is empty:
     state = reconcile_ci_status(state)
     state = reconcile_review_comments(state)
@@ -304,6 +313,7 @@ function reconcile_running_issues(state):
   refreshed = tracker.fetch_issue_states_and_labels_by_ids(read_ids)
   if refreshed failed:
     log_debug("keep workers running")
+    state = reconcile_handoff_holds(state, listed=null)
     state = defer_elsewhere(state, covers=(pending -> pending.wait == "issue_state"))
     state = reconcile_ci_status(state)
     state = reconcile_review_comments(state)
@@ -313,7 +323,7 @@ function reconcile_running_issues(state):
     entry = state.running[issue.id]
     if entry is absent:
       if issue.state in terminal_states:
-        release_issue_runtime_state(state, issue.id)
+        release_issue_runtime_state(state, issue.id)   # removes a handoff hold too
       continue
     if issue.state is empty:                           // the issue reads no configured state
       if confirm_no_state(entry.no_state_observed):    // sets an unset flag and returns false; true when already set
@@ -329,10 +339,11 @@ function reconcile_running_issues(state):
     else:
       state = terminate_running_issue(state, issue.id, cleanup_workspace=false)
 
+  state = reconcile_handoff_holds(state, listed=refreshed)   # also when reactions are skipped
   state = defer_elsewhere(state, covers=(pending ->
       pending.issue_id in refreshed
       and refreshed[pending.issue_id].state is not handoff_state   // every state, when none is configured
-      and not issue_is_driven(state, pending.issue_id)))           // running, retrying, claimed, or parked
+      and not issue_is_driven(state, pending.issue_id)))           // running, retrying, claimed, parked, or held
   state = reconcile_ci_status(state)
   state = reconcile_review_comments(state)
   return state
@@ -394,6 +405,123 @@ function mark_holds(state, issue_id, kind, subject, marked):
   return issue_id in state.running or now - end.at < recording_lag   // one minute
 ```
 
+A handoff hold keeps back one handoff (Section 7.3). The hold pass runs on every tick:
+
+```text
+function reconcile_handoff_holds(state, listed):        # listed is null after a failed batch read
+  for issue_id, hold in state.handoff_holds:
+    if issue_id in state.running:
+      continue                                          # its exit deals with a person's move
+    if hold_handoff is off, or ci_provider or scm_adapter is nil, or once mode:
+      if a failed handoff write still backs off:
+        continue
+      if handoff_state is not empty:
+        end_handoff_hold(state, hold, "switched_off")
+      else:
+        remove_handoff_hold(state, issue_id)
+      continue
+    if listed is not null and (issue_id not in listed or listed[issue_id].state != hold.held_state):
+      read, err = tracker.fetch_issue_by_id(issue_id)
+      if err is not_found:
+        release_issue_runtime_state(state, issue_id)    # as for a terminal issue
+        continue
+      if err:
+        continue
+      if hold.held_state is empty and read.state in active_states:
+        hold.held_state = read.state
+      else if read.state != hold.held_state:            # an empty state counts at the second reading in a row
+        apply_person_move(state, hold, read.state)
+        continue
+    if now >= hold.clock_started_at + hold_timeout_ms and issue_id not in state.parked:
+      cancel the queued run of a fix kind, if any
+    if no run is queued and the issue has no ci watch, pending or in state.queued_watches:
+      create the ci watch, due now, from the issue's latest successful run and the hold's pull request
+      state.reaction_attempts[reaction_key(issue_id, "ci")] = hold.fixes_used
+      if the stored ci head is marked and triage has not handled it:
+        note in state.fix_ends that its fix ended now
+
+  # A deleted issue clears the escalation of a closed pull request (Section 11A.7).
+  for every standing ci escalation with trigger "pull_request_closed" whose issue is not running:
+    if listed is not null and issue_id not in listed and tracker.fetch_issue_by_id(issue_id) is not_found:
+      release_issue_runtime_state(state, issue_id)
+  return state
+
+function end_handoff_hold(state, hold, reason):          # reasons and texts in Section 11A
+  read, err = tracker.fetch_issue_by_id(hold.issue_id)
+  if err is not_found:
+    release_issue_runtime_state(state, hold.issue_id)
+    return
+  if err:
+    look again later
+    return
+  if read.state in terminal_states:
+    record_terminal_outcome(state, hold.issue_id, read.state)   # also resets the stage hop count
+    release_issue_runtime_state(state, hold.issue_id)
+    return
+  if read.state != hold.held_state and not (hold.held_state is empty and read.state in active_states):
+    apply_person_move(state, hold, read.state)
+    return
+  save hold.end_reason = reason                          # a write that fails after it took effect keeps its reason
+  err = tracker.transition_issue(hold.issue_id, handoff_state)
+  if err is not_found:
+    release_issue_runtime_state(state, hold.issue_id)
+    return
+  if err is refused:                                     # authentication or payload error
+    announce(state, hold, "write_refused")
+  if err:
+    look again later                                     # repeated without an agent run
+    return
+  finish_handoff_hold(state, hold, reason)
+
+function finish_handoff_hold(state, hold, reason):
+  if ci_provider and scm_adapter exist and the issue has no ci watch, pending or in state.queued_watches:
+    create the ci watch, with nothing noted in state.fix_ends
+  record the outcome handed_off with reason, its text, the commit, and the named checks
+  reset_stage_hop(state, hold.issue_id, "handoff")
+  if reason != "moved":
+    metrics.inc_handoff_transitions("success")
+    release the issue's park
+  if reason needs a person:
+    announce(state, hold, reason)
+  if reason in ("passed", "optional_not_passed"):
+    remove_hold_label(state, hold.issue_id)
+  if reason == "merged":
+    drop the ci watch
+  else if reason needs a person:
+    let an escalation stand on the ci watch
+  start merge_completion when it is configured
+  remove_handoff_hold(state, hold.issue_id)
+  state.budget_exhausted.remove(hold.issue_id)
+
+function announce(state, hold, reason):
+  if hold.announced:
+    return
+  hold.announced = true
+  if ci_failure escalation is "label" and the issue does not carry escalation_label:
+    store escalation_label as the issue's hold_label, and add the label
+  publish escalation.ci_failure, case "handoff"
+
+function apply_person_move(state, hold, read_state):
+  cancel the queued run of a fix kind, if any
+  if read_state == handoff_state:
+    reason = hold.end_reason or "moved"
+    finish_handoff_hold(state, hold, reason)
+    if reason == "moved":
+      store the hold's commit as the ci head, mark it, and drop the ci entry of state.fix_ends
+      the ci watch reads no earlier than recording_lag after the issue's last run ended
+  else if read_state in terminal_states:
+    record_terminal_outcome(state, hold.issue_id, read_state)
+    release_issue_runtime_state(state, hold.issue_id)
+  else if read_state in active_states:
+    remove_handoff_hold(state, hold.issue_id)             # the watches wait until the next run starts
+    reset the count of CI fixes
+  else:
+    remove_handoff_hold(state, hold.issue_id)
+    reset the count of CI fixes
+    remove the ci watch and the watch of the canceled run
+    give back the try of a run that never started
+```
+
 ```text
 function record_issue_read(entry, read, started_at):
   if started_at is not after entry.issue_read_at:
@@ -446,7 +574,7 @@ function end_outside_handoff(state, issue_id, listed_state):
     clear no_state_observed on every entry of escalated
     if listed_state equals handoff_state, case-insensitively:
       return state
-  if issue_id in state.running, state.retry_attempts, state.claimed, or state.parked:
+  if issue_id in state.running, state.retry_attempts, state.claimed, state.parked, or state.handoff_holds:
     return state
 
   # A search can trail Sortie's own handoff write, so a listing never decides alone.
@@ -471,7 +599,7 @@ function end_outside_handoff(state, issue_id, listed_state):
   return state
 ```
 
-The CI pass, without its watch window, triage, and retry-slot checks (Section 11A.4):
+The CI pass, without its watch window, triage, and retry-slot checks (Section 11A.4). The retry-slot check also covers an active run, as in the review pass below. The watch of a held issue is checked by the rules of Section 11A instead, with no watch window:
 
 ```text
 function reconcile_ci_status(state):
@@ -486,7 +614,13 @@ function reconcile_ci_status(state):
       continue
 
     # Every re-enqueue below first backs off pending.pending_retry_at.
+    if pending.issue_id in state.handoff_holds:
+      check_held_head(state, key, pending)               # Section 11A
+      continue
     pr, err = scm_adapter.get_mergeability(pending.pull_request)
+    if pr.closed and not pr.merged and pending.escalation_trigger == "pull_request_closed":
+      state.pending_reactions[key] = pending             # reads no head and no check, and starts nothing (Section 11A.7)
+      continue
     if err is not_found or pr.merged or pr.closed:
       end_escalation(pending)
       delete(state.reaction_attempts, key)
@@ -498,17 +632,25 @@ function reconcile_ci_status(state):
     stored_head, dispatched, err = store.get_reaction_fingerprint(pending.issue_id, "ci")
     if err:
       stored_head, dispatched = head, false              # a failed read is not a head change
+    marked = false
     if stored_head != head:
       err = store.upsert_reaction_fingerprint(pending.issue_id, "ci", head)   # clears the mark
       if err:
         state.pending_reactions[key] = pending
         continue
       start a new feedback epoch for head (Section 11A.9)
-    # Ahead of the status read, so a held head costs none. A new head is never held.
-    else if pending.escalated_at is not set and mark_holds(state, pending.issue_id, "ci", head, dispatched):
+    else if pending.escalated_at is not set:             # a new head is never held
+      marked = mark_holds(state, pending.issue_id, "ci", head, dispatched)
+    # Ahead of the status read, so a held head costs none. With hold_handoff on, or while
+    # a hold_label is stored, it is read anyway, so that the label can still be removed.
+    if marked and not hold_handoff and the issue has no stored hold_label:
       state.pending_reactions[key] = pending
       continue
-    result, err = ci_provider.fetch_ci_status(pending.pull_request, head)
+    if hold_handoff:
+      checks, err = ci_provider.fetch_pull_request_checks(pr, head, ignore_checks)
+      result.status = fold_checks(checks).reaction_status()   # only a required check makes it failing
+    else:
+      result, err = ci_provider.fetch_ci_status(pending.pull_request, head, ignore_checks)
 
     if err:
       log_warn("CI status fetch failed, will retry next tick")
@@ -519,10 +661,14 @@ function reconcile_ci_status(state):
       case "passing":
         delete(state.reaction_attempts, key)
         end_escalation(pending)            # a passing verdict ends a standing escalation
+        remove_hold_label(state, pending.issue_id)       # the label the end of a hold set (Section 11A)
         state.pending_reactions[key] = pending           # the watch goes on for a later head
       case "pending":
         state.pending_reactions[key] = pending
       case "failing":
+        if marked:
+          state.pending_reactions[key] = pending
+          continue
         if pending.escalated_at is set:
           if pending.escalation_trigger == "budget_exhausted" and not fixes_spent(state, pending):
             end_escalation(pending)
@@ -660,8 +806,8 @@ function reconcile_review_comments(state):
       hold_reaction(state, key, pending, wait)      # waits as "parked" or "budget"
       continue
 
-    # Retry slot arbitration
-    if retry_slot_incumbent(state, pending.issue_id) is not nil:
+    # Retry slot arbitration (Section 7.5)
+    if retry_slot_incumbent(state, pending.issue_id) is not nil or fix_waits_for_run(state, pending.issue_id):
       pending.watch_restarted_at = now
       state.pending_reactions[key] = pending
       continue
@@ -704,6 +850,11 @@ function reconcile_review_comments(state):
     # not here (Section 16.6)
 
   return state
+```
+
+```text
+function fix_waits_for_run(state, issue_id):            // Section 7.5
+  return handoff_state is not empty and issue_id in state.running
 ```
 
 The bot review and merge conflict passes apply `mark_holds` to their own subject and `reaction_hold` ahead of their retry-slot arbitration, each setting its next check one of its own poll intervals ahead (Sections 11D and 11E). Every pass that schedules a fix of a fix kind counts the try and moves its entry to `state.queued_watches` as the review pass does.
@@ -901,8 +1052,8 @@ function run_agent_attempt(issue, attempt, settings, orchestrator_channel, dispa
       given_comment_store,
       report=(rows) -> send(orchestrator_channel, {comments_given, issue.id, dispatch_id, rows}))
 
-  // Dispatch-time in-progress transition (non-fatal).
-  if cfg.tracker.in_progress_state is configured:
+  // Dispatch-time in-progress transition (non-fatal). A run of an issue with a handoff hold makes none.
+  if cfg.tracker.in_progress_state is configured and the issue had no handoff hold at dispatch:
     if issue.state == cfg.tracker.in_progress_state (case-insensitive):
       log_debug("issue already in in-progress state, skipping transition")
       metrics.inc_dispatch_transitions("skipped")
@@ -1353,10 +1504,18 @@ on_worker_exit(issue_id, reason, worker_result, state):
       and not running_entry.events.has_startup_failed:
     retain_event(running_entry, startup_failed(worker_result.startup_error))
 
-  # The retained events are stored with the run's row in one transaction.
+  # A normal exit on the handoff path reads the issue before the row is written,
+  # in place of the read before the handoff write (Section 7.3).
+  hold = null
+  if handoff_path and not evidence_withheld and not terminal:
+    hold = plan_handoff_hold(state, running_entry, worker_result)
+
+  # The retained events are stored with the run's row in one transaction, and so
+  # is the handoff hold of a run on a rule without next.
   # When only the events fail to store, the row stays and the events are held
   # in memory for a bounded retry off the event loop (Section 13.9).
-  events_result = sqlite.persist_run_attempt_with_events(running_entry, status, run_error, running_entry.events)
+  events_result = sqlite.persist_run_attempt_with_events(running_entry, status, run_error, running_entry.events,
+      hold=(hold if the rule of the run has no next else null))
   if events_result is events_failed:
     log_warn("failed to persist run events")
     hold_events_for_retry(running_entry.dispatch_id, running_entry.events)
@@ -1391,6 +1550,7 @@ on_worker_exit(issue_id, reason, worker_result, state):
       # no reaction kind and ended normally, so the first run after a release
       # resumes a trustworthy session (Section 14.2).
       park_issue(state, issue_id, reason="handoff_absence")
+      remove_handoff_hold(state, issue_id)
       absence_parked = true
 
   if reason == normal:
@@ -1414,6 +1574,7 @@ on_worker_exit(issue_id, reason, worker_result, state):
     # release (Section 14.2). Parking ends the issue's hop count.
     if blocked_soft_stop:
       if drives_state:
+        remove_handoff_hold(state, issue_id)
         park_issue(state, issue_id, reason="agent_blocked")
       else:
         cancel_retry(state, issue_id)
@@ -1431,6 +1592,7 @@ on_worker_exit(issue_id, reason, worker_result, state):
     if terminal:
       cancel_retry(state, issue_id)
       state.claimed.remove(issue_id)
+      remove_handoff_hold(state, issue_id)
       reset_stage_hop(state, issue_id, "terminal")
       log_info("handoff suppressed for terminal issue", observation)
       restore_reaction(state, running_entry, worker_result, stopped_blocked=false, terminal)
@@ -1467,7 +1629,7 @@ on_worker_exit(issue_id, reason, worker_result, state):
       # The terminal test and verification read of Section 11.5 run once and
       # serve both the hop and the handoff write. A terminal result keeps the
       # existing suppression and ends the issue's hop count.
-      verification = verify_exit_state(issue_id, observation)
+      verification = hold.verification if hold is not null else verify_exit_state(issue_id, observation)
       if verification.terminal:
         terminal = true
         reset_stage_hop(state, issue_id, "terminal")
@@ -1479,10 +1641,25 @@ on_worker_exit(issue_id, reason, worker_result, state):
         stage_hop_made = hop.made
 
       if stage_hop_made:
+        remove_handoff_hold(state, issue_id)             # a made hop writes no handoff, held issue or not
         # The hop released the retry, the reactions, and the claim, and
         # wrote no tracker state. The issue stays active on its new stage
         # label, so the next poll tick dispatches the next rule.
         pass
+      else if hold is not null:
+        # No transition, handed_off outcome, or handoff metric. A queued fix or label
+        # command keeps the slot and claim, else any retry is canceled, as is the stall retry
+        # of this run whatever its kind; the stage hop count stays.
+        if the rule of the run has next:
+          save_handoff_hold(hold)                        # the hop was not made
+        end any standing ci escalation of the issue
+        if hold is new:
+          publish handoff.held
+        if retry_slot_incumbent(state, issue_id) is a fix or a label command, not a stall retry:
+          claim_protected_for_incumbent = true
+        else:
+          cancel_retry(state, issue_id)
+          state.claimed.remove(issue_id)
       else:
         result = perform_handoff_transition(issue_id, target, verification)
         if result.ok:
@@ -1537,9 +1714,9 @@ on_worker_exit(issue_id, reason, worker_result, state):
         state.claimed.remove(issue_id)
       else:
         # An incumbent occupies the retry slot, so the claim stays to
-        # protect it -- exactly the population mid-session-queued
-        # retries need protected, since the issue may have left the
-        # active states while a sibling reaction was still queued for it.
+        # protect it: the retry of a stalled run, or, with no handoff state
+        # configured, a fix queued during the run (Section 7.5), since the
+        # issue may have left the active states while it was queued.
         claim_protected_for_incumbent = true
 
     # A reaction entry is enqueued only when the issue was claimed at the
@@ -1600,6 +1777,8 @@ on_worker_exit(issue_id, reason, worker_result, state):
       # present, when the workspace SCM metadata satisfies that kind's
       # field requirements.
       for kind in configured_reaction_kinds(cfg) - {"ci", "review"}:
+        if hold is not null and kind == "merge-completion":
+          continue                                       # it works only in the handoff state
         if not enqueue_allowed and kind not in ("bot-review", "merge-conflict", "merge"):
           continue
         rkey = reaction_key(issue_id, kind)
@@ -1632,12 +1811,17 @@ on_worker_exit(issue_id, reason, worker_result, state):
       # else: an incumbent retry takes usage_limit_notified: true
     elif reason == error and not is_retryable(run_error):
       # No retry. A token limit parks the issue of a run that drives issue
-      # state, unless the issue is observed in a terminal state. The park
-      # cancels any pending retry and releases the claim (Section 14.2).
+      # state, and a refusal, an input request, or an unknown outcome parks the
+      # issue of a run with no reaction kind, unless the issue is observed in a
+      # terminal state. The park cancels any pending retry and releases the
+      # claim (Section 14.2). Under --once a launch failure is not retryable.
       observation = resolve_terminal_observation(running_entry, worker_result)
-      if run_error is a turn_token_limit error and dispatch_drives_issue_state(running_entry)
+      # turn_token_limit, agent_refused, input_required, outcome_unknown, or nil
+      park_reason = park_reason_for(run_error)
+      if park_reason is not nil and dispatch_drives_issue_state(running_entry)
+          and (running_entry.reaction_kind is nil or park_reason == "turn_token_limit")
           and not is_terminal_state(observation, cfg.tracker.terminal_states):
-        park_issue(state, issue_id, reason="turn_token_limit")   # a queued fix it cancels returns on the next tick
+        park_issue(state, issue_id, reason=park_reason)   # a queued fix it cancels returns on the next tick
       else:
         state.claimed.remove(issue_id)
     elif retry_slot_incumbent(state, issue_id) is nil:
@@ -1653,6 +1837,10 @@ on_worker_exit(issue_id, reason, worker_result, state):
   # After the exit has parked the issue and filled the retry slot.
   if not stage_hop_made:
     restore_reaction(state, running_entry, worker_result, stopped_blocked=false, terminal)
+
+  # A person's move is applied after the watch is back.
+  if the exit's read showed a held issue moved:
+    apply_person_move(state, state.handoff_holds[issue_id], read_state)
 
   // After the run's row, its hop result, and any retry row the exit saved,
   // on every exit kind, so a finished pass never reads as still in its stage.
@@ -1692,6 +1880,40 @@ function restore_reaction(state, entry, result, stopped_blocked, terminal):
     lift the stored dispatched mark of (issue_id, own) and keep the fingerprint
 ```
 
+`plan_handoff_hold` decides whether a handoff is held, and on which read:
+
+```text
+function plan_handoff_hold(state, entry, result):
+  held = state.handoff_holds[entry.issue_id]
+  declared = result.soft_stop and result.soft_stop_reason == "no-change-needed"
+  target = no_change_state if (declared and no_change_state is set) else handoff_state
+  if not (hold_handoff and ci_provider and scm_adapter exist and not once mode)
+      or (held is null and (target != handoff_state or .sortie/scm.json names no pull request with number, owner, repository, and branch)):
+    remove_handoff_hold(state, entry.issue_id)
+    return null                                          # the exit takes the ordinary path; with hold_handoff on, one Info record says why
+
+  read, err = tracker.fetch_issue_by_id(entry.issue_id)
+  if err is not_found:
+    remove_handoff_hold(state, entry.issue_id)
+    return no write, release the claim, start no reaction
+  if not err and read.state in terminal_states:
+    remove_handoff_hold(state, entry.issue_id)
+    return the ordinary suppression for a terminal issue
+  if not err and read.state == handoff_state:
+    if held is null:
+      record the outcome with reason "moved" and start the reactions as after a handoff
+    else:
+      apply it as a person's move, after the watch is back
+    return no write
+  if err or (read.state in active_states and (held is null or held.held_state is empty or read.state == held.held_state)):
+    return the hold, new or updated from the run          # fields in Section 19.2
+  if held is not null:
+    apply it as a person's move, after the watch is back
+  return no write, release the claim, start no reaction
+```
+
+An exit off the handoff path reads a held issue again when its run recorded the issue outside the active states, and records the outcome `moved` for an issue not yet held only when its run was dispatched in another state than the handoff state, recorded the issue in the handoff state, and left a pull request.
+
 A made hop replaces the handoff write. The hop runs on the event loop, synchronously, like the write it replaces:
 
 ```text
@@ -1729,7 +1951,7 @@ function advance_stage(state, entry, result, declared) -> decision:
   }
   persist_stage_hop(state.stage_hops[issue_id])        // a failure is logged; the runtime record stands
 
-  // Cancel the previous stage's follow-ups: the queued retry and its row,
+  // Cancel the previous stage's follow-ups: the handoff hold, the queued retry and its row,
   // the pending reactions and queued watches, their attempt counters, ended
   // fixes, and comment caches, and the claim. The next dispatch is the poll tick's.
   release_issue_runtime_state(state, issue_id)
@@ -1872,6 +2094,8 @@ on_retry_timer(issue_id, state, release_held=false):
   state = dispatch_issue(issue, state, attempt=retry_entry.attempt,
     resume_session_id=resume_session_id, selection=selection,
     attempt_settings=attempt_settings, stage_lineage=lineage, dispatch_read=issue.comments)
+  if the run was dispatched and retry_entry.reaction_kind == "ci" and issue_id in state.handoff_holds:
+    save the hold with fixes_used = the CI fixes the issue has used
   if the run was dispatched and retry_entry.reaction_kind is not empty:
     store.mark_reaction_dispatched(issue_id, retry_entry.reaction_kind)   // scheduling a fix marks nothing
     if retry_entry.reaction_kind is a fix kind:

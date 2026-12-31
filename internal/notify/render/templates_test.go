@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sortie-ai/sortie/internal/domain"
 )
@@ -612,16 +613,19 @@ func TestRenderMatrixEveryViewValueCompilesAndRenders(t *testing.T) {
 	}
 }
 
+var tplCIFailure = domain.CIFailureFacts{
+	Ref: "abc", Attempts: 2, FailingCount: 1,
+	Checks: []domain.CICheckFacts{{Name: "build", Conclusion: "failure", DetailsURL: "https://ci/1", Failing: true}, {Name: "lint", Conclusion: "success"}},
+}
+
 var tplFacts = map[string]domain.MessageFacts{
-	"session.started":   domain.SessionStartedFacts{},
-	"session.completed": domain.SessionCompletedFacts{Turns: 2},
-	"session.stopped":   domain.SessionStoppedFacts{Turns: 2, Reason: "blocked"},
-	"session.failed":    domain.SessionFailedFacts{RetryScheduled: true, NextAttempt: 2},
-	"escalation.ci_failure/exhausted": domain.CIFailureFacts{
-		Ref: "abc", Attempts: 2, FailingCount: 1,
-		Checks: []domain.CICheckFacts{{Name: "build", Conclusion: "failure", DetailsURL: "https://ci/1", Failing: true}, {Name: "lint", Conclusion: "success"}},
-	},
+	"session.started":                               domain.SessionStartedFacts{},
+	"session.completed":                             domain.SessionCompletedFacts{Turns: 2},
+	"session.stopped":                               domain.SessionStoppedFacts{Turns: 2, Reason: "blocked"},
+	"session.failed":                                domain.SessionFailedFacts{RetryScheduled: true, NextAttempt: 2},
+	"escalation.ci_failure/exhausted":               tplCIFailure,
 	"escalation.ci_failure/triage":                  domain.TriageEscalationFacts{Ref: "abc"},
+	"escalation.ci_failure/handoff":                 domain.HandoffEscalationFacts{CIFailureFacts: tplCIFailure, Reason: "limit_reached"},
 	"escalation.review_comments/exhausted":          domain.ReviewEscalationFacts{PRNumber: 7, Branch: "b", Turns: 2},
 	"escalation.review_comments/triage":             domain.TriageEscalationFacts{PRNumber: 7},
 	"escalation.bot_review/exhausted":               domain.BotReviewEscalationFacts{PRNumber: 7, Turns: 2},
@@ -636,6 +640,7 @@ var tplFacts = map[string]domain.MessageFacts{
 		Reason: domain.BudgetHoldReasonMoney, UsedSessions: 1, BudgetSessions: 2, UsedTokens: new(int64(5)), BudgetTokens: 10,
 		UsedUSD: new(1.5), BudgetUSD: 2, StoppedInFlight: new(1),
 	},
+	"handoff.held":       domain.HandoffHeldFacts{Ref: "abc", PRNumber: 7, Limit: 2 * time.Hour},
 	"stage.advanced":     domain.StageFacts{},
 	"stage.not_advanced": domain.StageFacts{},
 	"agent.message":      nil,

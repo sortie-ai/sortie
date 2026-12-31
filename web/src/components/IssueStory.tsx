@@ -453,9 +453,16 @@ export interface IssueStoryProps {
   progress: StageProgress | null;
   /** Whether the issue has an unacknowledged attention item, which colors the closing beat. */
   needsAttention: boolean;
+  sentence: string;
 }
 
-export function IssueStory({ detail, position, progress, needsAttention }: IssueStoryProps) {
+export function IssueStory({
+  detail,
+  position,
+  progress,
+  needsAttention,
+  sentence,
+}: IssueStoryProps) {
   const now = useNow();
   const { data: state } = useStateQuery();
   const hasEstimates = hasRateSource(state);
@@ -502,9 +509,9 @@ export function IssueStory({ detail, position, progress, needsAttention }: Issue
   }
 
   const chapters = chaptersOf(items);
-  const closingTime = closingClock(detail, now);
+  const closingTime = closingClock(detail, sentence, now);
   const nowLine = {
-    text: detail.status_text_full,
+    text: sentence,
     time: closingTime,
     needsAttention,
   };
@@ -534,7 +541,7 @@ export function IssueStory({ detail, position, progress, needsAttention }: Issue
         <Timeline>
           <Beat time={closingTime} node={needsAttention ? "attention" : "now"}>
             <p className="text-ink">
-              <ServedText text={detail.status_text_full} />
+              <ServedText text={sentence} />
             </p>
           </Beat>
         </Timeline>

@@ -77,133 +77,15 @@ func compareCreatedAt(a, b string) int {
 	}
 }
 
-// ShouldDispatch reports whether an issue is eligible for dispatch given the
-// current orchestrator state and configured active/terminal states. It
-// evaluates issue-level eligibility rules: required fields, active state,
-// not running, not claimed, and blocker rule. Capacity checks (global and
-// per-state slot limits) are not included; the dispatch loop checks slot
-// availability incrementally between dispatches via [HasAvailableSlots].
-//
-// ShouldDispatch does not resolve blockers: it reads BlockedBy and
-// BlockersUnresolved as the caller's issue value already carries them
-// and issues no tracker request of its own. It MUST NOT be used to
-// make a dispatch decision on an adapter whose candidates do not
-// already carry a resolved blocker list; [EvaluateCandidate] is the
-// dispatch decision. ShouldDispatch has no production caller and
-// survives as an independent oracle other tests compare
-// [EvaluateCandidate] against.
-func ShouldDispatch(issue domain.Issue, state *State, activeStates, terminalStates []string) bool {
-	// Issues missing required fields are not eligible for dispatch.
-	if issue.ID == "" || issue.Identifier == "" || issue.Title == "" || issue.State == "" {
-		return false
-	}
-
-	activeSet := stateSet(activeStates)
-	terminalSet := stateSet(terminalStates)
-	normalizedState := strings.ToLower(issue.State)
-
-	// Issue state must be active and not terminal.
-	if _, active := activeSet[normalizedState]; !active {
-		return false
-	}
-	if _, terminal := terminalSet[normalizedState]; terminal {
-		return false
-	}
-
-	// Already-running issues cannot be dispatched again.
-	if _, running := state.Running[issue.ID]; running {
-		return false
-	}
-
-	// Claimed issues are pending dispatch or retry and cannot be re-dispatched.
-	if _, claimed := state.Claimed[issue.ID]; claimed {
-		return false
-	}
-
-	// Issues that exhausted their effort budget are blocked from dispatch.
-	if _, exhausted := state.BudgetExhausted[issue.ID]; exhausted {
-		return false
-	}
-
-	// Parked issues are held out of dispatch until the release rule lifts
-	// the park, whatever the parking reason.
-	if _, parked := state.Parked[issue.ID]; parked {
-		return false
-	}
-
-	// Any non-terminal blocker blocks dispatch.
-	if isBlockedByNonTerminalSet(issue, terminalSet) {
-		return false
-	}
-
-	return true
-}
-
-// ShouldDispatchWithSets is the pre-built-set variant of [ShouldDispatch].
-// The dispatch loop calls this to avoid rebuilding state sets on each
-// candidate. activeSet and terminalSet must contain lowercase state names
-// built via [stateSet].
-//
-// ShouldDispatchWithSets does not resolve blockers, for the same
-// reason and with the same restriction as [ShouldDispatch].
-// [EvaluateCandidate] is the dispatch decision.
-func ShouldDispatchWithSets(issue domain.Issue, state *State, activeSet, terminalSet map[string]struct{}) bool {
-	// Issues missing required fields are not eligible for dispatch.
-	if issue.ID == "" || issue.Identifier == "" || issue.Title == "" || issue.State == "" {
-		return false
-	}
-
-	normalizedState := strings.ToLower(issue.State)
-
-	// Issue state must be active and not terminal.
-	if _, active := activeSet[normalizedState]; !active {
-		return false
-	}
-	if _, terminal := terminalSet[normalizedState]; terminal {
-		return false
-	}
-
-	// Already-running issues cannot be dispatched again.
-	if _, running := state.Running[issue.ID]; running {
-		return false
-	}
-
-	// Claimed issues are pending dispatch or retry and cannot be re-dispatched.
-	if _, claimed := state.Claimed[issue.ID]; claimed {
-		return false
-	}
-
-	// Issues that exhausted their effort budget are blocked from dispatch.
-	if _, exhausted := state.BudgetExhausted[issue.ID]; exhausted {
-		return false
-	}
-
-	// Parked issues are held out of dispatch until the release rule lifts
-	// the park, whatever the parking reason.
-	if _, parked := state.Parked[issue.ID]; parked {
-		return false
-	}
-
-	// Any non-terminal blocker blocks dispatch.
-	if isBlockedByNonTerminalSet(issue, terminalSet) {
-		return false
-	}
-
-	return true
-}
-
 // IsBlockedByNonTerminal reports whether the issue has any blocker whose
 // state is empty or non-terminal. A blocker with an empty state is treated
-// as non-terminal (unknown state blocks by default). Used by
-// [ShouldDispatch] for the normal dispatch path and by [HandleRetryTimer]
-// for the retry eligibility check.
+// as non-terminal (unknown state blocks by default).
 func IsBlockedByNonTerminal(issue domain.Issue, terminalStates []string) bool {
 	return isBlockedByNonTerminalSet(issue, stateSet(terminalStates))
 }
 
 // isBlockedByNonTerminalSet is the pre-built-set variant of
-// [IsBlockedByNonTerminal]. [ShouldDispatch] calls this directly to
-// avoid rebuilding the terminal set that it already constructed.
+// [IsBlockedByNonTerminal].
 //
 // An issue whose BlockersUnresolved is true is treated as blocked,
 // because BlockedBy is not authoritative for it. This is the one
@@ -333,13 +215,7 @@ type TickResolution struct {
 	budgetExhausted bool
 }
 
-// passesEligibilityGates applies the seven non-blocker checks
-// [ShouldDispatchWithSets] applies before its blocker arm, in the
-// same order: required fields, active state, not terminal, not
-// running, not claimed, not budget-exhausted, not parked. This is a
-// fresh, independent re-implementation rather than a call into
-// [ShouldDispatchWithSets], so the latter survives as an independent
-// oracle a parity test compares [EvaluateCandidate] against.
+// passesEligibilityGates applies every dispatch check except the blocker arm.
 func passesEligibilityGates(issue domain.Issue, state *State, activeSet, terminalSet map[string]struct{}) bool {
 	if issue.ID == "" || issue.Identifier == "" || issue.Title == "" || issue.State == "" {
 		return false
@@ -359,14 +235,8 @@ func passesEligibilityGates(issue domain.Issue, state *State, activeSet, termina
 	if _, claimed := state.Claimed[issue.ID]; claimed {
 		return false
 	}
-	if _, exhausted := state.BudgetExhausted[issue.ID]; exhausted {
-		return false
-	}
-	if _, parked := state.Parked[issue.ID]; parked {
-		return false
-	}
-
-	return true
+	_, held := holdOn(state, issue.ID, onNewRun)
+	return !held
 }
 
 // classifyBlockerFailureClass reports whether a blocker-read failure
@@ -550,11 +420,21 @@ func retrySlotOwnerLabel(reactionKind string) string {
 	return reactionKind
 }
 
+// Without a handoff state every normal exit queues a continuation, so a watch
+// that waited for the run would never get its turn.
+func fixWaitsForRun(state *State, issueID, handoffState string) bool {
+	return handoffState != "" && state.Running[issueID] != nil
+}
+
 // logRetrySlotDeferral records that a challenger left the retry slot to
-// its incumbent.
+// its incumbent, or, with a nil incumbent, to the active run.
 func logRetrySlotDeferral(log *slog.Logger, challenger string, incumbent *RetryEntry) {
 	if log == nil {
 		log = slog.Default()
+	}
+	if incumbent == nil {
+		log.Debug("run active, deferring", slog.String("challenger_kind", challenger))
+		return
 	}
 	log.Debug("retry slot occupied, deferring",
 		slog.String("challenger_kind", challenger),
@@ -836,6 +716,7 @@ func DispatchIssue(ctx context.Context, state *State, issue domain.Issue, attemp
 	workerCtx = withDispatchID(workerCtx, dispatchID)
 	relayed := &relayedInstant{}
 	workerCtx = withRelayedInstant(workerCtx, relayed)
+	workerCtx = markHeldDispatch(workerCtx, state, issue.ID)
 
 	state.Claimed[issue.ID] = struct{}{}
 

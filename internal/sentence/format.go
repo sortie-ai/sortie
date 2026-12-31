@@ -7,6 +7,7 @@ import (
 	"text/template"
 
 	"github.com/sortie-ai/sortie/internal/pricing"
+	"github.com/sortie-ai/sortie/internal/wording"
 )
 
 // funcs is the FuncMap every template in the table is parsed with.
@@ -23,32 +24,9 @@ var funcs = template.FuncMap{
 	"retry":    retry,
 }
 
-// duration words a span of seconds in at most two units. NaN and infinite
-// spans read as unknown.
-func duration(seconds float64) string {
-	switch {
-	case math.IsNaN(seconds) || math.IsInf(seconds, 0):
-		return "unknown"
-	case seconds < 1:
-		return "under 1s"
-	case seconds < 10:
-		return strings.TrimSuffix(strconv.FormatFloat(math.Round(seconds*10)/10, 'f', 1, 64), ".0") + "s"
-	case seconds < 59.5:
-		return strconv.FormatFloat(math.Round(seconds), 'f', 0, 64) + "s"
-	}
+var duration, series = wording.Span, wording.Series
 
-	minutes := int(math.Round(seconds / 60))
-	if minutes < 60 {
-		return strconv.Itoa(minutes) + "m"
-	}
-	hours := minutes / 60
-	if minutes < 24*60 {
-		return unitPair(hours, "h", minutes%60, "m")
-	}
-	return unitPair(hours/24, "d", hours%24, "h")
-}
-
-// elapsed words a span of seconds like duration but rounds down, so a silence
+// elapsed words a span like [wording.Span] but rounds down, so a silence
 // stays a lower bound of the real one between refetches. NaN and infinite
 // spans read as unknown.
 func elapsed(seconds float64) string {
@@ -59,24 +37,7 @@ func elapsed(seconds float64) string {
 		return strconv.Itoa(int(math.Max(math.Floor(seconds), 0))) + "s"
 	}
 
-	minutes := int(seconds / 60)
-	if minutes < 60 {
-		return strconv.Itoa(minutes) + "m"
-	}
-	hours := minutes / 60
-	if minutes < 24*60 {
-		return unitPair(hours, "h", minutes%60, "m")
-	}
-	return unitPair(hours/24, "d", hours%24, "h")
-}
-
-// unitPair joins a major and a minor unit, dropping a minor part of zero.
-func unitPair(major int, majorUnit string, minor int, minorUnit string) string {
-	text := strconv.Itoa(major) + majorUnit
-	if minor == 0 {
-		return text
-	}
-	return text + " " + strconv.Itoa(minor) + minorUnit
+	return duration(math.Floor(seconds/60) * 60)
 }
 
 // due words a moment seconds ahead; a moment at hand or past reads as due now.
@@ -150,20 +111,6 @@ func list(names []string) string {
 		return strings.Join(names, ", ")
 	}
 	return strings.Join(names[:shown], ", ") + " and " + count(len(names)-shown) + " more"
-}
-
-// series joins names as prose: one as is, two with "and", more with commas and
-// a final ", and".
-func series(names []string) string {
-	switch len(names) {
-	case 0:
-		return ""
-	case 1:
-		return names[0]
-	case 2:
-		return names[0] + " and " + names[1]
-	}
-	return strings.Join(names[:len(names)-1], ", ") + ", and " + names[len(names)-1]
 }
 
 // retry words a queued retry as what comes due: the run a reaction or

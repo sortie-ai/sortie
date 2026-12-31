@@ -2,7 +2,7 @@
 
 What to know before you change `internal/scm/github`: the design decisions behind it, the places GitHub's model does not line up with ours, and the traps that cost someone a day.
 
-Last updated: 2026-12-29
+Last updated: 2026-12-31
 
 ## Shape of the package
 
@@ -39,6 +39,8 @@ One consequence: the pull request payload under the current pin carries no merge
 **A comment's author kind is only as precise as the account type.** A personal access token posts as its owner, whose type is `User`, so the kind cannot tell automation running on a personal token from the person. An app acting for a person posts as that person's `User` account with the app attached to the comment, and reads as `app`. An app's own account has type `Bot` and reads as `bot` whether or not the comment names an app. A comment with no user, or a user of any other type such as `Organization`, reads as unknown.
 
 **Mergeability is computed asynchronously.** GitHub recomputes it after a push, so a read taken too soon returns a value that maps to unknown. Callers treat unknown as a deferral condition and re-read on the next tick; it is not a failure and must not be turned into one.
+
+**A deleted issue answers `410`, not `404`.** The issue reads treat both as not found: `FetchIssueByID` reports a missing issue, and the batch state read leaves that issue out. Read as an API error, one deleted issue fails the whole batch.
 
 ## Blocker resolution, and the pre-filter that pays for it
 
@@ -78,7 +80,28 @@ The empty string is the gate's "no required checks exist" answer, and the auto-m
 
 The CI status provider reads the same check-runs route through the same normalization helpers but reduces it with the plain aggregate rather than the merge gate, and additionally locates the failing step of the first failing GitHub Actions check and cuts its output out of the job log, falling back to the end of the log when it cannot. That log read works because GitHub Actions creates check runs one-to-one with workflow jobs, so the check run id doubles as the job id. That coupling is a GitHub Actions property, not a check-runs property: a third-party check has no job log behind it.
 
-Neither reader sends the filter parameter on the check-runs route, so GitHub's default decides whether a superseded run still contributes. If you touch that reader, settle what the default is against a commit whose checks were re-run before assuming.
+Neither the merge gate nor `FetchCIStatus` sends the `filter` parameter on the check-runs route, so GitHub's default decides there whether a superseded run still contributes. If you touch those readers, settle what the default is against a commit whose checks were re-run before assuming. Only `FetchPullRequestChecks` sends `filter=latest`.
+
+## The checks of a pull request head
+
+`FetchPullRequestChecks` answers a wider question than the two readers above, so it reads more routes under `/repos/{owner}/{repo}`:
+
+| Read | Route | What it contributes |
+| --- | --- | --- |
+| Check runs | `commits/{sha}/check-runs?filter=latest` | Every run, except one whose check suite belongs to a replaced workflow run. For an app other than GitHub Actions, the newest run per app and name. |
+| Commit statuses | `commits/{sha}/status` | One check per context, with its name and link. The free-text description is not read, so it cannot enter a prompt. |
+| Workflow runs | `actions/runs?head_sha={sha}` | A newer run replaces an older one of the same workflow and event. Of the rest, only `push` and `pull_request` runs are kept. |
+| Required list | `rules/branches/{base}` and `branches/{base}` | The names from rulesets and classic protection together, compared by name. |
+
+`filter=latest` leaves out the earlier tries of a re-run job. It keeps every check suite and all jobs that share a name, also inside one suite (measured in public repositories).
+
+**A workflow run can stand for checks that do not exist yet.** A kept run that is not completed, or concluded `action_required`, is one unfinished check with the workflow's name. A finished run counts only when its check suite reported no check run (in the fallback below, when it has no job): failed, timed out, and failed to start are a failed check, `cancelled` is a canceled one, and every other conclusion adds nothing. Workflow runs are read before check runs, so a run seen as completed has all of its check runs by the time they are read.
+
+**Absence and refusal differ per route.** A `404` on workflow runs means there are none. A refusal or a `404` on either required-list read, or an empty base branch, marks the required list as unread. Every other failure is an ordinary error, so an outage is never read as a branch that requires nothing. A refused read of statuses or workflow runs fails the whole read and names the missing right.
+
+**Fine-grained personal access tokens cannot read check runs of a private repository.** GitHub offers no Checks permission for them, and the route answers `403`. A public repository needs no permission. The rights the other reads need are `Commit statuses: read` (statuses and the GraphQL rollup), `Actions: read` (runs, jobs, and job logs), and `Metadata: read` with `Contents: read` for the required list.
+
+A refused check-runs read starts a fallback. Names, results, links, and logs come from `actions/runs/{id}/jobs` of the kept runs and from the commit statuses, which misses every check run of another app. The GraphQL `statusCheckRollup.state` of the commit covers those, without naming them: `SUCCESS` is passed, `PENDING` and `EXPECTED` are running, `FAILURE` and `ERROR` are failed, `null` without an error is empty, and an error at the rollup's path means the token cannot read it. The rollup also counts checks that `ignore_checks` leaves out, so once one of those has not passed, a running or failed state says nothing about the others and reads as refused.
 
 ## Locating the failing step in a job log
 
@@ -155,7 +178,8 @@ Keep the fail-open arm. Turning an unverifiable check into a hard failure would 
 The primary hourly budget, the search per-minute budget, and the GraphQL budget are independent, and the adapter's design responds to each:
 
 - Candidate polling stays off the search route unless an operator filter requires it, because search draws on the smaller budget.
-- The two GraphQL reads are each gated: the review decision is one call per read, and the merge commit is one call only for a pull request already known to be merged.
+- The GraphQL reads are each gated: the review decision is one call per read, the merge commit is one call only for a pull request already known to be merged, and the commit rollup is one call only for a token that was refused the check runs.
+- One `FetchPullRequestChecks` takes six requests on single-page results: the routes under "The checks of a pull request head". The fallback adds one per kept workflow run and the rollup.
 - The review watch reads the decision on each pass that finds no actionable comment. A pull request held past the watch window because it waits on a required approval keeps that watch running, so at the default poll interval each held pull request costs 30 GraphQL points and at least 60 REST reads an hour, and keeps its issue's state read running on every reconcile tick, for as long as the approval takes.
 - The per-issue state reads used by reconciliation go through a bounded, per-path ETag cache. The cache stores the issue's labels and closed flag rather than a derived state, so a not-modified response is derived again under the state lists in force, and does not charge the primary budget. This matters precisely because reconciliation polls the same issues over and over. The cache size is an operator-tunable extension key that bounds these state reads only, and zero disables every conditional request the adapter sends, the comment change read's included.
 - The comment change read keeps its validators in the point it returns, one `ETag` per page, and not in the state-read cache. It sends no `since` parameter, because that parameter changes the URL whenever the time moves and the stored `ETag` would never match. It requests the page after a full last page of 100 comments, because GitHub's `ETag` follows the response body alone: a full last page keeps its `ETag` when a new comment opens the next page, and an empty page after it answers `200` with `[]`. A reaction changes a page's body, so that page answers `200` and its new `ETag` replaces the stored one though no comment was created or edited.

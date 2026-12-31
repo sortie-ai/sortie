@@ -135,7 +135,7 @@ func mapMergeability(pr giteaPullRequest) domain.MergeabilityState {
 // answer is derived through [scmcore.MergeGate] over the same normalized set
 // the CI provider of this package computes, so a failure or error status
 // makes the result failing, a pending, unrecognized, or empty status makes it
-// pending, and success and warning are non-failing. Returns a
+// pending, and success, warning, and skipped are non-failing. Returns a
 // [*domain.SCMError] on failure, including [domain.ErrSCMPayload] when the PR
 // response omits the head SHA.
 func (a *GiteaSCMAdapter) GetCIStatus(ctx context.Context, prNumber int, owner, repo string) (string, error) {

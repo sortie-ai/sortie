@@ -241,8 +241,8 @@ func TestAgentErrorKind_RetryClassification(t *testing.T) {
 		wantRetryable bool
 		wantBackoff   BackoffStrategy
 	}{
-		{"agent_not_found", ErrAgentNotFound, false, BackoffNone},
-		{"invalid_workspace_cwd", ErrInvalidWorkspaceCwd, false, BackoffNone},
+		{"agent_not_found", ErrAgentNotFound, true, BackoffExponential},
+		{"invalid_workspace_cwd", ErrInvalidWorkspaceCwd, true, BackoffExponential},
 		{"response_timeout", ErrResponseTimeout, true, BackoffExponential},
 		{"turn_timeout", ErrTurnTimeout, true, BackoffExponential},
 		{"port_exit", ErrPortExit, true, BackoffExponential},

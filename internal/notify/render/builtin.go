@@ -45,6 +45,10 @@ func bodyOf(n domain.Notification) string {
 		return ciEscalationBody(f)
 	case domain.TriageEscalationFacts:
 		return triageEscalationBody(n.Envelope.EventType, f)
+	case domain.HandoffEscalationFacts:
+		return handoffEscalationBody(f)
+	case domain.HandoffHeldFacts:
+		return handoffHeldBody(f)
 	case domain.ReviewEscalationFacts:
 		return reviewEscalationBody(f)
 	case domain.BotReviewEscalationFacts:

@@ -16,6 +16,7 @@ import type {
   ActiveIssueResponse,
   AttentionItemResponse,
   ConfigResponse,
+  HandoffHoldResponse,
   IssueDetailResponse,
   IssueOutcomeResponse,
   PendingReactionResponse,
@@ -143,6 +144,11 @@ function pendingEntryOf(
   );
 }
 
+/** A parked held issue reads like any parked issue. */
+export function holdOf(detail: IssueDetailResponse): HandoffHoldResponse | null {
+  return detail.status === "parked" ? null : detail.handoff_hold;
+}
+
 /** A finished issue, an unknown status, and a status whose row is absent decide nothing. */
 export function decidingOf(
   detail: IssueDetailResponse,
@@ -163,6 +169,10 @@ export function decidingOf(
       return detail.between_stages === null
         ? null
         : { kind: "between_stages", entry: detail.between_stages };
+    case "handoff_held":
+      return detail.handoff_hold === null
+        ? null
+        : { kind: "handoff_held", entry: detail.handoff_hold };
     case "pending_reactions": {
       const entry = pendingEntryOf(detail.pending_reactions ?? [], active);
       return entry === undefined ? null : { kind: "pending_reactions", entry };
@@ -220,7 +230,7 @@ function decidingStation(deciding: Deciding, stations: readonly Station[]): stri
   if (keyed !== undefined) {
     return keyed.key;
   }
-  if (deciding.kind === "pending_reactions") {
+  if (deciding.kind === "pending_reactions" || deciding.kind === "handoff_held") {
     return stations.find((s) => s.kind === "handoff")?.key ?? AGENT_KEY;
   }
   return AGENT_KEY;
@@ -414,32 +424,39 @@ function readingOf(
   return { state: index < current ? "passed" : "ahead", continuations: 0 };
 }
 
-/** The current station takes the standing's detail, and a reaction station what its newest check found, read from the pending pull request row while one exists, else from `prLoop`. */
 export function laneOf(
   stations: readonly Station[],
   standing: Standing | null,
   pending: readonly PendingReading[],
   prLoop: PrLoop,
+  isHandoffHeld = false,
 ): LaneStation[] {
   const current = standing === null ? -1 : stations.findIndex((s) => s.key === standing.station);
-  return stations.map((station, index) => ({
-    ...(standing !== null && index === current
-      ? {
-          ...station,
-          ...(standing.detail === null ? {} : { detail: standing.detail }),
-          state: "current",
-          mark: standing.mark,
-          time: standing.time,
-          continuations: 0,
-        }
-      : {
-          ...station,
-          ...readingOf(station, index, current, pending, prLoop),
-          mark: null,
-          time: null,
-        }),
-    ...(station.kind === "reaction" ? detailOf(checkDetailOf(station.key, pending)) : {}),
-  }));
+  return stations.map((station, index) => {
+    const isAwaited = isHandoffHeld && (station.kind === "handoff" || station.key === "ci_failure");
+    return {
+      ...(standing !== null && index === current
+        ? {
+            ...station,
+            ...(standing.detail === null ? {} : { detail: standing.detail }),
+            state: "current",
+            mark: standing.mark,
+            time: standing.time,
+            continuations: 0,
+          }
+        : {
+            ...station,
+            ...(isAwaited
+              ? { state: "waiting", continuations: 0 }
+              : readingOf(station, index, current, pending, prLoop)),
+            mark: null,
+            time: null,
+          }),
+      ...(station.kind === "reaction" && !isAwaited
+        ? detailOf(checkDetailOf(station.key, pending))
+        : {}),
+    };
+  });
 }
 
 export interface StagePosition {
@@ -451,6 +468,10 @@ function chainSourceOf(
   detail: IssueDetailResponse,
   deciding: Deciding | null,
 ): { chain: readonly string[] | null; current: string } | null {
+  if (deciding?.kind === "handoff_held") {
+    // A held issue runs nothing, so its place on the chain is the one its CI watch carries.
+    return detail.pending_reactions?.find((row) => row.kind === "ci")?.stage_position ?? null;
+  }
   if (deciding !== null) {
     return deciding.entry.stage_position;
   }

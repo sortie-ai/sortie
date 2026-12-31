@@ -51,6 +51,7 @@ type WorkerExitStore interface {
 	storage.ReactionActivityStore
 	storage.UsageLimitHoldStore
 	storage.ReactionFingerprintStore
+	storage.HandoffHoldStore
 }
 
 // HandleWorkerExitParams holds the dependencies for [HandleWorkerExit] that
@@ -65,9 +66,8 @@ type HandleWorkerExitParams struct {
 
 	MaxRetryBackoffMS int
 
-	// ReleaseHeld releases the claim of a run refused by a usage limit
-	// instead of scheduling its retry; the persisted hold stays for a later
-	// process.
+	// ReleaseHeld releases the claim after a usage limit or a failed launch, as a
+	// retry could keep a single pass from ending.
 	ReleaseHeld bool
 
 	MaxConsecutiveAbsences int
@@ -162,6 +162,11 @@ type HandleWorkerExitParams struct {
 	LabelFixReactionConfigured bool
 
 	MergeCompletionReactionConfigured bool
+
+	CIFeedback config.CIFeedbackConfig
+
+	// Once reports a single-poll process, which holds no handoff.
+	Once bool
 }
 
 // resolveTerminalObservation returns the freshest tracker state observation
@@ -306,6 +311,7 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 	if params.NowFunc != nil {
 		now = params.NowFunc().UTC()
 	}
+	left := noteHeldRunEnd(ctx, state, params.Store, entry.ReactionKind, workerResult, now, log)
 
 	elapsed := now.Sub(entry.StartedAt).Seconds()
 	if elapsed < 0 {
@@ -592,9 +598,22 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 	}
 	runHistory.DispatchID = new(entry.DispatchID)
 
+	var held heldExit
+	if handoffPath && !terminal && !evidenceWithheld {
+		target, _ := resolveExitTarget(params, workerResult)
+		held = planHeldExit(ctx, state, params, entry, workerResult, target, left, now, log)
+	}
+	hopDue := hasNextStage(params.Dispatch, entry.RuleName)
+
 	runHistoryPersisted := true
 	var runID int64
-	row, appendErr := params.Store.AppendRunHistoryWithEvents(ctx, runHistory, eventRows, runEventStoreLimits)
+	var row storage.RunHistory
+	var appendErr error
+	if held.kind == exitHeld && !hopDue {
+		row, appendErr = params.Store.AppendRunHistoryWithHold(ctx, runHistory, eventRows, runEventStoreLimits, held.record)
+	} else {
+		row, appendErr = params.Store.AppendRunHistoryWithEvents(ctx, runHistory, eventRows, runEventStoreLimits)
+	}
 	var eventsErr *storage.RunEventsError
 	switch {
 	case errors.As(appendErr, &eventsErr):
@@ -735,6 +754,7 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 	nextAttempt := 0
 
 	hopMade := false
+	var startedHold *HandoffHoldEntry
 
 	switch workerResult.ExitKind {
 	case WorkerExitNormal:
@@ -765,6 +785,7 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 				slog.String("reason", workerResult.SoftStopReason),
 			)
 			if drivesIssue {
+				removeHandoffHold(ctx, state, params.Store, workerResult.IssueID, log)
 				parkIssue(state, parkIssueParams{
 					IssueID:        workerResult.IssueID,
 					Identifier:     workerResult.Identifier,
@@ -796,6 +817,7 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 			if params.HandoffState != "" {
 				metrics.IncHandoffTransitions(handoffSkipped)
 			}
+			removeTerminalHold(ctx, state, params.Store, workerResult.IssueID, log)
 			CancelRetry(state, workerResult.IssueID)
 			delete(state.Claimed, workerResult.IssueID)
 			resetStageHop(ctx, state, params.Store, workerResult.IssueID, stageResetTerminal, log)
@@ -804,6 +826,7 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 		case handoffPath && evidenceWithheld && absenceParked:
 			// Parking already cancelled the sequence, deleted any persisted
 			// retry, released the claim, and installed the durable runtime gate.
+			removeHandoffHold(ctx, state, params.Store, workerResult.IssueID, log)
 
 		case handoffPath && evidenceWithheld:
 			// A withheld handoff is an unsuccessful disposition even though
@@ -853,10 +876,63 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 			// a declared run's target and provenance are visible without
 			// reading workspace state.
 			resolvedTarget, noChangeDeclared := resolveExitTarget(params, workerResult)
+			if held.kind == exitNotHeld {
+				removeHandoffHold(ctx, state, params.Store, workerResult.IssueID, log)
+			}
 
 			// Guard against nil TrackerAdapter (misconfiguration or a test
 			// that sets HandoffState without an adapter).
-			if params.TrackerAdapter == nil {
+			if held.kind == exitTerminalIssue {
+				log.Info("handoff suppressed for terminal issue",
+					slog.String("state", held.issue.State),
+					slog.String("state_source", "verified"),
+					slog.String("handoff_state", params.HandoffState),
+					slog.String("target_state", resolvedTarget),
+					slog.Bool("no_change_declared", noChangeDeclared),
+				)
+				metrics.IncHandoffTransitions(handoffSkipped)
+				terminal = true
+				removeTerminalHold(ctx, state, params.Store, workerResult.IssueID, log)
+				CancelRetry(state, workerResult.IssueID)
+				delete(state.Claimed, workerResult.IssueID)
+				resetStageHop(ctx, state, params.Store, workerResult.IssueID, stageResetTerminal, log)
+				recordIssueOutcome(ctx, params.Store, terminalOutcome(workerResult.IssueID, held.issue.State, now), log)
+			} else if held.kind == exitHeld {
+				var hop stageHopDecision
+				if hopDue {
+					hop = advanceStage(ctx, state, entry, workerResult, params, noChangeDeclared, log)
+				}
+				if hop.Result != "" {
+					reportStageHop(ctx, state, params, runID, identity, hop, log)
+				}
+				if hop.made() {
+					hopMade = true
+					removeHandoffHold(ctx, state, params.Store, workerResult.IssueID, log)
+				} else {
+					hold, started := keepHold(state, held.record, now)
+					if hopDue || !runHistoryPersisted {
+						saveHandoffHold(ctx, params.Store, hold, log)
+					}
+					if started {
+						startedHold = hold
+					}
+					retryDeferred = releaseAfterHandoff(ctx, state, params.Store, workerResult.IssueID, log)
+					claimRetainedForIncumbent = retryDeferred
+					log.Info("handoff held until the checks finish",
+						slog.Int("pr_number", hold.Record.PRNumber),
+						slog.String("handoff_state", params.HandoffState),
+					)
+				}
+			} else if held.kind == exitMoved || held.kind == exitElsewhere {
+				retryDeferred = releaseAfterHandoff(ctx, state, params.Store, workerResult.IssueID, log)
+				claimRetainedForIncumbent = retryDeferred
+				if held.kind == exitMoved && !handoffHeld(state, workerResult.IssueID) {
+					recordWrittenHandoff(ctx, state, params.Store, metrics,
+						movedOutcome(workerResult.IssueID, params.HandoffState, params.TerminalStates, now), log)
+					reactionIdentity.State = params.HandoffState
+					terminal = isTerminalState(params.HandoffState, params.TerminalStates)
+				}
+			} else if params.TrackerAdapter == nil {
 				metrics.IncHandoffTransitions(handoffError)
 				if workerResult.SoftStop {
 					log.Warn("handoff configured but tracker adapter is nil, releasing claim",
@@ -994,8 +1070,7 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 					// during the session is still valid, so the incumbent is
 					// kept rather than cancelled.
 					logRetrySlotDeferral(log, triggerContinuation, incumbent)
-					recordIssueOutcome(ctx, params.Store, handoffOutcome(workerResult.IssueID, resolvedTarget, params.TerminalStates, now), log)
-					metrics.IncHandoffTransitions(handoffSuccess)
+					recordWrittenHandoff(ctx, state, params.Store, metrics, handoffOutcome(workerResult.IssueID, resolvedTarget, params.TerminalStates, now), log)
 					reactionIdentity.State = resolvedTarget
 					terminal = isTerminalState(resolvedTarget, params.TerminalStates)
 					log.Info("handoff transition succeeded, incumbent preserved",
@@ -1003,11 +1078,10 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 						slog.String("target_state", resolvedTarget),
 						slog.Bool("no_change_declared", noChangeDeclared),
 					)
-					resetStageHop(ctx, state, params.Store, workerResult.IssueID, stageResetHandoff, log)
 					retryDeferred = true
 					claimRetainedForIncumbent = true
 				} else {
-					recordIssueOutcome(ctx, params.Store, handoffOutcome(workerResult.IssueID, resolvedTarget, params.TerminalStates, now), log)
+					recordWrittenHandoff(ctx, state, params.Store, metrics, handoffOutcome(workerResult.IssueID, resolvedTarget, params.TerminalStates, now), log)
 					reactionIdentity.State = resolvedTarget
 					terminal = isTerminalState(resolvedTarget, params.TerminalStates)
 					log.Info("handoff transition succeeded, releasing claim",
@@ -1015,10 +1089,8 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 						slog.String("target_state", resolvedTarget),
 						slog.Bool("no_change_declared", noChangeDeclared),
 					)
-					metrics.IncHandoffTransitions(handoffSuccess)
 					CancelRetry(state, workerResult.IssueID)
 					delete(state.Claimed, workerResult.IssueID)
-					resetStageHop(ctx, state, params.Store, workerResult.IssueID, stageResetHandoff, log)
 				}
 			}
 
@@ -1089,6 +1161,11 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 			}
 		}
 
+		if drivesIssue && !blockedSoftStop && !terminal && !handoffPath && movedDuringRun(state, params, entry, workerResult, log) {
+			recordWrittenHandoff(ctx, state, params.Store, metrics,
+				movedOutcome(workerResult.IssueID, params.HandoffState, params.TerminalStates, now), log)
+		}
+
 		_, stillClaimed := state.Claimed[workerResult.IssueID]
 		// A claim retained solely to protect an incumbent must not widen
 		// reaction seeding, so evaluate as if it had been released.
@@ -1097,191 +1174,19 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 		}
 		// A made hop leaves the issue active on its next stage, which owns any
 		// reaction from here on, so the run that hopped seeds none.
-		reactionEnqueueAllowed := claimedAtExit && (handoffPath || stillClaimed) && !terminal && !hopMade
+		reactionEnqueueAllowed := claimedAtExit && (handoffPath || stillClaimed) && !terminal && !hopMade &&
+			held.kind != exitElsewhere
 		// A reaction continuation runs in the handoff state and releases its
 		// claim at exit, yet its push can move the head, so the head watches
 		// must start over. A read-only review pushes nothing.
 		reactionExit := claimedAtExit && isKnownReactionKind(entry.ReactionKind) && dispatchPostureForReactionKind(entry.ReactionKind) != PostureReview &&
-			!blockedSoftStop && !terminal && !hopMade
-		headWatchesAllowed := reactionEnqueueAllowed || reactionExit
+			!blockedSoftStop && !terminal && !hopMade && held.kind != exitElsewhere
+		holding := handoffHeld(state, workerResult.IssueID)
 		var seededKinds []string
-
-		if headWatchesAllowed {
-			for _, kind := range []string{ReactionKindCI, ReactionKindReview, ReactionKindBotReview, ReactionKindMergeConflict} {
-				if seedPullRequestReaction(state, params, entry, workerResult, kind, reactionIdentity, log) {
-					seededKinds = append(seededKinds, kind)
-				}
-			}
-		}
-
-		// Seed a pending auto-merge entry when the SCM adapter is configured,
-		// auto-merge is enabled, and the workspace has PR metadata.
-		if params.SCMAdapter != nil && params.AutoMergeReactionConfigured && workerResult.WorkspacePath != "" {
-			if headWatchesAllowed {
-				scm := workspace.ReadSCMMetadata(workerResult.WorkspacePath, log)
-				if scm.PRNumber > 0 && scm.Branch != "" && scm.Owner != "" && scm.Repo != "" {
-					nowMerge := time.Now().UTC()
-					if params.NowFunc != nil {
-						nowMerge = params.NowFunc().UTC()
-					}
-					rkey := ReactionKey(workerResult.IssueID, ReactionKindAutoMerge)
-					if _, exists := state.PendingReactions[rkey]; !exists {
-						seededKinds = append(seededKinds, ReactionKindAutoMerge)
-						state.PendingReactions[rkey] = &PendingReaction{
-							IssueID:     workerResult.IssueID,
-							Identifier:  workerResult.Identifier,
-							DisplayID:   entry.Issue.DisplayID,
-							Attempt:     normalizeAttempt(entry.RetryAttempt) + 1,
-							Kind:        ReactionKindAutoMerge,
-							LastSSHHost: workerResult.SSHHost,
-							CreatedAt:   nowMerge,
-							KindData: &AutoMergeReactionData{
-								PRNumber: scm.PRNumber,
-								Owner:    scm.Owner,
-								Repo:     scm.Repo,
-								Branch:   scm.Branch,
-								SHA:      scm.SHA,
-							},
-							AgentKind:           entry.AgentKind,
-							ConfiguredModel:     entry.ConfiguredModel,
-							RuleName:            entry.RuleName,
-							StageLineage:        entry.StageLineage,
-							RuleSettingsApplied: entry.RuleSettingsApplied,
-							TemplateID:          entry.TemplateID,
-
-							IssueIdentity: reactionIdentity,
-						}
-					}
-				}
-			}
-		}
-
-		// Seed a pending label-review entry when the SCM adapter is
-		// configured, label-review is enabled, and the workspace has PR
-		// metadata. No branch is needed (read-only has no checkout). A
-		// read-only session's own exit never seeds: reactionEnqueueAllowed is
-		// always false for it, since it is excluded from the handoff path and
-		// releases the claim.
-		if params.SCMAdapter != nil && params.LabelReviewReactionConfigured && workerResult.WorkspacePath != "" {
-			if reactionEnqueueAllowed {
-				scm := workspace.ReadSCMMetadata(workerResult.WorkspacePath, log)
-				if scm.PRNumber > 0 && scm.Owner != "" && scm.Repo != "" {
-					nowLabelReview := time.Now().UTC()
-					if params.NowFunc != nil {
-						nowLabelReview = params.NowFunc().UTC()
-					}
-					rkey := ReactionKey(workerResult.IssueID, ReactionKindLabelReview)
-					if _, exists := state.PendingReactions[rkey]; !exists {
-						seededKinds = append(seededKinds, ReactionKindLabelReview)
-						state.PendingReactions[rkey] = &PendingReaction{
-							IssueID:     workerResult.IssueID,
-							Identifier:  workerResult.Identifier,
-							DisplayID:   entry.Issue.DisplayID,
-							Attempt:     normalizeAttempt(entry.RetryAttempt) + 1,
-							Kind:        ReactionKindLabelReview,
-							LastSSHHost: workerResult.SSHHost,
-							CreatedAt:   nowLabelReview,
-							KindData: &LabelReviewReactionData{
-								PRNumber: scm.PRNumber,
-								Owner:    scm.Owner,
-								Repo:     scm.Repo,
-							},
-							AgentKind:           entry.AgentKind,
-							ConfiguredModel:     entry.ConfiguredModel,
-							RuleName:            entry.RuleName,
-							StageLineage:        entry.StageLineage,
-							RuleSettingsApplied: entry.RuleSettingsApplied,
-							TemplateID:          entry.TemplateID,
-
-							IssueIdentity: reactionIdentity,
-						}
-					}
-				}
-			}
-		}
-
-		// Seed a pending label-fix entry when the SCM adapter is configured,
-		// label-fix is enabled, and the workspace has PR metadata with a head
-		// branch (the fix session checks it out). A fix session's own exit
-		// never seeds it; repeatability comes from the reconcile re-enqueue
-		// on dispatch.
-		if params.SCMAdapter != nil && params.LabelFixReactionConfigured && workerResult.WorkspacePath != "" {
-			if reactionEnqueueAllowed {
-				scm := workspace.ReadSCMMetadata(workerResult.WorkspacePath, log)
-				if scm.PRNumber > 0 && scm.Owner != "" && scm.Repo != "" && scm.Branch != "" {
-					nowLabelFix := time.Now().UTC()
-					if params.NowFunc != nil {
-						nowLabelFix = params.NowFunc().UTC()
-					}
-					rkey := ReactionKey(workerResult.IssueID, ReactionKindLabelFix)
-					if _, exists := state.PendingReactions[rkey]; !exists {
-						seededKinds = append(seededKinds, ReactionKindLabelFix)
-						state.PendingReactions[rkey] = &PendingReaction{
-							IssueID:     workerResult.IssueID,
-							Identifier:  workerResult.Identifier,
-							DisplayID:   entry.Issue.DisplayID,
-							Attempt:     normalizeAttempt(entry.RetryAttempt) + 1,
-							Kind:        ReactionKindLabelFix,
-							LastSSHHost: workerResult.SSHHost,
-							CreatedAt:   nowLabelFix,
-							KindData: &LabelFixReactionData{
-								PRNumber: scm.PRNumber,
-								Owner:    scm.Owner,
-								Repo:     scm.Repo,
-								Branch:   scm.Branch,
-							},
-							AgentKind:           entry.AgentKind,
-							ConfiguredModel:     entry.ConfiguredModel,
-							RuleName:            entry.RuleName,
-							StageLineage:        entry.StageLineage,
-							RuleSettingsApplied: entry.RuleSettingsApplied,
-							TemplateID:          entry.TemplateID,
-
-							IssueIdentity: reactionIdentity,
-						}
-					}
-				}
-			}
-		}
-
-		// Seed a pending merge-completion entry when the SCM adapter is
-		// configured, merge-completion is enabled, and the workspace has PR
-		// metadata. No branch is needed (the pass performs no checkout).
-		if params.SCMAdapter != nil && params.MergeCompletionReactionConfigured && workerResult.WorkspacePath != "" {
-			if reactionEnqueueAllowed {
-				scm := workspace.ReadSCMMetadata(workerResult.WorkspacePath, log)
-				if scm.PRNumber > 0 && scm.Owner != "" && scm.Repo != "" {
-					nowMergeCompletion := time.Now().UTC()
-					if params.NowFunc != nil {
-						nowMergeCompletion = params.NowFunc().UTC()
-					}
-					rkey := ReactionKey(workerResult.IssueID, ReactionKindMergeCompletion)
-					if _, exists := state.PendingReactions[rkey]; !exists {
-						seededKinds = append(seededKinds, ReactionKindMergeCompletion)
-						state.PendingReactions[rkey] = &PendingReaction{
-							IssueID:     workerResult.IssueID,
-							Identifier:  workerResult.Identifier,
-							DisplayID:   entry.Issue.DisplayID,
-							Attempt:     normalizeAttempt(entry.RetryAttempt) + 1,
-							Kind:        ReactionKindMergeCompletion,
-							LastSSHHost: workerResult.SSHHost,
-							CreatedAt:   nowMergeCompletion,
-							KindData: &MergeCompletionReactionData{
-								PRNumber: scm.PRNumber,
-								Owner:    scm.Owner,
-								Repo:     scm.Repo,
-							},
-							AgentKind:           entry.AgentKind,
-							ConfiguredModel:     entry.ConfiguredModel,
-							RuleName:            entry.RuleName,
-							StageLineage:        entry.StageLineage,
-							RuleSettingsApplied: entry.RuleSettingsApplied,
-							TemplateID:          entry.TemplateID,
-
-							IssueIdentity: reactionIdentity,
-						}
-					}
-				}
+		for _, kind := range watchedKinds {
+			if reactionKinds[kind].watch.after.includes(reactionEnqueueAllowed, reactionExit, holding) &&
+				seedPullRequestReaction(state, params, entry, workerResult, kind, reactionIdentity, log) {
+				seededKinds = append(seededKinds, kind)
 			}
 		}
 
@@ -1298,6 +1203,10 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 
 	default: // WorkerExitError and any unknown kind
 		classification := classifyWorkerError(workerResult.Error)
+		agentErr, isAgentErr := errors.AsType[*domain.AgentError](workerResult.Error)
+		if params.ReleaseHeld && isAgentErr && agentErr.Kind.LaunchFailure() {
+			classification = domain.RetryClassification{Backoff: domain.BackoffNone}
+		}
 		var usageHold UsageLimitHold
 		if usageWaits {
 			key := UsageLimitHoldKey{AgentKind: entry.AgentKind, ModelOnly: usageLimit.ModelOnly}
@@ -1378,10 +1287,13 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 			log.Error("worker run failed, non-retryable, releasing claim",
 				slog.Any("error", workerResult.Error),
 			)
-			agentErr, isAgentErr := errors.AsType[*domain.AgentError](workerResult.Error)
-			if isAgentErr && agentErr.Kind == domain.ErrTurnTokenLimit &&
-				dispatchPostureForReactionKind(entry.ReactionKind).DrivesIssueState() &&
-				!terminal {
+			var parkReason string
+			if isAgentErr && dispatchPostureForReactionKind(entry.ReactionKind).DrivesIssueState() && !terminal &&
+				// A refused fix only uses up a try; a token limit would stop the next one too.
+				(entry.ReactionKind == "" || agentErr.Kind == domain.ErrTurnTokenLimit) {
+				parkReason = parkReasons[agentErr.Kind]
+			}
+			if parkReason != "" {
 				parkIssue(state, parkIssueParams{
 					IssueID:        workerResult.IssueID,
 					Identifier:     workerResult.Identifier,
@@ -1389,7 +1301,7 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 					IssueIdentity:  issueIdentityOf(entry.Issue),
 					Run:            followedRun,
 					ObservedState:  observation,
-					Reason:         parkReasonTokenLimit,
+					Reason:         parkReason,
 					Label:          params.HandoffParkingLabel,
 					Store:          params.Store,
 					TrackerAdapter: params.TrackerAdapter,
@@ -1422,6 +1334,18 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 
 	if !hopMade {
 		restoreReaction(ctx, state, params, entry, workerResult, blockedSoftStop, terminal, now, log)
+	}
+
+	keepHeldPush(ctx, state, params.Store, entry, workerResult, left, log)
+	if workerResult.ExitKind == WorkerExitNormal {
+		ops := exitHoldOps(ctx, state, params, workerResult.IssueID, metrics, now, log)
+		ops.settleHeldExit(held, drivesIssue && !issueIsActive)
+	}
+	if startedHold != nil {
+		publishHandoffHeld(ctx, state, params.Router, startedHold, holdLimit(params.CIFeedback.HoldTimeoutMS), log)
+	}
+	if held.kind == exitHeld && handoffHeld(state, workerResult.IssueID) {
+		endStandingCIEscalation(ctx, state, params.Store, workerResult.IssueID, log)
 	}
 
 	deleteLivePass(ctx, params.Store, workerResult.IssueID, storage.LivePassRunning, log)
@@ -1498,8 +1422,8 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 }
 
 // seedPullRequestReaction reports whether it seeded a watch. A pending entry
-// stays, so that its debounce survives, except a CI one: its replacement is
-// due at once, with a full window and this run's data.
+// stays, so that its debounce survives, unless its kind replaces it: the
+// replacement is due at once, with a full window and this run's data.
 func seedPullRequestReaction(
 	state *State,
 	params HandleWorkerExitParams,
@@ -1509,37 +1433,47 @@ func seedPullRequestReaction(
 	identity IssueIdentity,
 	log *slog.Logger,
 ) bool {
-	// Each kind gates on its own flag, because any other SCM-backed reaction
-	// would otherwise seed a review entry whose zero-valued config escalates
-	// the first actionable comment.
-	var configured bool
-	switch kind {
-	case ReactionKindCI:
-		configured = params.CIProvider != nil
-	case ReactionKindReview:
-		configured = params.ReviewReactionConfigured
-	case ReactionKindBotReview:
-		configured = params.BotReviewReactionConfigured
-	case ReactionKindMergeConflict:
-		configured = params.MergeConflictReactionConfigured
-	}
-	if !configured || params.SCMAdapter == nil {
+	if params.SCMAdapter == nil {
 		return false
+	}
+	rule := reactionKinds[kind].watch
+
+	now := time.Now().UTC()
+	if params.NowFunc != nil {
+		now = params.NowFunc().UTC()
+	}
+	run := PendingReaction{
+		IssueID:             workerResult.IssueID,
+		Identifier:          workerResult.Identifier,
+		DisplayID:           entry.Issue.DisplayID,
+		Attempt:             normalizeAttempt(entry.RetryAttempt) + 1,
+		LastSSHHost:         workerResult.SSHHost,
+		CreatedAt:           now,
+		AgentKind:           entry.AgentKind,
+		ConfiguredModel:     entry.ConfiguredModel,
+		RuleName:            entry.RuleName,
+		StageLineage:        entry.StageLineage,
+		RuleSettingsApplied: entry.RuleSettingsApplied,
+		TemplateID:          entry.TemplateID,
+
+		IssueIdentity: identity,
 	}
 
 	var scm domain.SCMMetadata
-	if workerResult.WorkspacePath != "" {
-		scm = workspace.ReadSCMMetadata(workerResult.WorkspacePath, log)
-	}
-	pr := pullRequestRef{Number: scm.PRNumber, Owner: scm.Owner, Repo: scm.Repo, Branch: scm.Branch, HeadSHA: scm.SHA}
-	if !canBeWatched(pr) && kind == entry.ReactionKind {
-		// A run cancelled in preparation reports no workspace, and a hook can
-		// write no pull request number.
-		target := entry.Continuation
-		pr = pullRequestRef{Number: target.PRNumber, Owner: target.Owner, Repo: target.Repo, Branch: target.Branch}
-	}
-	if !canBeWatched(pr) {
-		if kind == ReactionKindCI && scm.Branch != "" {
+	seeded := buildWatch(kind, params.watchSources(), func() pullRequestRef {
+		scm = exitSCMMetadata(workerResult, log)
+		pr := metadataPullRequest(scm)
+		pr.HeadSHA = scm.SHA
+		if !canBeWatched(pr) && kind == entry.ReactionKind && rule.target == fallsBackToTarget {
+			// A run cancelled in preparation reports no workspace, and a hook
+			// can write no pull request number.
+			target := entry.Continuation
+			pr = pullRequestRef{Number: target.PRNumber, Owner: target.Owner, Repo: target.Repo, Branch: target.Branch}
+		}
+		return pr
+	}, run)
+	if seeded == nil {
+		if rule.note == notesMissing && scm.Branch != "" {
 			log.Debug("ci watch not seeded: workspace metadata missing pull request identity",
 				slog.Int("pr_number", scm.PRNumber),
 				slog.String("owner", scm.Owner),
@@ -1551,43 +1485,8 @@ func seedPullRequestReaction(
 
 	rkey := ReactionKey(workerResult.IssueID, kind)
 	pending, exists := state.PendingReactions[rkey]
-	if exists && kind != ReactionKindCI {
+	if exists && rule.pending == keepsPending {
 		return false
-	}
-
-	var kindData any
-	switch kind {
-	case ReactionKindCI:
-		kindData = &CIReactionData{PRNumber: pr.Number, Owner: pr.Owner, Repo: pr.Repo, Branch: pr.Branch, SHA: pr.HeadSHA}
-	case ReactionKindReview:
-		kindData = &ReviewReactionData{PRNumber: pr.Number, Owner: pr.Owner, Repo: pr.Repo, Branch: pr.Branch, SHA: pr.HeadSHA}
-	case ReactionKindBotReview:
-		kindData = &BotReviewReactionData{PRNumber: pr.Number, Owner: pr.Owner, Repo: pr.Repo, Branch: pr.Branch, SHA: pr.HeadSHA}
-	case ReactionKindMergeConflict:
-		kindData = &MergeConflictReactionData{PRNumber: pr.Number, Owner: pr.Owner, Repo: pr.Repo, Branch: pr.Branch, SHA: pr.HeadSHA}
-	}
-
-	createdAt := time.Now().UTC()
-	if params.NowFunc != nil {
-		createdAt = params.NowFunc().UTC()
-	}
-	seeded := &PendingReaction{
-		IssueID:             workerResult.IssueID,
-		Identifier:          workerResult.Identifier,
-		DisplayID:           entry.Issue.DisplayID,
-		Attempt:             normalizeAttempt(entry.RetryAttempt) + 1,
-		Kind:                kind,
-		LastSSHHost:         workerResult.SSHHost,
-		CreatedAt:           createdAt,
-		KindData:            kindData,
-		AgentKind:           entry.AgentKind,
-		ConfiguredModel:     entry.ConfiguredModel,
-		RuleName:            entry.RuleName,
-		StageLineage:        entry.StageLineage,
-		RuleSettingsApplied: entry.RuleSettingsApplied,
-		TemplateID:          entry.TemplateID,
-
-		IssueIdentity: identity,
 	}
 	carryEscalation(seeded, pending)
 	if exists {

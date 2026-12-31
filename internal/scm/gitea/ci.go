@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/sortie-ai/sortie/internal/domain"
@@ -23,6 +25,8 @@ func init() {
 
 // Compile-time interface satisfaction check.
 var _ domain.CIStatusProvider = (*GiteaCIProvider)(nil)
+
+const repositoryScope = "read:repository"
 
 // scmMaxPages caps the number of pages fetched for a single combined-status
 // walk, whether the reader is the CI provider or the source-control merge
@@ -102,7 +106,7 @@ func NewGiteaCIProvider(maxLogLines int, adapterConfig map[string]any) (domain.C
 
 // FetchCIStatus returns the aggregate CI status for the given git ref by reading
 // every page of Gitea's combined commit status and normalizing it to a
-// [domain.CIResult].
+// [domain.CIResult]. Statuses whose context is named by ignore are left out.
 //
 // The owner, repo and ref are percent-encoded into
 // GET /repos/{owner}/{repo}/commits/{ref}/status
@@ -112,7 +116,70 @@ func NewGiteaCIProvider(maxLogLines int, adapterConfig map[string]any) (domain.C
 // when the ref has no statuses. A failure maps to a [*domain.CIError]; a
 // context cancellation or deadline error is returned without conversion to one,
 // so a caller can still match it with [errors.Is].
-func (p *GiteaCIProvider) FetchCIStatus(ctx context.Context, owner, repo, ref string) (domain.CIResult, error) {
+func (p *GiteaCIProvider) FetchCIStatus(ctx context.Context, owner, repo, ref string, ignore ...string) (domain.CIResult, error) {
+	statuses, err := p.fetchStatuses(ctx, owner, repo, ref)
+	if err != nil {
+		return domain.CIResult{}, scmcore.ToCIError(err)
+	}
+	statuses, _ = scmcore.SplitIgnored(statuses, ignore, statusContext)
+
+	runs := giteaCheckRuns(statuses)
+	status := scmcore.AggregateCIStatus(runs)
+
+	var logExcerpt string
+	if status == domain.CIStatusFailing {
+		logExcerpt = buildLogExcerpt(statuses, p.maxLogLines)
+	}
+
+	return domain.CIResult{
+		Status:       status,
+		CheckRuns:    runs,
+		LogExcerpt:   logExcerpt,
+		FailingCount: scmcore.FailingCount(runs),
+		Ref:          ref,
+	}, nil
+}
+
+// FetchPullRequestChecks returns the head commit's statuses as checks.
+// RequiredUnread covers an unreadable base branch and any glob syntax beyond
+// "*" and "?". Errors are [*domain.CIError], except context errors.
+func (p *GiteaCIProvider) FetchPullRequestChecks(ctx context.Context, query domain.PullRequestChecksQuery) (domain.PullRequestChecks, error) {
+	statuses, err := p.fetchStatuses(ctx, query.Owner, query.Repo, query.HeadSHA)
+	if err != nil {
+		return domain.PullRequestChecks{}, scmcore.ToCIError(scmcore.NamePermission(err, repositoryScope))
+	}
+	contexts, unread, err := scmcore.ReadRequiredList(query.BaseBranch, func() ([]string, error) {
+		return p.fetchRequiredContexts(ctx, query.Owner, query.Repo, query.BaseBranch)
+	})
+	if err != nil {
+		return domain.PullRequestChecks{}, scmcore.ToCIError(err)
+	}
+
+	// An ignored context stays for AssembleChecks, so its syntax cannot mark the list unread.
+	supported := slices.DeleteFunc(slices.Clone(contexts), func(glob string) bool {
+		return strings.ContainsAny(glob, `[]{}\`) && !slices.Contains(query.Ignore, glob)
+	})
+
+	runs := giteaCheckRuns(statuses)
+	reported := make([]scmcore.ReportedCheck[giteaCommitState], len(statuses))
+	for i := range statuses {
+		reported[i] = scmcore.ReportedCheck[giteaCommitState]{CheckRun: runs[i], Source: statuses[i]}
+	}
+	checks, kept, _ := scmcore.AssembleChecks(query, reported, supported, matchesContextGlob)
+	checks.RequiredUnread = unread || len(supported) < len(contexts)
+
+	for _, i := range scmcore.LogCandidates(checks.Result.CheckRuns) {
+		if excerpt := buildLogExcerpt(kept[i:i+1], p.maxLogLines); excerpt != "" {
+			checks.Result.LogExcerpt = excerpt
+			break
+		}
+	}
+	return checks, nil
+}
+
+// fetchStatuses leaves a failure for the caller to convert with
+// [scmcore.ToCIError].
+func (p *GiteaCIProvider) fetchStatuses(ctx context.Context, owner, repo, ref string) ([]giteaCommitState, error) {
 	path := fmt.Sprintf("/repos/%s/%s/commits/%s/status",
 		url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(ref))
 
@@ -131,11 +198,43 @@ func (p *GiteaCIProvider) FetchCIStatus(ctx context.Context, owner, repo, ref st
 	statuses, err := paginator.All(ctx)
 	if err != nil {
 		if ciErr, ok := errors.AsType[*domain.CIError](err); ok {
-			return domain.CIResult{}, ciErr
+			return nil, ciErr
 		}
-		return domain.CIResult{}, scmcore.ToCIError(fmt.Errorf("fetching ci status for ref %q: %w", ref, err))
+		return nil, fmt.Errorf("fetching ci status for ref %q: %w", ref, err)
+	}
+	return statuses, nil
+}
+
+func (p *GiteaCIProvider) fetchRequiredContexts(ctx context.Context, owner, repo, branch string) ([]string, error) {
+	body, _, err := p.client.Get(ctx, branchPath(owner, repo, branch), nil)
+	if err != nil {
+		return nil, err
 	}
 
+	var protected giteaBranch
+	if jsonErr := json.Unmarshal(body, &protected); jsonErr != nil {
+		return nil, &domain.CIError{
+			Kind:    domain.ErrCIPayload,
+			Message: "failed to parse branch response",
+			Err:     jsonErr,
+		}
+	}
+	if !protected.EnableStatusCheck {
+		return nil, nil
+	}
+	return protected.StatusCheckContexts, nil
+}
+
+// matchesContextGlob reports whether context matches the required pattern
+// glob, in which "*" matches any characters, "/" included, and "?" matches one.
+func matchesContextGlob(glob, context string) bool {
+	wildcards := strings.NewReplacer(`\*`, `.*`, `\?`, `.`)
+	return regexp.MustCompile("^" + wildcards.Replace(regexp.QuoteMeta(glob)) + "$").MatchString(context)
+}
+
+func statusContext(s giteaCommitState) string { return s.Context }
+
+func giteaCheckRuns(statuses []giteaCommitState) []domain.CheckRun {
 	runs := make([]domain.CheckRun, len(statuses))
 	for i, s := range statuses {
 		runs[i] = domain.CheckRun{
@@ -145,21 +244,7 @@ func (p *GiteaCIProvider) FetchCIStatus(ctx context.Context, owner, repo, ref st
 			DetailsURL: s.TargetURL,
 		}
 	}
-
-	status := scmcore.AggregateCIStatus(runs)
-
-	var logExcerpt string
-	if status == domain.CIStatusFailing {
-		logExcerpt = buildLogExcerpt(statuses, p.maxLogLines)
-	}
-
-	return domain.CIResult{
-		Status:       status,
-		CheckRuns:    runs,
-		LogExcerpt:   logExcerpt,
-		FailingCount: scmcore.FailingCount(runs),
-		Ref:          ref,
-	}, nil
+	return runs
 }
 
 // decodeGiteaCombinedStatusForCI decodes one page of the combined-status
@@ -184,7 +269,7 @@ func decodeGiteaCombinedStatusForCI(body []byte) ([]giteaCommitState, error) {
 // defer to in progress rather than counting as passing.
 func mapRunStatus(status string) domain.CheckRunStatus {
 	switch strings.ToLower(status) {
-	case "success", "failure", "error", "warning":
+	case "success", "failure", "error", "warning", "skipped":
 		return domain.CheckRunStatusCompleted
 	default:
 		return domain.CheckRunStatusInProgress
@@ -202,6 +287,8 @@ func mapConclusion(status string) domain.CheckConclusion {
 		return domain.CheckConclusionFailure
 	case "warning":
 		return domain.CheckConclusionNeutral
+	case "skipped":
+		return domain.CheckConclusionSkipped
 	default:
 		return domain.CheckConclusionPending
 	}

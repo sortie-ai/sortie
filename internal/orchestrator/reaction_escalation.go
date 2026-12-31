@@ -24,6 +24,7 @@ type escalationRecordStore interface {
 type ReactionEscalationRestoreStore interface {
 	storage.ReactionEscalationStore
 	storage.RunHistoryStore
+	storage.IssueOutcomeStore
 }
 
 // ReactionEscalationRestoreResult reports outcome counts from a single
@@ -122,6 +123,7 @@ func endEscalation(ctx context.Context, store escalationRecordStore, pending *Pe
 	pending.EscalatedAt = time.Time{}
 	pending.EscalationTrigger = ""
 	pending.EscalationSubject = ""
+	pending.HandoffEndReason, pending.HandoffEndText = "", ""
 	pending.NoStateObserved = false
 	pending.escalationUnsaved = false
 	pending.resumeAfterRestart = false
@@ -164,6 +166,7 @@ func carryEscalation(seeded, previous *PendingReaction) {
 	seeded.EscalatedAt = previous.EscalatedAt
 	seeded.EscalationTrigger = previous.EscalationTrigger
 	seeded.EscalationSubject = previous.EscalationSubject
+	seeded.HandoffEndReason, seeded.HandoffEndText = previous.HandoffEndReason, previous.HandoffEndText
 	seeded.escalationUnsaved = previous.escalationUnsaved
 }
 
@@ -276,6 +279,47 @@ func judgeCommentEscalation(
 	return commentEscalationEnded
 }
 
+type issuePlace int
+
+const (
+	placeUnknown issuePlace = iota
+	placeSame
+	placeFinished
+	placeMoved
+)
+
+// Pass listed as "" where a listing proves nothing; only the expected state costs
+// no tracker call. No state is placeMoved only once every noState mark saw one.
+func readIssuePlace(ctx context.Context, tracker domain.TrackerAdapter, issueID, listed, expected string, terminal []string, noState ...*bool) (issuePlace, domain.Issue, error) {
+	issue := domain.Issue{State: listed}
+	if listed == "" || !strings.EqualFold(listed, expected) {
+		var err error
+		if issue, err = tracker.FetchIssueByID(ctx, issueID); err != nil {
+			return placeUnknown, domain.Issue{}, err
+		}
+	}
+	if issue.State == "" {
+		confirmed := len(noState) > 0
+		for _, mark := range noState {
+			confirmed = confirmNoState(mark) && confirmed
+		}
+		if confirmed {
+			return placeMoved, issue, nil
+		}
+		return placeUnknown, issue, nil
+	}
+	for _, mark := range noState {
+		*mark = false
+	}
+	switch {
+	case isTerminalState(issue.State, terminal):
+		return placeFinished, issue, nil
+	case strings.EqualFold(issue.State, expected):
+		return placeSame, issue, nil
+	}
+	return placeMoved, issue, nil
+}
+
 // endOutsideHandoff ends every standing escalation of an issue that the
 // tracker reads outside the handoff state while Sortie does not drive it,
 // and drops each escalated entry with its counter. listed is the state a
@@ -303,40 +347,29 @@ func endOutsideHandoff(
 		return
 	}
 
-	if listed != "" {
-		clearEscalatedNoState(escalated)
-		if strings.EqualFold(listed, handoff) {
-			return
+	noState := make([]*bool, 0, len(escalated))
+	for _, entry := range escalated {
+		// A listing that shows any state restarts the no-state count, even
+		// when the direct read that follows shows none.
+		if listed != "" {
+			entry.NoStateObserved = false
 		}
+		noState = append(noState, &entry.NoStateObserved)
 	}
 	if issueIsDriven(state, issueID) {
 		return
 	}
 
 	log = logging.WithIssue(log, issueID, escalated[0].Identifier)
-	read, err := tracker.FetchIssueByID(ctx, issueID)
+	place, read, err := readIssuePlace(ctx, tracker, issueID, listed, handoff, terminal, noState...)
 	if err != nil {
 		log.Warn("tracker read for an escalated issue failed, keeping escalations",
 			slog.Any("error", err),
 		)
 		return
 	}
-
-	if read.State == "" {
-		confirmed := true
-		for _, entry := range escalated {
-			if !confirmNoState(&entry.NoStateObserved) {
-				confirmed = false
-			}
-		}
-		if !confirmed {
-			return
-		}
-	} else {
-		clearEscalatedNoState(escalated)
-		if strings.EqualFold(read.State, handoff) || isTerminalState(read.State, terminal) {
-			return
-		}
+	if place != placeMoved {
+		return
 	}
 
 	for _, entry := range escalated {
@@ -355,26 +388,21 @@ func endOutsideHandoff(
 	}
 }
 
-func clearEscalatedNoState(escalated []*PendingReaction) {
-	for _, entry := range escalated {
-		entry.NoStateObserved = false
-	}
-}
-
 // issueIsDriven reports whether Sortie runs, retries, holds, or parks the
-// issue, so a tracker reading of it is Sortie's own work and not a person's.
+// issue, or holds its handoff, so a tracker reading of it is Sortie's own work
+// and not a person's.
 func issueIsDriven(state *State, issueID string) bool {
+	if heldBySortie(state, issueID) {
+		return true
+	}
 	if _, running := state.Running[issueID]; running {
 		return true
 	}
 	if _, retrying := state.RetryAttempts[issueID]; retrying {
 		return true
 	}
-	if _, claimed := state.Claimed[issueID]; claimed {
-		return true
-	}
-	_, parked := state.Parked[issueID]
-	return parked
+	_, claimed := state.Claimed[issueID]
+	return claimed
 }
 
 // RestoreReactionEscalations gives the entries rebuilt at startup the
@@ -415,6 +443,11 @@ func RestoreReactionEscalations(
 	runs := make(map[string]storage.RunHistory, len(runRows))
 	for _, run := range runRows {
 		runs[run.IssueID] = run
+	}
+
+	outcomes, err := store.IssueOutcomes(ctx, ciEscalationIssues(records))
+	if err != nil {
+		return ReactionEscalationRestoreResult{}, err
 	}
 
 	log := params.Logger
@@ -461,11 +494,34 @@ func RestoreReactionEscalations(
 		switch rec.Kind {
 		case ReactionKindCI, ReactionKindMergeConflict:
 			entry.HeadRecordedAt = entry.EscalatedAt
+			if rec.Kind == ReactionKindCI {
+				restoreHandoffEnd(entry, outcomes[rec.IssueID])
+			}
 		case ReactionKindMergeCompletion:
 			entry.resumeAfterRestart = true
 		}
 	}
 	return result, nil
+}
+
+func ciEscalationIssues(records []storage.ReactionEscalation) []string {
+	var issueIDs []string
+	for _, rec := range records {
+		if rec.Kind == ReactionKindCI && rec.EscalatedAt != nil {
+			issueIDs = append(issueIDs, rec.IssueID)
+		}
+	}
+	return issueIDs
+}
+
+// The escalation and the outcome of one hold's end agree to the second.
+func restoreHandoffEnd(entry *PendingReaction, outcome storage.IssueOutcome) {
+	observedAt, err := time.Parse(time.RFC3339, outcome.ObservedAt)
+	if err != nil || outcome.ChecksReason == "" || observedAt.Unix() != entry.EscalatedAt.Unix() {
+		return
+	}
+	entry.HandoffEndReason = HandoffHoldReason(outcome.ChecksReason)
+	entry.HandoffEndText = outcome.ChecksText
 }
 
 func endRestoredRecord(ctx context.Context, store ReactionEscalationRestoreStore, rec storage.ReactionEscalation, log *slog.Logger) {

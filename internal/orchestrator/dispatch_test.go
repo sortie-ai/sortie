@@ -178,232 +178,7 @@ func TestSortForDispatch(t *testing.T) {
 	}
 }
 
-func TestShouldDispatch(t *testing.T) {
-	t.Parallel()
-
-	active := []string{"To Do", "In Progress"}
-	terminal := []string{"Done", "Closed"}
-
-	baseIssue := domain.Issue{
-		ID:         "1",
-		Identifier: "TEST-1",
-		Title:      "Test issue",
-		State:      "To Do",
-	}
-
-	tests := []struct {
-		name           string
-		issue          domain.Issue
-		activeStates   []string
-		terminalStates []string
-		setupState     func(*State)
-		want           bool
-	}{
-		{
-			name:           "missing ID",
-			issue:          domain.Issue{ID: "", Identifier: "X-1", Title: "T", State: "To Do"},
-			activeStates:   active,
-			terminalStates: terminal,
-			want:           false,
-		},
-		{
-			name:           "missing identifier",
-			issue:          domain.Issue{ID: "1", Identifier: "", Title: "T", State: "To Do"},
-			activeStates:   active,
-			terminalStates: terminal,
-			want:           false,
-		},
-		{
-			name:           "missing title",
-			issue:          domain.Issue{ID: "1", Identifier: "X-1", Title: "", State: "To Do"},
-			activeStates:   active,
-			terminalStates: terminal,
-			want:           false,
-		},
-		{
-			name:           "missing state",
-			issue:          domain.Issue{ID: "1", Identifier: "X-1", Title: "T", State: ""},
-			activeStates:   active,
-			terminalStates: terminal,
-			want:           false,
-		},
-		{
-			name:           "state not in active states",
-			issue:          domain.Issue{ID: "1", Identifier: "X-1", Title: "T", State: "Backlog"},
-			activeStates:   active,
-			terminalStates: terminal,
-			want:           false,
-		},
-		{
-			name:           "state in terminal set even if also in active set",
-			issue:          domain.Issue{ID: "1", Identifier: "X-1", Title: "T", State: "Done"},
-			activeStates:   []string{"Done"},
-			terminalStates: []string{"Done"},
-			want:           false,
-		},
-		{
-			name:           "case-insensitive state matching",
-			issue:          domain.Issue{ID: "1", Identifier: "X-1", Title: "T", State: "to do"},
-			activeStates:   []string{"To Do"},
-			terminalStates: []string{"Done"},
-			want:           true,
-		},
-		{
-			name:           "already running",
-			issue:          baseIssue,
-			activeStates:   active,
-			terminalStates: terminal,
-			setupState: func(s *State) {
-				s.Running["1"] = &RunningEntry{Issue: baseIssue}
-			},
-			want: false,
-		},
-		{
-			name:           "already claimed but not running",
-			issue:          baseIssue,
-			activeStates:   active,
-			terminalStates: terminal,
-			setupState: func(s *State) {
-				s.Claimed["1"] = struct{}{}
-			},
-			want: false,
-		},
-		{
-			name: "blocker with empty state blocks dispatch",
-			issue: domain.Issue{
-				ID: "1", Identifier: "X-1", Title: "T", State: "To Do",
-				BlockedBy: []domain.BlockerRef{{ID: "2", State: ""}},
-			},
-			activeStates:   active,
-			terminalStates: terminal,
-			want:           false,
-		},
-		{
-			name: "blocker with active non-terminal state blocks dispatch",
-			issue: domain.Issue{
-				ID: "1", Identifier: "X-1", Title: "T", State: "To Do",
-				BlockedBy: []domain.BlockerRef{{ID: "2", State: "In Progress"}},
-			},
-			activeStates:   active,
-			terminalStates: terminal,
-			want:           false,
-		},
-		{
-			name: "blocker with terminal state allows dispatch",
-			issue: domain.Issue{
-				ID: "1", Identifier: "X-1", Title: "T", State: "To Do",
-				BlockedBy: []domain.BlockerRef{{ID: "2", State: "Done"}},
-			},
-			activeStates:   active,
-			terminalStates: terminal,
-			want:           true,
-		},
-		{
-			name: "multiple blockers one non-terminal blocks dispatch",
-			issue: domain.Issue{
-				ID: "1", Identifier: "X-1", Title: "T", State: "To Do",
-				BlockedBy: []domain.BlockerRef{
-					{ID: "2", State: "Done"},
-					{ID: "3", State: "In Progress"},
-				},
-			},
-			activeStates:   active,
-			terminalStates: terminal,
-			want:           false,
-		},
-		{
-			name: "no blockers allows dispatch",
-			issue: domain.Issue{
-				ID: "1", Identifier: "X-1", Title: "T", State: "To Do",
-				BlockedBy: []domain.BlockerRef{},
-			},
-			activeStates:   active,
-			terminalStates: terminal,
-			want:           true,
-		},
-		{
-			name:           "fully eligible issue",
-			issue:          baseIssue,
-			activeStates:   active,
-			terminalStates: terminal,
-			want:           true,
-		},
-		{
-			name:           "multiple active states second state eligible",
-			issue:          domain.Issue{ID: "1", Identifier: "X-1", Title: "T", State: "In Progress"},
-			activeStates:   []string{"To Do", "In Progress"},
-			terminalStates: []string{"Done"},
-			want:           true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			s := NewState(1000, 10, 0, nil, AgentTotals{})
-			if tt.setupState != nil {
-				tt.setupState(s)
-			}
-
-			got := ShouldDispatch(tt.issue, s, tt.activeStates, tt.terminalStates)
-			if got != tt.want {
-				t.Errorf("ShouldDispatch(%q) = %t, want %t", tt.issue.Identifier, got, tt.want)
-			}
-		})
-	}
-}
-
-// TestShouldDispatchParkedIssue verifies that both ShouldDispatch and
-// ShouldDispatchWithSets return false for a parked issue that satisfies
-// every other gate, with state.BudgetExhausted empty, matching a
-// deployment where both agent.max_sessions and agent.max_tokens are zero,
-// so the park gate alone, not a budget gate, accounts for the refusal.
-func TestShouldDispatchParkedIssue(t *testing.T) {
-	t.Parallel()
-
-	issue := domain.Issue{ID: "PARK-GATE", Identifier: "PARK-GATE", Title: "T", State: "To Do"}
-	active := []string{"To Do"}
-	terminal := []string{"Done"}
-
-	newParkedState := func() *State {
-		s := NewState(1000, 10, 0, nil, AgentTotals{})
-		s.Parked[issue.ID] = &ParkedEntry{Identifier: issue.Identifier, Reason: parkReasonAgentBlocked}
-		return s
-	}
-
-	t.Run("ShouldDispatch", func(t *testing.T) {
-		t.Parallel()
-
-		s := newParkedState()
-		if len(s.BudgetExhausted) != 0 {
-			t.Fatalf("BudgetExhausted = %v, want empty", s.BudgetExhausted)
-		}
-		if got := ShouldDispatch(issue, s, active, terminal); got {
-			t.Errorf("ShouldDispatch(%q) = %t, want false for a parked issue", issue.Identifier, got)
-		}
-	})
-
-	t.Run("ShouldDispatchWithSets", func(t *testing.T) {
-		t.Parallel()
-
-		s := newParkedState()
-		activeSet := stateSet(active)
-		terminalSet := stateSet(terminal)
-		if len(s.BudgetExhausted) != 0 {
-			t.Fatalf("BudgetExhausted = %v, want empty", s.BudgetExhausted)
-		}
-		if got := ShouldDispatchWithSets(issue, s, activeSet, terminalSet); got {
-			t.Errorf("ShouldDispatchWithSets(%q) = %t, want false for a parked issue", issue.Identifier, got)
-		}
-	})
-}
-
-// TestShouldDispatch_ReopenAfterTerminalRelease verifies that releasing an
-// issue's claim through [releaseIssueRuntimeState] makes it dispatchable
-// again once the tracker reports it back in an active state, and that the
-// same evaluation returns false beforehand while the claim is still held.
-func TestShouldDispatch_ReopenAfterTerminalRelease(t *testing.T) {
+func TestEvaluateCandidate_ReopenAfterTerminalRelease(t *testing.T) {
 	t.Parallel()
 
 	active := []string{"To Do"}
@@ -413,8 +188,8 @@ func TestShouldDispatch_ReopenAfterTerminalRelease(t *testing.T) {
 	state := NewState(1000, 10, 0, nil, AgentTotals{})
 	state.Claimed[issue.ID] = struct{}{}
 
-	if ShouldDispatch(issue, state, active, terminal) {
-		t.Fatal("ShouldDispatch = true while the claim is still held before release; want false")
+	if dispatchable(issue, state, active, terminal) {
+		t.Fatal("dispatchable = true while the claim is still held before release; want false")
 	}
 
 	store := &mockReconcileStore{}
@@ -425,8 +200,8 @@ func TestShouldDispatch_ReopenAfterTerminalRelease(t *testing.T) {
 			len(state.Running), len(state.RetryAttempts), len(state.BudgetExhausted))
 	}
 
-	if !ShouldDispatch(issue, state, active, terminal) {
-		t.Error("ShouldDispatch = false after terminal release and reopen into an active state; want true")
+	if !dispatchable(issue, state, active, terminal) {
+		t.Error("dispatchable = false after terminal release and reopen into an active state; want true")
 	}
 }
 
@@ -1443,7 +1218,7 @@ func TestEvaluateCandidate(t *testing.T) {
 			wantResolverLen: 1,
 		},
 		{
-			name: "nil resolver reproduces today's ShouldDispatchWithSets behavior when blocked",
+			name: "nil resolver reproduces the gate without blocker reads when blocked",
 			issue: domain.Issue{
 				ID: "1", Identifier: "X-1", Title: "T", State: "To Do",
 				BlockedBy: []domain.BlockerRef{{ID: "b", State: "To Do"}},
@@ -1453,7 +1228,7 @@ func TestEvaluateCandidate(t *testing.T) {
 			wantReason:   SkipBlockedBy,
 		},
 		{
-			name:         "nil resolver reproduces today's ShouldDispatchWithSets behavior when eligible",
+			name:         "nil resolver reproduces the gate without blocker reads when eligible",
 			issue:        domain.Issue{ID: "1", Identifier: "X-1", Title: "T", State: "To Do"},
 			resolver:     nil,
 			wantDispatch: true,
@@ -1495,49 +1270,8 @@ func TestEvaluateCandidate(t *testing.T) {
 	}
 }
 
-// TestEvaluateCandidate_ParityWithShouldDispatchWithSets pins that for
-// an issue whose blockers are already resolved, EvaluateCandidate's
-// dispatch decision agrees with the independent ShouldDispatchWithSets
-// oracle. Both predicates are exercised over the same table so a
-// divergence in either fails the test.
-func TestEvaluateCandidate_ParityWithShouldDispatchWithSets(t *testing.T) {
-	t.Parallel()
-
-	active := []string{"To Do"}
-	terminal := []string{"Done"}
-	activeSet := stateSet(active)
-	terminalSet := stateSet(terminal)
-
-	issues := []domain.Issue{
-		{ID: "1", Identifier: "X-1", Title: "T", State: "To Do"},
-		{ID: "2", Identifier: "X-2", Title: "T", State: "Backlog"},
-		{
-			ID: "3", Identifier: "X-3", Title: "T", State: "To Do",
-			BlockedBy: []domain.BlockerRef{{ID: "b", State: "To Do"}},
-		},
-		{
-			ID: "4", Identifier: "X-4", Title: "T", State: "To Do",
-			BlockedBy: []domain.BlockerRef{{ID: "b", State: "Done"}},
-		},
-		{ID: "", Identifier: "X-5", Title: "T", State: "To Do"},
-	}
-
-	for _, issue := range issues {
-		t.Run(issue.Identifier, func(t *testing.T) {
-			t.Parallel()
-
-			s := NewState(1000, 10, 0, nil, AgentTotals{})
-			pass := &TickResolution{}
-
-			decision := EvaluateCandidate(context.Background(), issue, s, activeSet, terminalSet, nil, pass)
-			want := ShouldDispatchWithSets(issue, s, activeSet, terminalSet)
-
-			if decision.Dispatch != want {
-				t.Errorf("EvaluateCandidate(%q).Dispatch = %t, ShouldDispatchWithSets(%q) = %t, want equal",
-					issue.Identifier, decision.Dispatch, issue.Identifier, want)
-			}
-		})
-	}
+func dispatchable(issue domain.Issue, state *State, active, terminal []string) bool {
+	return EvaluateCandidate(context.Background(), issue, state, stateSet(active), stateSet(terminal), nil, &TickResolution{}).Dispatch
 }
 
 func TestClassifyBlockerFailureClass(t *testing.T) {

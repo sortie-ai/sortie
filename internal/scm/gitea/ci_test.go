@@ -862,3 +862,78 @@ func TestNewGiteaCIProvider_EmptyEndpointMessageIsPinned(t *testing.T) {
 		t.Errorf("NewGiteaCIProvider(missing endpoint) message = %q, want %q", ce.Message, want)
 	}
 }
+
+func TestSkippedStatusIsFinished(t *testing.T) {
+	t.Parallel()
+
+	const headSHA = "sha-clean-001"
+	pr := loadFixture(t, "pr_clean.json")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/repos/" + testOwner + "/" + testRepo + "/pulls/6":
+			_, _ = w.Write(pr)
+		case "/api/v1/repos/" + testOwner + "/" + testRepo + "/commits/" + headSHA + "/status":
+			_, _ = w.Write([]byte(`{"statuses":[{"context":"test","status":"success"},{"context":"deploy","status":"skipped"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	result, err := mustCIProvider(t, srv.URL, 0).FetchCIStatus(t.Context(), testOwner, testRepo, headSHA)
+	if err != nil {
+		t.Fatalf("FetchCIStatus(%q): %v", headSHA, err)
+	}
+	gate, err := mustSCMAdapter(t, srv.URL).GetCIStatus(t.Context(), 6, testOwner, testRepo)
+	if err != nil {
+		t.Fatalf("GetCIStatus(6): %v", err)
+	}
+
+	if result.Status != domain.CIStatusPassing {
+		t.Errorf("FetchCIStatus(%q).Status = %q, want %q", headSHA, result.Status, domain.CIStatusPassing)
+	}
+	want := domain.CheckRun{Name: "deploy", Status: domain.CheckRunStatusCompleted, Conclusion: domain.CheckConclusionSkipped}
+	if len(result.CheckRuns) != 2 || result.CheckRuns[1] != want {
+		t.Errorf("FetchCIStatus(%q).CheckRuns = %+v, want the second to be %+v", headSHA, result.CheckRuns, want)
+	}
+	if gate != "success" {
+		t.Errorf("GetCIStatus(6) = %q, want %q", gate, "success")
+	}
+}
+
+func TestFetchPullRequestChecks_Permission(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name           string
+		status         int
+		wantPermission string
+	}{
+		{name: "a refused read names the scope", status: http.StatusForbidden, wantPermission: "read:repository"},
+		{name: "an expired token names none", status: http.StatusUnauthorized},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+			}))
+			defer srv.Close()
+
+			_, err := mustCIProvider(t, srv.URL, 0).FetchPullRequestChecks(t.Context(), domain.PullRequestChecksQuery{
+				Owner: testOwner, Repo: testRepo, HeadSHA: "sha-clean-001",
+			})
+
+			ciErr, ok := errors.AsType[*domain.CIError](err)
+			if !ok {
+				t.Fatalf("FetchPullRequestChecks() on %d = %v, want *domain.CIError", tt.status, err)
+			}
+			if ciErr.Permission != tt.wantPermission {
+				t.Errorf("FetchPullRequestChecks() on %d Permission = %q, want %q", tt.status, ciErr.Permission, tt.wantPermission)
+			}
+		})
+	}
+}

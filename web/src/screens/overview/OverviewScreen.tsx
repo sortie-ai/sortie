@@ -71,6 +71,15 @@ function endedEmpty(view: OverviewView): EndedEmpty {
   return "none";
 }
 
+// Never sorted: the served order already puts critical items first, then the oldest.
+function groupByHeading(items: readonly AttentionItemResponse[]): AttentionItemResponse[][] {
+  const groups = new Map<string, AttentionItemResponse[]>();
+  for (const item of items) {
+    groups.set(item.group_text, [...(groups.get(item.group_text) ?? []), item]);
+  }
+  return [...groups.values()];
+}
+
 interface OverviewBodyProps {
   state: StateResponse;
 }
@@ -116,6 +125,7 @@ function OverviewBody({ state }: OverviewBodyProps) {
     () => (view.state.attention ?? []).filter((item) => item.acknowledged_at === null),
     [view.state],
   );
+  const attentionGroups = useMemo(() => groupByHeading(unacknowledged), [unacknowledged]);
   const visibleRows = useMemo(
     () => filterRows(view.rows, phase, rule, config),
     [view.rows, phase, rule, config],
@@ -136,7 +146,7 @@ function OverviewBody({ state }: OverviewBodyProps) {
 
   const navItems = useMemo<NavItem[]>(
     () => [
-      ...unacknowledged.map((item) => ({
+      ...attentionGroups.flat().map((item) => ({
         key: attentionNavKey(item.id),
         identifier: item.issue_identifier || null,
         attention: item,
@@ -152,7 +162,7 @@ function OverviewBody({ state }: OverviewBodyProps) {
         attention: null,
       })),
     ],
-    [unacknowledged, visibleRows, endedAll],
+    [attentionGroups, visibleRows, endedAll],
   );
 
   const foundIndex =
@@ -307,7 +317,7 @@ function OverviewBody({ state }: OverviewBodyProps) {
       <div className="flex flex-col gap-xl">
         {unacknowledged.length > 0 ? (
           <AttentionList
-            items={unacknowledged}
+            groups={attentionGroups}
             now={view.now}
             selectedKey={selectedKey}
             showSelection={showSelection}

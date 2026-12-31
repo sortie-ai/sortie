@@ -57,8 +57,36 @@ func (noUsageLimitHolds) DeleteUsageLimitHold(context.Context, string, bool, str
 	return nil
 }
 
+type noHandoffHolds struct{}
+
+func (noHandoffHolds) ListHandoffHolds(context.Context) ([]storage.HandoffHold, error) {
+	return nil, nil
+}
+
+func (noHandoffHolds) SaveHandoffHold(context.Context, storage.HandoffHold) error { return nil }
+
+func (noHandoffHolds) DeleteHandoffHold(context.Context, string, string) error { return nil }
+
+type noParkedIssues struct{}
+
+func (noParkedIssues) UpsertParkedIssue(context.Context, storage.ParkedIssue) error { return nil }
+
+func (noParkedIssues) DeleteParkedIssue(context.Context, string) error { return nil }
+
+func (noParkedIssues) MarkParkedIssueLabelApplied(context.Context, string) error { return nil }
+
+func (noParkedIssues) ListParkedIssues(context.Context) ([]storage.ParkedIssue, error) {
+	return nil, nil
+}
+
 type noEscalationRecords struct {
 	storage.ReactionEscalationStore
+	noHandoffHolds
+	noParkedIssues
+}
+
+func (noEscalationRecords) SetReactionEscalationHoldLabel(context.Context, string, string, string) error {
+	return nil
 }
 
 func (noEscalationRecords) GetReactionEscalation(context.Context, string, string) (storage.ReactionEscalation, bool, error) {
@@ -375,8 +403,12 @@ type panicOnAnyCIProvider struct{}
 
 var _ domain.CIStatusProvider = panicOnAnyCIProvider{}
 
-func (panicOnAnyCIProvider) FetchCIStatus(context.Context, string, string, string) (domain.CIResult, error) {
+func (panicOnAnyCIProvider) FetchCIStatus(context.Context, string, string, string, ...string) (domain.CIResult, error) {
 	panic("FetchCIStatus must not be called after a terminal release")
+}
+
+func (panicOnAnyCIProvider) FetchPullRequestChecks(context.Context, domain.PullRequestChecksQuery) (domain.PullRequestChecks, error) {
+	panic("FetchPullRequestChecks must not be called after a terminal release")
 }
 
 // reconcileBaseTime is a fixed reference for reconcile tests.

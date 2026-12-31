@@ -91,7 +91,9 @@ func (a *GitHubSCMAdapter) fetchPullRequest(ctx context.Context, prNumber int, o
 // combinedStatusRun is one entry of the GitHub combined commit-status
 // response's statuses array.
 type combinedStatusRun struct {
-	State string `json:"state"`
+	State     string `json:"state"`
+	Context   string `json:"context"`
+	TargetURL string `json:"target_url"`
 }
 
 // combinedStatusResponse captures the GitHub combined commit-status

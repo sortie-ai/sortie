@@ -91,6 +91,9 @@ type CheckRun struct {
 	// DetailsURL is the web URL to the check run's detail page on
 	// the CI platform. Empty string when unavailable.
 	DetailsURL string
+
+	// Required is set only by [CIStatusProvider.FetchPullRequestChecks].
+	Required bool
 }
 
 // CIResult is the normalized CI pipeline status for a git ref,
@@ -156,13 +159,64 @@ func (r *CIResult) ToTemplateMap() map[string]any {
 	}
 }
 
+type PullRequestChecksQuery struct {
+	Owner, Repo string
+	PRNumber    int
+	HeadSHA     string
+	BaseBranch  string
+
+	// Ignore lists exact check names or status contexts to leave out.
+	Ignore []string
+}
+
+type PullRequestChecks struct {
+	// Result's log excerpt is from the first failing check with a log, required first.
+	Result CIResult
+
+	MissingRequired []string
+
+	RequiredUnread bool
+
+	// RequiredIgnored reports that the ignore list left out a required
+	// check.
+	RequiredIgnored bool
+
+	// IgnoredSeen reports that the ignore list left out a reported
+	// check.
+	IgnoredSeen bool
+
+	// Total is set when single checks cannot be read. It is empty too when the
+	// forge knows the head has none, so that no other reader is asked.
+	Total ChecksTotal
+}
+
+// ChecksTotal is a forge's aggregate state of a head's checks.
+type ChecksTotal string
+
+const (
+	// ChecksTotalUnset indicates that single checks were read.
+	ChecksTotalUnset ChecksTotal = ""
+
+	ChecksTotalPassed ChecksTotal = "passed"
+
+	ChecksTotalRunning ChecksTotal = "running"
+
+	ChecksTotalFailed ChecksTotal = "failed"
+
+	ChecksTotalEmpty ChecksTotal = "empty"
+
+	// ChecksTotalRefused indicates that the forge refused the
+	// aggregate as well.
+	ChecksTotalRefused ChecksTotal = "refused"
+)
+
 // CIStatusProvider defines the contract that all CI/CD platform
 // integrations must satisfy. Each adapter normalizes its native API
 // responses into domain [CIResult] values.
 //
 // Implementations must be safe for concurrent use by the
-// orchestrator's reconcile loop. The orchestrator may call
-// FetchCIStatus for multiple workspaces concurrently.
+// orchestrator's reconcile loop. The orchestrator may call both methods
+// for multiple workspaces concurrently.
 type CIStatusProvider interface {
 	// FetchCIStatus returns the aggregate CI pipeline status for the
 	// given git ref (branch name or commit SHA) in the repository named by
@@ -173,10 +227,17 @@ type CIStatusProvider interface {
 	// The ref parameter is a git ref string. Adapters that require a
 	// full commit SHA must resolve branch names to SHAs internally.
 	//
+	// Checks named by ignore are left out of the verdict, counts, and log excerpt.
+	//
 	// Returns a zero-value [CIResult] and a non-nil [*CIError] on
 	// failure. All error categories are non-fatal from the
 	// orchestrator's perspective.
-	FetchCIStatus(ctx context.Context, owner, repo, ref string) (CIResult, error)
+	FetchCIStatus(ctx context.Context, owner, repo, ref string, ignore ...string) (CIResult, error)
+
+	// FetchPullRequestChecks returns the head commit's checks, required ones marked.
+	// It fails with a [*CIError]. Only a refused read ([ErrCIAuth]) names a
+	// Permission, not a rejected or expired credential.
+	FetchPullRequestChecks(ctx context.Context, query PullRequestChecksQuery) (PullRequestChecks, error)
 }
 
 // CIErrorKind enumerates the normalized error categories that CI
@@ -219,6 +280,9 @@ type CIError struct {
 
 	// Err is the underlying error, if any.
 	Err error
+
+	// Permission is the forge's name for a missing right; empty for other failures.
+	Permission string
 }
 
 // Error returns a human-readable diagnostic including the error
