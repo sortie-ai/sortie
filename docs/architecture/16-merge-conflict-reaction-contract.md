@@ -61,7 +61,7 @@ After the guards pass, the fingerprint is computed as `sha256(headSHA)` and upse
 The mark holds a head, so that the entry is re-enqueued at `now + poll_interval` with no increment and no dispatch, in these cases:
 
 - No rebase for the issue has ended in this process, the stored fingerprint matches the computed value, and it is marked dispatched.
-- The head is the one the latest ended rebase was given, and either a run of the issue is in flight or less than one minute has passed since that rebase, or a later run of the issue, ended. The minute lets the forge show a pushed head.
+- The head is the one the latest ended rebase was given, and either a run of the issue is in flight or less than one minute has passed since that rebase, or a later run of the issue, ended. The minute lets the forge show a pushed head. When the fingerprint could not be read as that rebase ended, this holds any head.
 
 After that minute an unchanged conflicting head takes the next try and then the escalation. A rebase whose exit leaves the issue parked lifts the mark and keeps the fingerprint. A triage `handled` answer makes the pass forget an ended rebase, so its mark holds.
 

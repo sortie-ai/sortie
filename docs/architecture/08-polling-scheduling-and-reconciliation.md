@@ -284,7 +284,7 @@ Reaction hold (Parts C through F):
 - A hold, `issue_state` (Part B) included, that has lasted longer than `workspace.retention_days`, when that is set, drops the entry as an elapsed watch window does, with a warning naming the wait.
 - Auto-merge and merge completion start no agent run, and a label-command pass acts on a person's command, so none of them waits.
 
-Reaction marks (Parts C through F): wherever one of these passes compares its subject with a dispatched fingerprint, it follows the mark rules of Section 7.3 (Reaction watch). The stored mark alone decides until a fix of the kind has ended in this process with its fingerprint still marked. After that, only the subject that fix was given is skipped, while a run of the issue is in flight and for one minute after the latest such end. A triage answer of `handled` deletes the kind's ended-fix record, so its mark holds.
+Reaction marks (Parts C through F): wherever one of these passes compares its subject with a dispatched fingerprint, it follows the mark rules of Section 7.3 (Reaction watch). The stored mark alone decides until a fix of the kind has ended in this process with its fingerprint still marked. After that, only the subject that fix was given is skipped, or any subject when its fingerprint could not be read (for CI, only the stored head), while a run of the issue is in flight and for one minute after the latest such end. A triage answer of `handled` deletes the kind's ended-fix record, so its mark holds.
 
 Part C: CI status reconciliation (when `reactions.ci_failure.provider` is configured)
 

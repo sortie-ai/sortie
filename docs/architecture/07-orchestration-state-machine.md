@@ -174,10 +174,10 @@ A fix kind's watch is away only while its own fix is queued or running. It comes
 - The pull request comes from `.sortie/scm.json`. A fix that reports no workspace path, or whose file names no pull request, uses the pull request it was dispatched to continue.
 - A run's comments are recorded as handed off when it exits normally, except the comments of a review or bot review fix that stopped `blocked` or whose handoff was withheld.
 
-**Marks.** When a fix ends while the kind's stored fingerprint is still marked dispatched, the orchestrator records in memory, for that issue and kind, the end time and the fingerprint. A fingerprint stored during the run is unmarked and is not recorded as the one the fix was given. When the fingerprint cannot be read at the exit, the record holds the end time alone, and its subject matches any. A later run of the issue moves that time forward, because any run may push.
+**Marks.** When a fix ends while the kind's stored fingerprint is still marked dispatched, the orchestrator records in memory, for that issue and kind, the end time and the fingerprint. A fingerprint stored during the run is unmarked and is not recorded as the one the fix was given. When the fingerprint cannot be read at the exit, the record holds the end time alone. A later run of the issue moves that time forward, because any run may push.
 
 - For a kind with no such record, the stored mark alone decides: a marked subject is skipped.
-- For a kind with a record, the stored mark is ignored. The pass skips only the subject the recorded fix was given, while a run of the issue is in flight and until one minute has passed since the recorded time, so the forge can show a new head.
+- For a kind with a record, the stored mark is ignored. The pass skips only the subject the recorded fix was given, or any subject when the record holds no fingerprint, while a run of the issue is in flight and until one minute has passed since the recorded time, so the forge can show a new head. A CI head that differs from the stored one is that new head and never waits.
 - A triage answer of `handled` deletes the kind's record, so the mark that answer sets holds.
 - For the review kinds the handed-off comment set also applies: a set with no new comment starts nothing (Section 11B.4).
 

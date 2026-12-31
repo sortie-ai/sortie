@@ -317,7 +317,7 @@ Unless otherwise noted, Sections 17.1 through 17.7 are `Core Conformance`. Bulle
 - Review comment poll throttle respected (PendingRetryAt in future → skip)
 - Review comment fetch error increments backoff and re-enqueues
 - No actionable review comments re-enqueues with poll interval delay
-- Review comment fingerprint unchanged and dispatched → skip
+- Review comment fingerprint unchanged and dispatched, with no review fix ended in this process → skip; after a review fix ended, the set it was given is skipped while a run of the issue is in flight and for one minute after the latest run ended, and then the handed-off check decides
 - Review comment fingerprint changed, debounce not elapsed → defer
 - Review comment fingerprint changed, debounce elapsed → dispatch with review context
 - A review watch-window drop deletes the entry's `reaction_attempts` counter only while the counter is below `max_continuation_turns`, discards the cached handed-off set at any counter value, and keeps the persisted rows

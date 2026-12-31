@@ -471,6 +471,8 @@ function end_outside_handoff(state, issue_id, listed_state):
   return state
 ```
 
+The CI pass, without its watch window, triage, and retry-slot checks (Section 11A.4):
+
 ```text
 function reconcile_ci_status(state):
   if ci_provider is nil:
@@ -483,12 +485,27 @@ function reconcile_ci_status(state):
       state.pending_reactions[key] = pending
       continue
 
-    head, err = scm_adapter.current_head(pending.pull_request)
+    # Every re-enqueue below first backs off pending.pending_retry_at.
+    pr, err = scm_adapter.get_mergeability(pending.pull_request)
+    if err is not_found or pr.merged or pr.closed:
+      end_escalation(pending)
+      delete(state.reaction_attempts, key)
+      continue                                           # the watch ends
+    head = pr.head_sha
     if err or head is empty:
-      state.pending_reactions[key] = pending           # re-enqueued with backoff
+      state.pending_reactions[key] = pending
       continue
-    # Ahead of the status read, so a held head costs none.
-    if pending.escalated_at is not set and mark_holds(state, pending.issue_id, "ci", head, store.is_dispatched(pending.issue_id, "ci", head)):
+    stored_head, dispatched, err = store.get_reaction_fingerprint(pending.issue_id, "ci")
+    if err:
+      stored_head, dispatched = head, false              # a failed read is not a head change
+    if stored_head != head:
+      err = store.upsert_reaction_fingerprint(pending.issue_id, "ci", head)   # clears the mark
+      if err:
+        state.pending_reactions[key] = pending
+        continue
+      start a new feedback epoch for head (Section 11A.9)
+    # Ahead of the status read, so a held head costs none. A new head is never held.
+    else if pending.escalated_at is not set and mark_holds(state, pending.issue_id, "ci", head, dispatched):
       state.pending_reactions[key] = pending
       continue
     result, err = ci_provider.fetch_ci_status(pending.pull_request, head)
@@ -514,7 +531,6 @@ function reconcile_ci_status(state):
             continue
         wait, held = reaction_hold(state, pending.issue_id)
         if held:
-          back off pending.pending_retry_at as a deferral does
           pending.watch_restarted_at = pending.pending_retry_at   # the window is measured from here
           hold_reaction(state, key, pending, wait)     # "parked" or "budget"; runs no triage, records no run
           continue
