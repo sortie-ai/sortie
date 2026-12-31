@@ -331,6 +331,15 @@ func removeHandoffHold(ctx context.Context, state *State, store storage.HandoffH
 	}
 }
 
+// The work after a person takes a held issue back gets its own CI fixes.
+func returnHeldIssue(ctx context.Context, state *State, store storage.HandoffHoldStore, issueID string, log *slog.Logger) {
+	if !handoffHeld(state, issueID) {
+		return
+	}
+	removeHandoffHold(ctx, state, store, issueID, log)
+	delete(state.ReactionAttempts, ReactionKey(issueID, ReactionKindCI))
+}
+
 // The canceled run's watch and try return on the next tick, so no pass of this
 // tick schedules it again.
 func cancelQueuedFix(state *State, issueID string) string {
@@ -524,9 +533,9 @@ func (o *holdOps) personMove(hold *HandoffHoldEntry, stateName string, labels []
 			o.markHeadAnswered(hold)
 		}
 	case o.isActive(stateName):
-		removeHandoffHold(o.ctx, o.state, o.store, issueID, o.log)
+		returnHeldIssue(o.ctx, o.state, o.store, issueID, o.log)
 	default:
-		removeHandoffHold(o.ctx, o.state, o.store, issueID, o.log)
+		returnHeldIssue(o.ctx, o.state, o.store, issueID, o.log)
 		o.dropWatch(issueID, ReactionKindCI)
 		if canceled != "" {
 			o.dropWatch(issueID, canceled)

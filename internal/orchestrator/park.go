@@ -330,7 +330,7 @@ func unparkIssue(ctx context.Context, state *State, issueID, trigger string, sto
 		entry.ReleasedAt = time.Now().UTC().Truncate(time.Second)
 		entry.ReleaseGesture = trigger
 		state.ParkReleases[issueID] = entry
-		removeHandoffHold(ctx, state, store, issueID, log)
+		returnHeldIssue(ctx, state, store, issueID, log)
 		if err := store.UpsertParkedIssue(ctx, parkedIssueRow(issueID, entry)); err != nil {
 			log.Error("failed to persist park release", slog.Any("error", err))
 		}

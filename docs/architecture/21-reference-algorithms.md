@@ -178,7 +178,8 @@ on_tick(state, once):
   # state.park_releases and keeps its persisted row; a release by a worker
   # exit that observed work deletes the row (Section 14.2). A state that would
   # release a park is confirmed first (confirmed_park_state, below).
-  # A person's release of the park of a held issue also removes the hold.
+  # A person's release of the park of a held issue also removes the hold and
+  # resets its count of CI fixes.
   state = refresh_parked_issues(state, sorted)
   state = park_exhausted_absences(state, sorted)
 
@@ -513,8 +514,10 @@ function apply_person_move(state, hold, read_state):
     release_issue_runtime_state(state, hold.issue_id)
   else if read_state in active_states:
     remove_handoff_hold(state, hold.issue_id)             # the watches wait until the next run starts
+    reset the count of CI fixes
   else:
     remove_handoff_hold(state, hold.issue_id)
+    reset the count of CI fixes
     remove the ci watch and the watch of the canceled run
     give back the try of a run that never started
 ```

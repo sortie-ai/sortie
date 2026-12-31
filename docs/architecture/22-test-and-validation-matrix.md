@@ -473,7 +473,7 @@ Unless otherwise noted, Sections 17.1 through 17.7 are `Core Conformance`. Bulle
 - A run of a held issue that makes a stage hop removes the hold and writes no handoff
 - A held head ends the hold only on a verdict of Section 11A: a required check that fails starts a CI fix without a state change, an unfinished or missing required check waits, the head from before the run is never accepted, and an unread or refused result is never reported as a pass
 - The limit ends a hold only after an attempted read, also after a restart; it runs while a fix is queued, and then cancels the fix before that read; and it restarts only after a fix that moved the head
-- A person's move ends a hold and is never undone, also one made while a run is active or queued, through an inactive state to the handoff state, or to the handoff state during a fix that then pushes a red head
+- A person's move ends a hold and is never undone, also one made while a run is active or queued, through an inactive state to the handoff state, or to the handoff state during a fix that then pushes a red head; a move to any other state that is not terminal, and a release of the park of a held issue, renew its CI fixes
 - A restart between two fixes keeps the hold, its clock, and the count of fixes, so no restart renews the budget, and a head that stays red gets the next fix within `max_retries`
 - A failed handoff write is repeated without an agent run and announced at most once, and a write that took effect behind an error keeps its reason and label
 - Each end of a hold that needs a person posts one comment while no `tracker_comment` entry exists, and an ordinary CI escalation posts none

@@ -312,6 +312,51 @@ func TestHandoffHold_PersonMove(t *testing.T) {
 		})
 	}
 
+	returns := []struct {
+		name string
+		act  func(c *holdCycle)
+	}{
+		{"a move to an inactive state", func(c *holdCycle) {
+			c.tracker.states[holdIssueID] = backlogState
+			c.tick(time.Second)
+		}},
+		{"a move to another active state", func(c *holdCycle) {
+			c.tracker.states[holdIssueID] = reworkState
+			c.tick(time.Second)
+		}},
+		{"a release of its park", func(c *holdCycle) {
+			c.state.Parked[holdIssueID] = &ParkedEntry{Identifier: holdIdent, Label: holdLabel}
+			unparkIssue(c.t.Context(), c.state, holdIssueID, unparkTriggerLabelRemoved, c.params.Store, discardLogger())
+		}},
+	}
+	for _, tt := range returns {
+		t.Run(tt.name+" renews the ci fixes", func(t *testing.T) {
+			t.Parallel()
+			c := newHoldCycle(t, withActiveStates("In Progress", reworkState))
+			c.configure(func(cfg *config.CIFeedbackConfig) { cfg.MaxRetries = 1 })
+			c.forge.report(newHead, red())
+			c.forge.report(fixedHead, running())
+			c.forge.report(laterHead, red())
+			c.endRun(newHead)
+			c.tick(time.Second)
+			c.endFix(WorkerExitNormal, fixedHead)
+			c.assertHeld()
+
+			tt.act(c)
+			if c.hold() != nil {
+				t.Fatalf("hold after %s = %+v, want none", tt.name, c.hold())
+			}
+			c.tracker.states[holdIssueID] = "In Progress"
+			c.endRun(laterHead)
+			c.tick(time.Second)
+
+			c.assertHeld()
+			if !c.queued() {
+				t.Errorf("queued after a red head of the next run = false, want a CI fix")
+			}
+		})
+	}
+
 	t.Run("an in-progress write that failed but took effect is no move", func(t *testing.T) {
 		t.Parallel()
 		c := newHoldCycle(t, withActiveStates("To Do", "In Progress"))

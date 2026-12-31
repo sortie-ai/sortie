@@ -926,6 +926,8 @@ In a text, `{commit}` is the first seven characters of the commit that was read,
 - To a state that is neither active nor the handoff state: the hold and the CI watch end. A later move to the handoff state starts no CI fix until a run ends or Sortie restarts.
 - To another active state: the hold ends, and the watches wait until the next run.
 
+After a move to a state that is neither the handoff state nor terminal, and after a person releases the park of a held issue, the issue has all its `max_retries` CI fixes again.
+
 **After the handoff.** While `hold_handoff` is on, only a required check starts a CI fix or an escalation, so a red optional check starts no fix after the handoff. A fix that starts after the handoff moves the issue as without the setting, and its exit starts a new hold. Once the required checks pass, Sortie removes the label that the end of a hold applied, unless a park or another escalation of the issue uses the same label, or the passing commit is the one the pull request still showed when the pushed commit did not appear. It removes the label after `hold_handoff` is turned off too, once the checks pass.
 
 **Required checks that wait for a person.** A required check that waits for a person, such as an approval, holds the issue until the limit, unless `ignore_checks` names it. A GitHub Actions job needs its workflow's name in `ignore_checks` too. Sortie then no longer sees that other jobs of that workflow have not started, and can hand off before they run.
