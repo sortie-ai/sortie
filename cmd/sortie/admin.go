@@ -69,12 +69,14 @@ type adminCall struct {
 	tokenName    string
 	tokenRole    *string // nil when the flag is not given
 	expiresAt    *string // nil when the flag is not given
+	envFile      *string // nil when the flag is not given
 	baseURL      string
 	workflowPath string
 	stdout       io.Writer
 	stderr       io.Writer
 
 	api       *adminAPI
+	database  string
 	setupFile string
 	// assumedAddress reports that a setup link takes its address from the
 	// workflow file, which the flags of the next start may override.
@@ -138,6 +140,9 @@ func (c *adminCall) execute(ctx context.Context, command adminCommand, args []st
 	if err != nil {
 		return err
 	}
+	if err := c.checkEnvFile(cfg.Advisories()); err != nil {
+		return err
+	}
 	serverSection := cfg.ExtensionSection("server")
 	settings, err := resolveServerAuth(serverSection)
 	if err != nil {
@@ -152,14 +157,44 @@ func (c *adminCall) execute(ctx context.Context, command adminCommand, args []st
 		return err
 	}
 	defer disconnect()
+	c.noteDatabase()
 
 	return command.run(ctx, c)
+}
+
+// checkEnvFile refuses a missing file that the flag names, because going on
+// could change accounts in another database. A missing file that only the
+// environment names draws a warning, because a start goes on without it too.
+func (c *adminCall) checkEnvFile(advisories []config.Advisory) error {
+	missing := slices.IndexFunc(advisories, func(a config.Advisory) bool { return a.Check == "env_file.missing" })
+	// An empty value, as from an unset variable, would select the default
+	// database in silence.
+	if c.envFile != nil && (*c.envFile == "" || missing >= 0) {
+		return refusef("env file %q does not exist, so nothing changed. Correct --env-file, or leave it out.", *c.envFile)
+	}
+	if missing >= 0 {
+		c.note("warning: SORTIE_ENV_FILE: %s", advisories[missing].Text)
+	}
+	return nil
+}
+
+// noteDatabase names the database on every command, so that an answer from the
+// wrong one does not pass for an answer from the right one.
+func (c *adminCall) noteDatabase() {
+	state := "no Sortie is running on it"
+	if c.api.remote {
+		state = "a running Sortie uses it"
+	}
+	c.note("Database: %s (%s)", c.database, state)
 }
 
 func (c *adminCall) parse(command adminCommand, args []string) error {
 	flags := flag.NewFlagSet("sortie admin "+c.command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	envFile := flags.String("env-file", "", "Path to .env file for config overrides")
+	flags.Func("env-file", "Path to .env file for config overrides", func(value string) error {
+		c.envFile = &value
+		return nil
+	})
 	var baseURL string
 	if command.takesRole {
 		flags.StringVar(&c.role, "role", "", "viewer, operator, or admin")
@@ -214,22 +249,18 @@ func (c *adminCall) parse(command adminCommand, args []string) error {
 		}
 		c.baseURL = origin
 	}
-	if *envFile != "" {
-		config.SetDotEnvPath(*envFile)
+	if c.envFile != nil && *c.envFile != "" {
+		config.SetDotEnvPath(*c.envFile)
 	}
 	return nil
 }
 
 func (c *adminCall) connect(ctx context.Context, dbPath string, settings auth.Settings, serverSection map[string]any) (disconnect func(), err error) {
 	file, err := sqlite.ResolveFile(dbPath, false)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return nil, refusef("there is no database at %s, so nothing changed. Start Sortie once to create it.", dbPath)
-	case errors.Is(err, fs.ErrPermission):
-		return nil, refusef("no permission to open the database at %s, so nothing changed. Run this command as the account that runs Sortie, or as root.", dbPath)
-	case err != nil:
-		return nil, refusef("could not open the database at %s, so nothing changed: %s", dbPath, err)
+	if err != nil {
+		return nil, refusef("%s", databaseRefusal(dbPath, ", so nothing changed", err))
 	}
+	c.database = file
 
 	dir := hostaccess.DirFor(file)
 	c.setupFile = dir.SetupFilePath()
@@ -240,7 +271,7 @@ func (c *adminCall) connect(ctx context.Context, dbPath string, settings auth.Se
 	case errors.Is(err, errors.ErrUnsupported):
 	case errors.Is(err, hostaccess.ErrNoSocket):
 		if c.command == "auth off" {
-			return nil, refusef("turning authentication off needs Sortie running, and nothing answers on its host socket, so nothing changed. Start Sortie and run this command again. If it already runs, its log says when the host socket is unavailable.")
+			return nil, refusef("turning authentication off needs Sortie running, and nothing answers on the host socket for the database at %s, so nothing changed. Start Sortie and run this command again. If it already runs, its log says when the host socket is unavailable.", file)
 		}
 	default:
 		return nil, socketRefusal(ctx, err)
@@ -301,13 +332,12 @@ func (c *adminCall) useStore(ctx context.Context, file string, settings auth.Set
 	if err != nil {
 		return nil, err
 	}
+	// ListenerURL stays empty, because nothing listens in this process and a set
+	// value reads as proof that a port will serve the token.
 	accountSettings := auth.AccountSettings{
 		PublicURL: settings.PublicURL,
 		SetupFile: hostaccess.DirFor(file),
 		Logger:    logger,
-	}
-	if listens {
-		accountSettings.ListenerURL = listenerURL(host, port, tlsFiles.certFile != "")
 	}
 
 	if err := checkSchema(ctx, file); err != nil {
@@ -324,7 +354,10 @@ func (c *adminCall) useStore(ctx context.Context, file string, settings auth.Set
 	chain := auth.NewChain(store, store, settings, logger)
 	accounts := auth.NewAccounts(chain, store, store, accountSettings)
 	c.api = &adminAPI{client: &http.Client{Transport: handlerTransport{server.HostHandler(chain, accounts, logger)}}}
-	c.assumedAddress = c.baseURL == "" && settings.PublicURL == ""
+	if listens && c.baseURL == "" && settings.PublicURL == "" {
+		c.baseURL = listenerURL(host, port, tlsFiles.certFile != "")
+		c.assumedAddress = true
+	}
 	return closeStore, nil
 }
 
@@ -333,7 +366,11 @@ func (c *adminCall) useStore(ctx context.Context, file string, settings auth.Set
 func checkSchema(ctx context.Context, file string) error {
 	store, err := sqlite.OpenReadOnly(ctx, file)
 	if err != nil {
-		return refusef("could not open the database at %s, so nothing changed: %s", file, err)
+		denied, cause := sqlite.CheckReadable(file)
+		if cause == nil {
+			denied, cause = file, err
+		}
+		return refusef("%s", databaseRefusal(denied, ", so nothing changed", cause))
 	}
 	defer store.Close() //nolint:errcheck // nothing is written through it
 
@@ -496,6 +533,9 @@ func (c *adminCall) unanswered(ctx context.Context, method string, cause error) 
 	if c.command == "token create" {
 		return refusef("%s. The token may have been issued or may still be issued, and repeating the command issues another one. Run sortie admin token list NAME first, and revoke a token that you did not receive.", reason)
 	}
+	if account, ok := strings.CutSuffix(c.command, " create"); ok {
+		return refusef("%s. The account may have been created or may still be created, and repeating the command is safe. If the repeat says that the name is taken, this try may have worked. Check with sortie admin %s list.", reason, account)
+	}
 	return refusef("%s. The change may have happened or may still happen, and repeating the command is safe.", reason)
 }
 
@@ -549,9 +589,12 @@ func adminSetupLink(ctx context.Context, c *adminCall) error {
 
 	_, token, _ := strings.Cut(issued.Link, "#")
 	var lifetime []string
-	if issued.ExpiresAt != nil {
+	switch {
+	case issued.ExpiresAt != nil:
 		lifetime = append(lifetime, worksUntil(*issued.ExpiresAt))
-	} else {
+	case !c.api.remote:
+		lifetime = append(lifetime, "The link works after Sortie starts with the same "+setupTokenEnv+".")
+	default:
 		lifetime = append(lifetime, "The link works until Sortie starts again. After that, take the token from "+c.setupFile+
 			", where the next start with an HTTP port writes it, and put it after the # instead.")
 		if token == chosen {

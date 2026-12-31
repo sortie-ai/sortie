@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sortie-ai/sortie/internal/config"
+	"github.com/sortie-ai/sortie/internal/hostaccess"
 	"github.com/sortie-ai/sortie/internal/storage/sqlite"
 	"github.com/sortie-ai/sortie/internal/waittest"
 )
@@ -82,15 +84,39 @@ func stoppedFiles(t *testing.T, dir string) map[string]string {
 	return files
 }
 
+func assertSetupLinkRefused(t *testing.T, wfPath, dbPath string) {
+	t.Helper()
+	dir := hostaccess.DirFor(dbPath)
+	if err := dir.WriteSetupFile("earlier"); err != nil {
+		t.Fatalf("WriteSetupFile(%q) = %v, want nil", "earlier", err)
+	}
+	db := setupDB(t, dbPath)
+	setupExec(t, db, "INSERT INTO single_use_tokens (token_hash, purpose, principal_id, expires_at, used_at) VALUES ('earlier', 'setup', '', '', '')")
+	before := setupIdentityRecords(t, db)
+
+	code, stdout, stderr := stoppedRunAdmin(t, "setup-link", wfPath)
+
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "Sortie serves no HTTP port") {
+		t.Errorf("runAdmin(setup-link) = %d, stdout %q, stderr %q, want 1, nothing, and the refusal for a missing port", code, stdout, stderr)
+	}
+	if after := setupIdentityRecords(t, db); after != before {
+		t.Errorf("tokens and audit trail after the refusal = %q, want %q", after, before)
+	}
+	if content, err := os.ReadFile(dir.SetupFilePath()); string(content) != "earlier\n" {
+		t.Errorf("setup file after the refusal = %q, %v, want %q", content, err, "earlier\n")
+	}
+}
+
 func TestAdminSetupLinkMadeWithSortieStopped(t *testing.T) {
 	const chosen = "stopped-0123456789-abcdefghijklmnop"
 	tests := []struct {
 		name        string
 		chosenToken string
 		legacyStore bool
+		wantRefusal bool
 		wantStatus  int
 	}{
-		{name: "new store", wantStatus: http.StatusUnauthorized},
+		{name: "new store", wantRefusal: true},
 		{name: "new store with the same SORTIE_SETUP_TOKEN", chosenToken: chosen, wantStatus: http.StatusNoContent},
 		{name: "store with the legacy-trust marker", legacyStore: true, wantStatus: http.StatusNoContent},
 	}
@@ -103,6 +129,10 @@ func TestAdminSetupLinkMadeWithSortieStopped(t *testing.T) {
 			stoppedStore(t, dbPath, true)
 			if tt.legacyStore {
 				stoppedSQL(t, dbPath, "UPDATE auth_state SET legacy_trust = 1")
+			}
+			if tt.wantRefusal {
+				assertSetupLinkRefused(t, wfPath, dbPath)
+				return
 			}
 			code, stdout, stderr := stoppedRunAdmin(t, "setup-link", wfPath)
 			_, token, found := strings.Cut(strings.TrimSuffix(stdout, "\n"), "/ui/setup#")
@@ -292,12 +322,53 @@ func TestAdminAuthOffWithSortieStopped(t *testing.T) {
 	}
 }
 
+func TestAdminMissingEnvFile(t *testing.T) {
+	wfPath := setupRunDir(t)
+	dbPath := filepath.Join(filepath.Dir(wfPath), ".sortie.db")
+	stoppedStore(t, dbPath, true)
+	database, err := sqlite.ResolveFile(dbPath, false)
+	if err != nil {
+		t.Fatalf("ResolveFile(%q) = %v, want nil", dbPath, err)
+	}
+	missing := filepath.Join(filepath.Dir(wfPath), "missing.env")
+	refusal := func(value string) string {
+		return "sortie admin: env file " + strconv.Quote(value) + " does not exist, so nothing changed. Correct --env-file, or leave it out.\n"
+	}
+	tests := []struct {
+		name, envFile, wantStdout, wantStderr string
+		flags                                 []string
+		wantCode                              int
+	}{
+		{name: "--env-file names no file", flags: []string{"--env-file", missing}, wantCode: 1, wantStderr: refusal(missing)},
+		{name: "--env-file is empty", flags: []string{"--env-file", ""}, wantCode: 1, wantStderr: refusal("")},
+		{name: "SORTIE_ENV_FILE names no file", envFile: missing, wantStdout: "NAME  ROLE  STATE\n",
+			wantStderr: "warning: SORTIE_ENV_FILE: env file " + strconv.Quote(missing) + " does not exist; no values are read from it\n" +
+				"Database: " + database + " (no Sortie is running on it)\n"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("SORTIE_ENV_FILE", tt.envFile)
+			t.Cleanup(func() { config.SetDotEnvPath("") })
+			args := slices.Concat([]string{"user", "list"}, tt.flags, []string{wfPath})
+
+			code, stdout, stderr := stoppedRunAdmin(t, args...)
+
+			if code != tt.wantCode || stdout != tt.wantStdout || stderr != tt.wantStderr {
+				t.Errorf("runAdmin(%q) = %d, stdout %q, stderr %q, want %d, %q, %q", args, code, stdout, stderr, tt.wantCode, tt.wantStdout, tt.wantStderr)
+			}
+		})
+	}
+}
+
 type fullDisk struct{}
 
 func (fullDisk) Write([]byte) (int, error) { return 0, errors.New("no space left on device") }
 
 func TestAdminReportsLostOutput(t *testing.T) {
 	wfPath := setupRunDir(t)
+	// Without an unused value, setup-link is refused before it writes anything.
+	t.Setenv(setupTokenEnv, "lost-output-0123456789-abcdefghij")
 	stoppedStore(t, filepath.Join(filepath.Dir(wfPath), ".sortie.db"), true)
 	if code, _, stderr := stoppedRunAdmin(t, "service-account", "create", "--role", "viewer", "ci", wfPath); code != 0 {
 		t.Fatalf("service-account create = %d, want 0; stderr: %s", code, stderr)
@@ -308,8 +379,8 @@ func TestAdminReportsLostOutput(t *testing.T) {
 		{"setup-link", "--base-url", "http://localhost:7678", wfPath},
 	} {
 		var stderr bytes.Buffer
-		if code := runAdmin(waittest.Context(t), args, fullDisk{}, &stderr); code != 1 {
-			t.Errorf("runAdmin(%q) with a full disk = %d, want 1; stderr: %s", args, code, &stderr)
+		if code := runAdmin(waittest.Context(t), args, fullDisk{}, &stderr); code != 1 || !strings.Contains(stderr.String(), "could not be written") {
+			t.Errorf("runAdmin(%q) with a full disk = %d, want 1 and the failed write; stderr: %s", args, code, &stderr)
 		}
 	}
 }

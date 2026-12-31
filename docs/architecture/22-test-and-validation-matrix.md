@@ -675,10 +675,15 @@ Unless otherwise noted, Sections 17.1 through 17.7 are `Core Conformance`. Bulle
 - `SORTIE_SETUP_TOKEN` is the value of the setup token and is gone from the environment once the start is done. A value of the wrong form ends the start with `1` and is not in the output
 - Coordinators on two stores in one directory run at once, and each completes its own setup at its own port
 - A start whose default port is taken removes the setup file of an earlier start. A setup token that an operator requests without an HTTP port is refused on a new store with no unused chosen value, with the stored token and the audit trail unchanged, and served on a store with the legacy-trust marker when a base address is given
-- A link made with Sortie stopped answers `401` after the next start on a new store, and works when both used the same `SORTIE_SETUP_TOKEN`, or on a store with the legacy-trust marker
+- On a new store with Sortie stopped and no unused `SORTIE_SETUP_TOKEN`, `setup-link` exits `1`, prints no link, and leaves the token row, the audit events, and an earlier setup file unchanged
+- A link made with Sortie stopped works after a start that reads the same unused `SORTIE_SETUP_TOKEN`, or on a store with the legacy-trust marker
 - Through the host socket of a running coordinator, a user is created, invited, signs in through the link, and is disabled, after which the session answers `401`, and each command leaves one audit event by `host`. With every administrator disabled, `setup-link` and a new name give a working administrator sign-in
 - A start on a store with the legacy-trust marker writes no setup file
 - A command on a missing store or on another schema is refused, and creates and changes nothing
+- A missing or empty `--env-file` prints the refusal alone. With a missing `SORTIE_ENV_FILE`, `user list` works, and standard error is exactly the warning and the line that names the database
+- A command through the host socket of a running coordinator says of its database `a running Sortie uses it`
+- `sortie stats` calls a missing database missing, and reports `file is not a database` for such a file where no journal file exists
+- On Linux and macOS as an account other than root, with mode `000` on the database, `sortie stats` and `sortie admin user list` name that file. With mode `000` on an empty `-shm` beside it, `sortie stats` names the `-shm` file
 - Turning authentication off with Sortie stopped is refused on Linux and macOS without a change or an event, and works on Windows
 - The host socket opens over a leftover socket file, fails on a regular file at its path, names the limit for a longer path, and admits only the user of the coordinator and root
 - A second coordinator on a store, reached through a link included, exits `1` with its refusal and changes nothing, while `sortie stats` still answers

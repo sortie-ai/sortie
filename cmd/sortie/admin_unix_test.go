@@ -164,6 +164,9 @@ func (s *socketSortie) runCommand(t *testing.T, args ...string) string {
 	if code := runAdmin(waittest.Context(t), args, &stdout, &stderr); code != 0 {
 		t.Fatalf("runAdmin(%q) = %d, want 0; stderr: %s", args, code, stderr.String())
 	}
+	if want := "(a running Sortie uses it)"; !strings.Contains(stderr.String(), want) {
+		t.Errorf("runAdmin(%q) stderr = %q, want to contain %q", args, stderr.String(), want)
+	}
 	return stdout.String()
 }
 
@@ -258,4 +261,41 @@ func TestAdminHostSocketRecovery(t *testing.T) {
 	session := s.request(t, http.MethodPost, "/api/v1/auth/sign-in",
 		map[string]string{"name": "new-admin", "password": socketPassword}, http.StatusNoContent, "")
 	s.request(t, http.MethodGet, "/api/v1/users", nil, http.StatusOK, "", session...)
+}
+
+func TestAdminAndStatsNameAnUnreadableDatabaseFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file of any mode")
+	}
+	workflow := setupRunDir(t)
+	dbPath := filepath.Join(filepath.Dir(workflow), ".sortie.db")
+	// An open writer in this process would share its -shm and hide the denial.
+	stoppedStore(t, dbPath, true)
+	file, err := sqlite.ResolveFile(dbPath, false)
+	if err != nil {
+		t.Fatalf("ResolveFile(%q) = %v, want nil", dbPath, err)
+	}
+	wantDenied := func(prefix, denied, effect string, args ...string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		code := run(waittest.Context(t), append(args, workflow), &stdout, &stderr)
+		want := prefix + ": no permission to read " + denied + effect + ". Run this command as the account that runs Sortie, or as root."
+		if code != 1 || !strings.Contains(stderr.String(), want) {
+			t.Errorf("run(%q) = %d, stderr %q, want 1 and %q", args, code, stderr.String(), want)
+		}
+	}
+
+	if err := os.Chmod(file, 0); err != nil {
+		t.Fatalf("Chmod(%q) = %v, want nil", file, err)
+	}
+	wantDenied("sortie stats", file, "", "stats")
+	wantDenied("sortie admin", file, ", so nothing changed", "admin", "user", "list")
+
+	if err := os.Chmod(file, 0o600); err != nil {
+		t.Fatalf("Chmod(%q) = %v, want nil", file, err)
+	}
+	if err := os.WriteFile(file+"-shm", nil, 0); err != nil {
+		t.Fatalf("WriteFile(%q) = %v, want nil", file+"-shm", err)
+	}
+	wantDenied("sortie stats", file+"-shm", "", "stats")
 }

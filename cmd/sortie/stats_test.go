@@ -696,24 +696,36 @@ func TestRunStatsConfigErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("missing database file", func(t *testing.T) {
-		t.Parallel()
+	for _, tt := range []struct {
+		name     string
+		database []byte
+		want     string
+	}{
+		{name: "missing database file", want: "sortie stats: there is no database at <file>. Start Sortie once to create it."},
+		{name: "file that is no database", database: bytes.Repeat([]byte("plain text\n"), 50), want: "file is not a database"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-		dir := t.TempDir()
-		wfPath := writeCustomWorkflowFile(t, dir, statsWorkflow(""))
+			dir := t.TempDir()
+			wfPath := writeCustomWorkflowFile(t, dir, statsWorkflow(""))
+			dbPath := filepath.Join(dir, ".sortie.db")
+			if tt.database != nil {
+				if err := os.WriteFile(dbPath, tt.database, 0o600); err != nil {
+					t.Fatalf("WriteFile(%q) = %v, want nil", dbPath, err)
+				}
+			}
 
-		var stdout, stderr bytes.Buffer
-		code := run(context.Background(), []string{"stats", wfPath}, &stdout, &stderr)
-		if code != 1 {
-			t.Fatalf("run(stats) = %d, want 1; stderr: %s", code, stderr.String())
-		}
-		if stdout.Len() != 0 {
-			t.Errorf("stdout = %q, want empty", stdout.String())
-		}
-		if !strings.Contains(stderr.String(), "sortie stats:") {
-			t.Errorf("stderr = %q, want the %q diagnostic prefix", stderr.String(), "sortie stats:")
-		}
-	})
+			var stdout, stderr bytes.Buffer
+			code := run(context.Background(), []string{"stats", wfPath}, &stdout, &stderr)
+			if code != 1 || stdout.Len() != 0 {
+				t.Fatalf("run(stats) = %d, stdout %q, want 1 and nothing; stderr: %s", code, stdout.String(), stderr.String())
+			}
+			if want := strings.ReplaceAll(tt.want, "<file>", dbPath); !strings.Contains(stderr.String(), want) {
+				t.Errorf("run(stats) stderr = %q, want to contain %q", stderr.String(), want)
+			}
+		})
+	}
 }
 
 func TestRunStats_MissingCacheWriteTokensColumnReadsAsZero(t *testing.T) {

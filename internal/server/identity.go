@@ -193,7 +193,7 @@ var identityAnswers = []identityAnswer{
 		cause:   auth.ErrNoLinkAddress,
 		status:  http.StatusConflict,
 		code:    "no_link_address",
-		message: "Sortie serves no HTTP port, so nobody could open the link. Start it on a free port first, with server.port or --port.",
+		message: "Sortie serves no HTTP port now, so nobody could open the link. Start it on a free port first, with server.port or --port if the default one is taken. On a new database, that start makes a new link. It prints the link in a terminal. Its log says which file holds the token, unless the log level is warn or error. On Linux and macOS you can also run this command again while Sortie serves that port.",
 	},
 	{
 		cause:   auth.ErrDeclaredAdministrator,

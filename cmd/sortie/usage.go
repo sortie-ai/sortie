@@ -153,7 +153,10 @@ administrator back in.
 While Sortie runs, a command reaches it through a socket that only the
 account that runs Sortie, and root, can use. While Sortie is stopped, the
 command works on its database. Windows has no such socket, so stop Sortie
-there first.
+there first. On a new database every start with an HTTP port makes its own
+setup link, so setup-link works there only with SORTIE_SETUP_TOKEN set or, on
+Linux and macOS, while Sortie runs. Otherwise, use the token in the setup file
+that the start writes.
 
 Usage:
   sortie admin <command> [flags] [workflow-path]
@@ -195,7 +198,7 @@ Flags:
                     With token create, when the token stops working, written
                     like 2027-06-30T00:00:00Z
   --base-url URL    With setup-link, the address people use to reach Sortie
-  --env-file PATH   Path to .env file for config overrides
+  --env-file PATH   Path to .env file for config overrides; must exist
 
 Flags come before NAME, TOKEN-ID, and the workflow path, which is
 ./WORKFLOW.md by default. TOKEN-ID is the ID that token list shows, never the
