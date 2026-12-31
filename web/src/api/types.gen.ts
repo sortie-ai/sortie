@@ -147,6 +147,11 @@ export interface BudgetExhaustedResponse {
   status_text_full: string;
 }
 
+export interface CallerResponse {
+  user_name: string | null;
+  role: "viewer" | "operator" | "admin";
+}
+
 export interface ChainGroup {
   name: string;
   runs: number;
@@ -223,6 +228,8 @@ export interface Duration {
 export interface ErrorDetail {
   code: string;
   message: string;
+  setup?: "command" | "file";
+  user_name?: string;
 }
 
 export interface ErrorResponse {
@@ -233,6 +240,10 @@ export interface ExchangeRequest {
   token: string;
   name?: string;
   password: string;
+}
+
+export interface ExposureResponse {
+  unlisted_hosts: string[];
 }
 
 export interface Funnel {
@@ -1187,6 +1198,9 @@ export interface StateResponse {
   spend_ceiling?: SpendCeilingResponse;
   config?: ConfigResponse;
   health?: StateHealthResponse;
+  caller: CallerResponse;
+  exposure: ExposureResponse | null;
+  sign_in_remedy: "setup_link" | "auth_on" | "setup_file" | "stopped_setup_link" | "stopped_auth_on" | null;
 }
 
 export interface Summary {

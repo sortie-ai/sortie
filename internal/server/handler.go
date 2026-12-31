@@ -49,6 +49,20 @@ type stateResponse struct {
 	Config *configResponse `json:"config,omitempty"`
 
 	Health *stateHealthResponse `json:"health,omitempty"`
+
+	Caller   callerResponse    `json:"caller"`
+	Exposure *exposureResponse `json:"exposure"` // null when no banner is due
+
+	SignInRemedy *string `json:"sign_in_remedy"` // null while the mode is on
+}
+
+type callerResponse struct {
+	UserName *string `json:"user_name"` // null unless the caller is a user
+	Role     string  `json:"role"`      // viewer, operator, or admin
+}
+
+type exposureResponse struct {
+	UnlistedHosts []string `json:"unlisted_hosts"` // ascending, never null
 }
 
 type stateCounts struct {
@@ -646,8 +660,10 @@ type errorResponse struct {
 }
 
 type errorDetail struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Code     string `json:"code"`
+	Message  string `json:"message"`
+	Setup    string `json:"setup,omitempty"` // command or file
+	UserName string `json:"user_name,omitempty"`
 }
 
 func toRunningEntryResponse(e orchestrator.SnapshotRunningEntry, nowArgs ...time.Time) runningEntryResponse {
@@ -1385,6 +1401,10 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 		resp.Health = toStateHealthResponse(*health, words)
 	}
 	s.attachActivePRLoops(r, &resp, snap, words.Shape)
+	if err := s.attachAccess(r, &resp); err != nil {
+		s.refuseUnresolved(w, r, err)
+		return
+	}
 	writeJSON(w, logger, http.StatusOK, resp)
 
 	logger.Debug("request served",
@@ -1393,6 +1413,34 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 		slog.Int("status", http.StatusOK),
 		slog.Duration("duration", time.Since(start)),
 	)
+}
+
+// attachAccess sets what resp says about its caller and about who else can
+// reach Sortie.
+func (s *Server) attachAccess(r *http.Request, resp *stateResponse) error {
+	principal, _ := auth.PrincipalFrom(r.Context())
+	resp.Caller.Role = principal.Role.String()
+	if s.accounts != nil {
+		name, err := s.accounts.UserName(r.Context(), principal)
+		if err != nil {
+			return err
+		}
+		if name != "" {
+			resp.Caller.UserName = &name
+		}
+	}
+
+	openness, err := s.chain.Openness(r, s.setupByCommand())
+	if err != nil {
+		return err
+	}
+	if openness.Remedy != "" {
+		resp.SignInRemedy = new(string(openness.Remedy))
+	}
+	if openness.Exposure != nil {
+		resp.Exposure = &exposureResponse{UnlistedHosts: append([]string{}, openness.Exposure.ServedHosts...)}
+	}
+	return nil
 }
 
 func (s *Server) handleIssueDetail(w http.ResponseWriter, r *http.Request) {

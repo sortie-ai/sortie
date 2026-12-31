@@ -73,6 +73,29 @@ var (
 	ErrOriginRequired     = errors.New("state-changing request of a session names no origin")
 )
 
+// Exposure says how callers without a credential reach the deployment.
+type Exposure struct {
+	ServedHosts []string // unlisted names served without a credential, ascending
+}
+
+// Remedy says how the host turns sign-in on.
+type Remedy string
+
+// The remedies, each for what the host socket and the store allow.
+const (
+	RemedySetupLink        Remedy = "setup_link"
+	RemedyAuthOn           Remedy = "auth_on"
+	RemedySetupFile        Remedy = "setup_file"
+	RemedyStoppedSetupLink Remedy = "stopped_setup_link"
+	RemedyStoppedAuthOn    Remedy = "stopped_auth_on"
+)
+
+// Openness is what the state route tells an admitted caller about the mode.
+type Openness struct {
+	Remedy   Remedy    // empty while the mode is on
+	Exposure *Exposure // nil when no banner is due
+}
+
 // An authenticator that does not own the request reports mine false and no
 // error. One that owns an invalid credential returns ErrCredentialRequired, or
 // errStaleSession for a cookie that an anonymous path ignores. An
@@ -93,8 +116,11 @@ type Chain struct {
 	startState      atomic.Pointer[storage.AuthState]
 	stateUnreadable atomic.Bool // the failed read is logged and none has succeeded since
 
+	// Written by WarnAtStart before the chain serves.
+	beyondLoopback bool
+
 	mu          sync.Mutex
-	loggedHosts map[string]struct{}
+	loggedHosts map[string]bool // whether the name was served without a credential
 	lastRefusal refusalRecord
 	closed      bool
 
@@ -116,7 +142,7 @@ func NewChain(reads IdentityReader, uses UseRecorder, settings Settings, logger 
 		settings:    settings,
 		logger:      logger,
 		now:         time.Now,
-		loggedHosts: make(map[string]struct{}),
+		loggedHosts: make(map[string]bool),
 	}
 	c.lookupContext, c.endLookups = context.WithCancel(context.Background())
 	c.authenticators = []authenticator{c.session, c.network, c.anonymous}
@@ -177,6 +203,9 @@ func (c *Chain) Resolve(r *http.Request, access Access, isAutomatic bool) (p Pri
 			if anonymousPath {
 				continue
 			}
+			if c.needsSetup(state) {
+				return Principal{}, staleCookie, ErrSetupIncomplete
+			}
 			return Principal{}, staleCookie, ErrCredentialRequired
 		}
 		if err != nil {
@@ -187,15 +216,25 @@ func (c *Chain) Resolve(r *http.Request, access Access, isAutomatic bool) (p Pri
 		}
 	}
 
-	// A caller that trust would serve elsewhere needs a credential, not setup.
-	if state.Mode == storage.AuthModeOff && !c.settings.TrustNetwork && !state.LegacyTrust {
-		// A setup link is refused once an administrator exists.
-		if state.HasAdministrator {
-			return Principal{}, staleCookie, ErrNetworkNotTrusted
-		}
+	switch {
+	case c.needsSetup(state):
 		return Principal{}, staleCookie, ErrSetupIncomplete
+	case state.Mode == storage.AuthModeOff && !c.trustsNetwork(state):
+		return Principal{}, staleCookie, ErrNetworkNotTrusted
+	default:
+		return Principal{}, staleCookie, ErrCredentialRequired
 	}
-	return Principal{}, staleCookie, ErrCredentialRequired
+}
+
+func (c *Chain) trustsNetwork(state storage.AuthState) bool {
+	return c.settings.TrustNetwork || state.LegacyTrust
+}
+
+// needsSetup is false where trust would serve the caller elsewhere, which then
+// needs a credential, and once an administrator exists, which refuses a setup
+// link.
+func (c *Chain) needsSetup(state storage.AuthState) bool {
+	return state.Mode == storage.AuthModeOff && !c.trustsNetwork(state) && !state.HasAdministrator
 }
 
 // KeepStartState reads the authentication state and, while it says off, keeps
@@ -216,22 +255,79 @@ func (c *Chain) KeepStartState(ctx context.Context) error {
 
 // WarnAtStart logs the exposure warning when it is due. It reads the state
 // whether or not the warning can be due, so an error means that the chain
-// cannot serve.
+// cannot serve. Call it before the chain serves, because [Chain.Openness] uses
+// what it learns about listener.
 func (c *Chain) WarnAtStart(ctx context.Context, listener net.Addr) error {
 	state, err := c.readState(ctx)
 	if err != nil {
 		return err
 	}
 
-	servesNetwork := state.Mode == storage.AuthModeOff && (state.LegacyTrust || c.settings.TrustNetwork)
-	// A configured name shows a proxy in front of a loopback listener.
-	beyondLoopback := !isLoopback(listener) || len(c.settings.Hosts) > 0
-	if servesNetwork && beyondLoopback {
+	c.beyondLoopback = !isLoopback(listener)
+	if c.bannerDue(state, nil) {
 		c.logger.WarnContext(ctx, "http server serves callers beyond loopback without a credential; complete setup to require one",
 			slog.Bool("legacy_trust", state.LegacyTrust),
 			slog.Bool("trust_network", c.settings.TrustNetwork))
 	}
 	return nil
+}
+
+// Openness returns the remedy and the exposure that the state route reports to
+// an admitted caller. byCommand says that sortie admin reaches this process. An
+// error means that neither the store nor the start state answered.
+func (c *Chain) Openness(r *http.Request, byCommand bool) (Openness, error) {
+	client := r.Context()
+	ctx, cancel := context.WithTimeout(client, decisionTimeout)
+	defer cancel()
+
+	state, err := c.authenticationState(r.WithContext(ctx), client)
+	if err != nil || state.Mode != storage.AuthModeOff {
+		return Openness{}, err
+	}
+	openness := Openness{Remedy: signInRemedy(state, byCommand)}
+	if served := c.servedHosts(); c.bannerDue(state, served) {
+		openness.Exposure = &Exposure{ServedHosts: served}
+	}
+	return openness, nil
+}
+
+func (c *Chain) bannerDue(state storage.AuthState, servedHosts []string) bool {
+	if state.Mode != storage.AuthModeOff || !c.trustsNetwork(state) {
+		return false
+	}
+	// A configured name shows a proxy in front of a loopback listener.
+	return c.beyondLoopback || len(c.settings.Hosts) > 0 || len(servedHosts) > 0
+}
+
+func signInRemedy(state storage.AuthState, byCommand bool) Remedy {
+	switch {
+	case byCommand && state.HasAdministrator:
+		return RemedyAuthOn
+	case byCommand:
+		return RemedySetupLink
+	case state.HasAdministrator:
+		return RemedyStoppedAuthOn
+	case state.LegacyTrust:
+		return RemedyStoppedSetupLink
+	default:
+		return RemedySetupFile
+	}
+}
+
+// servedHosts leaves out a Host that did not parse, which no configuration
+// could name.
+func (c *Chain) servedHosts() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	var names []string
+	for name, served := range c.loggedHosts {
+		if served && name != "" {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
 }
 
 func (c *Chain) readState(ctx context.Context) (storage.AuthState, error) {
@@ -298,10 +394,9 @@ func (c *Chain) host(r *http.Request) (Principal, bool) {
 }
 
 func (c *Chain) network(r *http.Request, access Access, state storage.AuthState, _ bool) (Principal, bool, error) {
-	trusted := c.settings.TrustNetwork || state.LegacyTrust
 	// A RequireCredential route acts on the session of its caller, and network
 	// has none.
-	if access == AllowAnyone || access == RequireCredential || state.Mode != storage.AuthModeOff || !trusted {
+	if access == AllowAnyone || access == RequireCredential || state.Mode != storage.AuthModeOff || !c.trustsNetwork(state) {
 		return Principal{}, false, nil
 	}
 	p := Principal{ID: storage.NetworkPrincipalID, Role: RoleOperator, Method: methodNetworkTrust}
@@ -351,7 +446,7 @@ func (c *Chain) listedHost(host string) (name string, listed bool) {
 // logUnlistedHost logs each name once. A Host that does not parse has the
 // empty name.
 func (c *Chain) logUnlistedHost(ctx context.Context, name string, served bool) {
-	if !c.firstSightOfHost(name) {
+	if !c.recordHost(name, served) {
 		return
 	}
 	attrs := []slog.Attr{slog.String("host", name), slog.Bool("served", served)}
@@ -361,15 +456,18 @@ func (c *Chain) logUnlistedHost(ctx context.Context, name string, served bool) {
 	c.logger.LogAttrs(ctx, slog.LevelWarn, "request host is outside the allowlist", attrs...)
 }
 
-func (c *Chain) firstSightOfHost(name string) bool {
+// recordHost reports whether name is new, and keeps that it was served once
+// any request under it was.
+func (c *Chain) recordHost(name string, served bool) (isNew bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if _, seen := c.loggedHosts[name]; seen || len(c.loggedHosts) >= maxLoggedHosts {
+	wasServed, seen := c.loggedHosts[name]
+	if !seen && len(c.loggedHosts) >= maxLoggedHosts {
 		return false
 	}
-	c.loggedHosts[name] = struct{}{}
-	return true
+	c.loggedHosts[name] = wasServed || served
+	return !seen
 }
 
 // isLoopback reports false for an address it cannot parse, so that doubt

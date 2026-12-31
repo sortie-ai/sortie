@@ -152,12 +152,18 @@ var apiRoutes = []apiRoute{
 		responses:   jsonResponses(reflect.TypeFor[readyResponse](), http.StatusOK, http.StatusServiceUnavailable),
 	},
 	{
-		pattern:     "/api/v1/state",
-		tag:         tagState,
-		summary:     "System state",
-		description: "Returns a snapshot of the orchestrator. It lists running sessions, the retry queue, issues that are parked, out of budget, waiting on a pull request reaction or between stages, and what needs a person, along with totals, rate limits, the workflow configuration in effect and the health of Sortie's own checks.",
-		method:      http.MethodGet,
-		responses:   jsonResponses(reflect.TypeFor[stateResponse](), http.StatusOK),
+		pattern: "/api/v1/state",
+		tag:     tagState,
+		summary: "System state",
+		description: "Returns a snapshot of the orchestrator. It lists running sessions, the retry queue, issues that are parked, out of budget, waiting on a pull request reaction or between stages, and what needs a person, along with totals, rate limits, the workflow configuration in effect and the health of Sortie's own checks.\n\n" +
+			"`caller` says who asks: `role` is the role this request holds, and `user_name` is `null` unless the caller is a signed-in user. " +
+			"While authentication is off, `sign_in_remedy` says how the host turns it on, and it is `null` otherwise. " +
+			"With `setup_link`, run `sortie admin setup-link`. With `auth_on`, run `sortie admin auth on`. With `setup_file`, complete setup with the token in the setup file. " +
+			"With `stopped_setup_link` and `stopped_auth_on`, stop Sortie first and then run `sortie admin setup-link` or `sortie admin auth on`. " +
+			"`exposure` is `null` unless Sortie serves callers without a credential and listens beyond loopback, has a configured host name, or has served a host name that is not listed. " +
+			"`unlisted_hosts` holds those unlisted names. `503` with the code `authentication_unavailable` also means that Sortie could not read the name of the caller.",
+		method:    http.MethodGet,
+		responses: jsonResponses(reflect.TypeFor[stateResponse](), http.StatusOK),
 	},
 	{
 		pattern:     "/api/v1/runs",
@@ -310,7 +316,7 @@ var apiRoutes = []apiRoute{
 		pattern:     "/api/v1/auth/exchange",
 		tag:         tagSignIn,
 		summary:     "Set a password with a link",
-		description: "Spends a setup, invite, or reset link, sets the password of its user, ends that user's earlier sessions, and starts a new one. A setup link creates the first administrator and turns authentication on, so it needs `name`, the name of that administrator. An invite or a reset link refuses `name` with `400`. `token` is the part of the link after `#`. A password has 15 to 256 characters. `401` means that the link was used, was replaced, or has expired. `409` means that the name is taken. After `400`, `409`, or `503` the link still works. After `500` with the code `session_not_started` the password is set, so sign in with it.",
+		description: "Spends a setup, invite, or reset link, sets the password of its user, ends that user's earlier sessions, and starts a new one. A setup link creates the first administrator and turns authentication on, so it needs `name`, the name of that administrator. An invite or a reset link refuses `name` with `400`. `token` is the part of the link after `#`. A password has 15 to 256 characters. `401` means that the link was used, was replaced, or has expired. `409` means that the name is taken. The `400` with the code `invalid_password_length` of an unused invite or reset link carries `user_name`, the user of the link, so a request with an empty `password` names that user and spends nothing. After `400`, `409`, or `503` with the code `sign_in_busy` the link still works. `503` with the code `authentication_unavailable` means that Sortie could not use its store, and the password may or may not have been set. After `500` with the code `session_not_started` the password is set, so sign in with it.",
 		method:      http.MethodPost,
 		requestBody: reflect.TypeFor[exchangeRequest](),
 		responses: slices.Concat(

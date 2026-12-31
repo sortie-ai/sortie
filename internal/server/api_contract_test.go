@@ -54,6 +54,8 @@ const apiDescription = "Read and control a running Sortie orchestrator. The API 
 	"- A `GET` request needs the `viewer` role, and every other request needs the `operator` role. " +
 	"The exceptions are the routes under `/api/v1/users` and `/api/v1/service-accounts`, which need the `admin` role, and sign-out, which needs a credential with any role or none.\n" +
 	"- `401` means that the request needs a credential, that its API token is not valid, or that a sign-in or a link was refused.\n" +
+	"- While setup is incomplete, the `401` with the code `authentication_required` of a caller that has to complete it carries `setup`: " +
+	"`command` when `sortie admin` reaches this Sortie, and `file` when setup uses the token in the setup file.\n" +
 	"- `403` means that the caller may not make the request: its role is too low, the host name is not allowed without a credential, " +
 	"a page on another origin sent the request, a state-changing request with the session cookie had neither a `Sec-Fetch-Site` nor an `Origin` header, " +
 	"or the request carried a credential and Sortie could not tell that it was sent over HTTPS. " +
@@ -171,6 +173,10 @@ var contractEnums = map[reflect.Type]map[string][]string{
 	reflect.TypeFor[issueAPITokenRequest]():        {"role": roleValues()},
 	reflect.TypeFor[apiTokenResponse]():            {"role": roleValues()},
 	reflect.TypeFor[issuedAPITokenResponse]():      {"role": roleValues()},
+
+	reflect.TypeFor[errorDetail]():    {"setup": {setupByCommand, setupByFile}},
+	reflect.TypeFor[callerResponse](): {"role": roleValues()},
+	reflect.TypeFor[stateResponse]():  {"sign_in_remedy": remedyValues()},
 }
 
 var contractNeverNull = map[reflect.Type][]string{
@@ -179,6 +185,7 @@ var contractNeverNull = map[reflect.Type][]string{
 
 	reflect.TypeFor[serviceAccountsResponse](): {"service_accounts"},
 	reflect.TypeFor[apiTokensResponse]():       {"tokens"},
+	reflect.TypeFor[exposureResponse]():        {"unlisted_hosts"},
 }
 
 // Members come from types, not route rows, so a member's deprecation lives
@@ -230,6 +237,16 @@ func usageWindowStatusValues() []string {
 
 func roleValues() []string {
 	return []string{auth.RoleViewer.String(), auth.RoleOperator.String(), auth.RoleAdmin.String()}
+}
+
+func remedyValues() []string {
+	return []string{
+		string(auth.RemedySetupLink),
+		string(auth.RemedyAuthOn),
+		string(auth.RemedySetupFile),
+		string(auth.RemedyStoppedSetupLink),
+		string(auth.RemedyStoppedAuthOn),
+	}
 }
 
 func declaredHoldReasons(t *testing.T) []string {
