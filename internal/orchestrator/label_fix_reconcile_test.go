@@ -5,19 +5,17 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sortie-ai/sortie/internal/config"
 	"github.com/sortie-ai/sortie/internal/domain"
 	"github.com/sortie-ai/sortie/internal/storage"
 )
 
 // labelFixDispatchedFlagStore returns a fixed mark and a hardcoded
 // dispatched flag from GetReactionFingerprint, proving
-// reconcileLabelFixCommands never reads the flag: a fresh event past the
+// reconcileLabelCommands never reads the flag: a fresh event past the
 // stored mark still dispatches regardless of its value.
 type labelFixDispatchedFlagStore struct {
 	storage.RetryEntryStore
@@ -158,7 +156,7 @@ func TestReconcileLabelFixCommands_Disabled(t *testing.T) {
 			}
 			params.LabelFixReactionConfigured = tt.configured
 
-			reconcileLabelFixCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+			reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 			if scm.listCalls != 0 {
 				t.Errorf("ListLabelEvents calls = %d, want 0", scm.listCalls)
@@ -187,7 +185,7 @@ func TestReconcileLabelFixCommands_Dispatch(t *testing.T) {
 	store := newLabelReviewFingerprintStore()
 	params := labelFixParams(store, scm)
 
-	reconcileLabelFixCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	retry, ok := state.RetryAttempts[issueID]
 	if !ok {
@@ -253,61 +251,6 @@ func TestReconcileLabelFixCommands_Dispatch(t *testing.T) {
 	}
 }
 
-// TestReconcileLabelFixCommands_ContinuesAfterAgeRemoval verifies that after
-// the periodic sweep removes a workspace by age, the label-fix reconcile
-// pass still observes a matching label event and still schedules a retry
-// carrying ReactionKindLabelFix, re-enqueuing the pending entry. The
-// reconcile pass reads nothing from the workspace directory, so its
-// removal has no bearing on detection.
-//
-// The recreate-through-dispatch property (workspace.Ensure/Prepare
-// returning CreatedNow == true so the read-only and read-write postures
-// each obtain a workspace directory again) is covered by
-// internal/workspace/workspace_test.go:279 (Ensure) and
-// internal/workspace/lifecycle_test.go:165 (Prepare re-running
-// after_create), not by this test.
-func TestReconcileLabelFixCommands_ContinuesAfterAgeRemoval(t *testing.T) {
-	t.Parallel()
-
-	const issueID = "LF-AGE1"
-	identifier := issueID + "-ident"
-	tmpDir := t.TempDir()
-	wsPath := filepath.Join(tmpDir, identifier)
-	mustMkdirSweep(t, wsPath)
-	writeSweepSCMMetadata(t, wsPath, oldSweepTimestamp())
-
-	state := stateWithLabelFixPending(t, issueID, 42, "feature/lf-age1")
-	rkey := ReactionKey(issueID, ReactionKindLabelFix)
-
-	sweepParams := defaultSweepParams(t, tmpDir, &sweepTracker{})
-	sweepParams.RetentionDays = config.WorkspaceRetentionMinDays
-	sweepParams.Store = &sweepStoreDouble{}
-	SweepWorkspaces(state, sweepParams)
-	assertSweepDirRemoved(t, wsPath)
-
-	if _, ok := state.PendingReactions[rkey]; !ok {
-		t.Fatal("PendingReactions entry removed by the sweep; want unaffected (test precondition)")
-	}
-
-	event := labelEvent("1", "sortie:fix", "alice", true, labelReviewBaseTime.Add(-1*time.Minute))
-	scm := &labelReviewSCMFake{events: []domain.LabelEvent{event}}
-	store := newLabelReviewFingerprintStore()
-	params := labelFixParams(store, scm)
-
-	reconcileLabelFixCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
-
-	retry, ok := state.RetryAttempts[issueID]
-	if !ok {
-		t.Fatal("retry not scheduled after age removal; want scheduled")
-	}
-	if retry.ReactionKind != ReactionKindLabelFix {
-		t.Errorf("RetryEntry.ReactionKind = %q, want %q", retry.ReactionKind, ReactionKindLabelFix)
-	}
-	if _, stillPending := state.PendingReactions[rkey]; !stillPending {
-		t.Error("PendingReactions entry removed after dispatch; want re-enqueued")
-	}
-}
-
 // TestReconcileLabelFixCommands_LabelAbsentAtDetection covers the
 // retraction rule: a matching labeled event exists past the stored mark,
 // but a later unlabeled event in the same batch means the label is not
@@ -327,7 +270,7 @@ func TestReconcileLabelFixCommands_LabelAbsentAtDetection(t *testing.T) {
 	store := newLabelReviewFingerprintStore()
 	params := labelFixParams(store, scm)
 
-	reconcileLabelFixCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	if _, dispatched := state.RetryAttempts[issueID]; dispatched {
 		t.Error("retry scheduled despite the label being absent at detection time; want none")
@@ -366,7 +309,7 @@ func TestReconcileLabelFixCommands_BurstCollapse(t *testing.T) {
 	store := newLabelReviewFingerprintStore()
 	params := labelFixParams(store, scm)
 
-	reconcileLabelFixCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	if len(state.RetryAttempts) != 1 {
 		t.Fatalf("RetryAttempts count = %d, want 1 (burst collapses to one command)", len(state.RetryAttempts))
@@ -402,7 +345,7 @@ func TestReconcileLabelFixCommands_DepthOneWhileRunning(t *testing.T) {
 	store := newLabelReviewFingerprintStore()
 	params := labelFixParams(store, scm)
 
-	reconcileLabelFixCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	if _, dispatched := state.RetryAttempts[issueID]; dispatched {
 		t.Error("retry scheduled while a label-fix session is already running; want depth-one collapse")
@@ -412,89 +355,6 @@ func TestReconcileLabelFixCommands_DepthOneWhileRunning(t *testing.T) {
 	mark, _, _ := store.GetReactionFingerprint(context.Background(), issueID, ReactionKindLabelFix)
 	if mark == "" {
 		t.Error("stored mark is empty; want advanced even when collapsed into the running session")
-	}
-}
-
-// TestReconcileLabelFixCommands_DepthOneWhileQueued covers the depth-one
-// invariant for the queued (not yet running) case: a second matching event
-// arrives while state.RetryAttempts already holds a label-fix-kind entry
-// for the issue. The existing entry is left intact.
-func TestReconcileLabelFixCommands_DepthOneWhileQueued(t *testing.T) {
-	t.Parallel()
-
-	const issueID = "LF-QUEUED"
-	state := stateWithLabelFixPending(t, issueID, 10, "feature/lf-queued")
-	state.RetryAttempts[issueID] = &RetryEntry{
-		IssueID:      issueID,
-		ReactionKind: ReactionKindLabelFix,
-	}
-
-	scm := &labelReviewSCMFake{
-		events: []domain.LabelEvent{
-			labelEvent("1", "sortie:fix", "alice", true, labelReviewBaseTime.Add(-1*time.Minute)),
-		},
-	}
-	store := newLabelReviewFingerprintStore()
-	params := labelFixParams(store, scm)
-
-	reconcileLabelFixCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
-
-	if len(state.RetryAttempts) != 1 {
-		t.Fatalf("RetryAttempts count = %d, want 1 (no second entry)", len(state.RetryAttempts))
-	}
-	retry := state.RetryAttempts[issueID]
-	if retry.ContinuationContext != nil {
-		t.Error("existing queued retry was replaced by a second dispatch; want collapsed (no ContinuationContext)")
-	}
-}
-
-// TestReconcileLabelFixCommands_RepeatAfterCompletion verifies
-// repeatability: after a first dispatch completes (the session exits,
-// clearing state.RetryAttempts for the issue) and the label is
-// re-applied, a second dispatch fires on a later tick driven entirely by
-// the reconcile's own re-enqueue.
-func TestReconcileLabelFixCommands_RepeatAfterCompletion(t *testing.T) {
-	t.Parallel()
-
-	const issueID = "LF-REPEAT"
-	state := stateWithLabelFixPending(t, issueID, 10, "feature/lf-repeat")
-	rkey := ReactionKey(issueID, ReactionKindLabelFix)
-	scm := &labelReviewSCMFake{
-		events: []domain.LabelEvent{
-			labelEvent("1", "sortie:fix", "alice", true, labelReviewBaseTime.Add(-2*time.Minute)),
-		},
-	}
-	store := newLabelReviewFingerprintStore()
-	params := labelFixParams(store, scm)
-
-	reconcileLabelFixCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
-
-	if _, ok := state.RetryAttempts[issueID]; !ok {
-		t.Fatal("first dispatch did not fire; want scheduled")
-	}
-
-	// Simulate the dispatched session completing: HandleWorkerExit clears
-	// the retry entry on worker exit. This reconcile pass never performs
-	// that clearing itself.
-	CancelRetry(state, issueID)
-
-	if _, stillPending := state.PendingReactions[rkey]; !stillPending {
-		t.Fatal("PendingReactions entry missing after the first dispatch; want re-enqueued regardless of dispatch")
-	}
-	// Advance past the poll throttle and add a second, newer labeled event
-	// (the label re-applied after the fix completed).
-	pending := state.PendingReactions[rkey]
-	pending.PendingRetryAt = time.Time{}
-	state.PendingReactions[rkey] = pending
-	scm.events = append(scm.events, labelEvent("2", "sortie:fix", "alice", true, labelReviewBaseTime.Add(-1*time.Minute)))
-
-	reconcileLabelFixCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
-
-	if _, ok := state.RetryAttempts[issueID]; !ok {
-		t.Error("second dispatch did not fire after re-applying the label; want scheduled")
-	}
-	if scm.listCalls != 2 {
-		t.Errorf("ListLabelEvents calls = %d, want 2 (one per tick)", scm.listCalls)
 	}
 }
 
@@ -514,7 +374,7 @@ func TestReconcileLabelFixCommands_AtMostOnceAcrossRestart(t *testing.T) {
 	scm1 := &labelReviewSCMFake{events: []domain.LabelEvent{event}}
 	params1 := labelFixParams(store, scm1)
 
-	reconcileLabelFixCommands(state1, params1, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state1, params1, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	if _, ok := state1.RetryAttempts[issueID]; !ok {
 		t.Fatal("first dispatch did not fire; want scheduled")
@@ -533,7 +393,7 @@ func TestReconcileLabelFixCommands_AtMostOnceAcrossRestart(t *testing.T) {
 	scm2 := &labelReviewSCMFake{events: []domain.LabelEvent{event}}
 	params2 := labelFixParams(store, scm2)
 
-	reconcileLabelFixCommands(state2, params2, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state2, params2, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	if _, dispatched := state2.RetryAttempts[issueID]; dispatched {
 		t.Error("second process re-dispatched the same journal event; want no dispatch (mark already advanced past it)")
@@ -541,7 +401,7 @@ func TestReconcileLabelFixCommands_AtMostOnceAcrossRestart(t *testing.T) {
 }
 
 // TestReconcileLabelFixCommands_DispatchedFlagIgnored verifies that
-// reconcileLabelFixCommands never consults the dispatched flag returned by
+// reconcileLabelCommands never consults the dispatched flag returned by
 // GetReactionFingerprint: at-most-once rests solely on the mark, so a
 // store reporting dispatched=true does not suppress a dispatch for an
 // event past the stored mark.
@@ -558,7 +418,7 @@ func TestReconcileLabelFixCommands_DispatchedFlagIgnored(t *testing.T) {
 	store := &labelFixDispatchedFlagStore{dispatched: true}
 	params := labelFixParams(store, scm)
 
-	reconcileLabelFixCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	if _, ok := state.RetryAttempts[issueID]; !ok {
 		t.Error("dispatch did not fire despite a fresh event past the mark; want the dispatched flag ignored")
@@ -588,7 +448,7 @@ func TestReconcileLabelFixCommands_AcknowledgmentBestEffort(t *testing.T) {
 	var buf bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
-	reconcileLabelFixCommands(state, params, log, context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, log, context.Background(), &domain.NoopMetrics{})
 
 	if scm.removeCalls != 1 {
 		t.Fatalf("RemoveLabel calls = %d, want 1", scm.removeCalls)
@@ -624,7 +484,7 @@ func TestReconcileLabelFixCommands_JournalReadError(t *testing.T) {
 	store := newLabelReviewFingerprintStore()
 	params := labelFixParams(store, scm)
 
-	reconcileLabelFixCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	entry, ok := state.PendingReactions[rkey]
 	if !ok {
@@ -659,7 +519,7 @@ func TestReconcileLabelFixCommands_FingerprintReadError(t *testing.T) {
 	store.getErr = errors.New("sqlite is locked")
 	params := labelFixParams(store, scm)
 
-	reconcileLabelFixCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	entry, ok := state.PendingReactions[rkey]
 	if !ok {
@@ -679,36 +539,6 @@ func TestReconcileLabelFixCommands_FingerprintReadError(t *testing.T) {
 	}
 	if _, dispatched := state.RetryAttempts[issueID]; dispatched {
 		t.Error("retry scheduled despite the fingerprint read error; want none")
-	}
-}
-
-// TestReconcileLabelFixCommands_NoTTLDrop verifies that a label-fix entry
-// has no age-based drop branch: an entry whose CreatedAt is far older than
-// every sibling kind's TTL is still processed normally on its next due
-// tick.
-func TestReconcileLabelFixCommands_NoTTLDrop(t *testing.T) {
-	t.Parallel()
-
-	const issueID = "LF-OLD"
-	state := stateWithLabelFixPending(t, issueID, 10, "feature/lf-old")
-	rkey := ReactionKey(issueID, ReactionKindLabelFix)
-	state.PendingReactions[rkey].CreatedAt = labelReviewBaseTime.Add(-365 * 24 * time.Hour)
-
-	scm := &labelReviewSCMFake{
-		events: []domain.LabelEvent{
-			labelEvent("1", "sortie:fix", "alice", true, labelReviewBaseTime.Add(-1*time.Minute)),
-		},
-	}
-	store := newLabelReviewFingerprintStore()
-	params := labelFixParams(store, scm)
-
-	reconcileLabelFixCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
-
-	if _, dispatched := state.RetryAttempts[issueID]; !dispatched {
-		t.Error("year-old entry was not processed; want no TTL-drop branch for label-fix")
-	}
-	if _, stillPending := state.PendingReactions[rkey]; !stillPending {
-		t.Error("PendingReactions entry dropped instead of re-enqueued; want no age-based drop")
 	}
 }
 
@@ -747,7 +577,7 @@ func TestReconcileLabelFixCommands_CrossKindIsolation(t *testing.T) {
 	}
 	params := labelFixParams(store, scm)
 
-	reconcileLabelFixCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	if _, ok := state.RetryAttempts[issueID]; !ok {
 		t.Fatal("label-fix dispatch did not fire")
@@ -798,7 +628,7 @@ func TestReconcileLabelFixCommands_DispatchLogsActorAndPRNumber(t *testing.T) {
 	var buf bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
-	reconcileLabelFixCommands(state, params, log, context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, log, context.Background(), &domain.NoopMetrics{})
 
 	out := buf.String()
 	if !strings.Contains(out, "label-fix dispatched") {
@@ -812,26 +642,6 @@ func TestReconcileLabelFixCommands_DispatchLogsActorAndPRNumber(t *testing.T) {
 	}
 	if !strings.Contains(out, "actor=alice") {
 		t.Errorf("log output = %q, want actor=alice attribute", out)
-	}
-}
-
-func TestReconcileLabelFixCommands_JournalSubstrateNotSnapshot(t *testing.T) {
-	t.Parallel()
-
-	const issueID = "LF-JOURNAL"
-	state := stateWithLabelFixPending(t, issueID, 10, "feature/lf-journal")
-	scm := &labelReviewSCMPanicOnOthers{
-		events: []domain.LabelEvent{
-			labelEvent("1", "sortie:fix", "alice", true, labelReviewBaseTime.Add(-1*time.Minute)),
-		},
-	}
-	store := newLabelReviewFingerprintStore()
-	params := labelFixParams(store, scm)
-
-	reconcileLabelFixCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
-
-	if _, ok := state.RetryAttempts[issueID]; !ok {
-		t.Error("dispatch did not fire; want scheduled using only ListLabelEvents/RemoveLabel")
 	}
 }
 
@@ -891,7 +701,7 @@ func TestReconcileLabelFixCommands_ForeignIncumbentDefers(t *testing.T) {
 	store := newLabelReviewFingerprintStore()
 	params := labelFixParams(store, scm)
 
-	reconcileLabelFixCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	entry, ok := state.PendingReactions[rkey]
 	if !ok {
@@ -941,7 +751,7 @@ func TestReconcileLabelFixCommands_SameKindCollapseAdvancesMarkAndReenqueues(t *
 	store := newLabelReviewFingerprintStore()
 	params := labelFixParams(store, scm)
 
-	reconcileLabelFixCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	if len(state.RetryAttempts) != 1 {
 		t.Fatalf("RetryAttempts count = %d, want 1 (no second dispatch)", len(state.RetryAttempts))

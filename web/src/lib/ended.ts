@@ -1,6 +1,7 @@
 import { fmtClock, parseInstant } from "@/lib/format";
 
 import type {
+  AttentionItemResponse,
   IssueDetailResponse,
   IssueOutcomeResponse,
   PrLoopStationResponse,
@@ -28,13 +29,40 @@ export function hasSeveralTerminalStates(
   return (terminalStates ?? []).length >= 2;
 }
 
-/** Gives the clock time an issue's closing line carries: when its ending was observed once it ended, else now. */
+/** Whether the issue's page shows a card that gives the reason a hold handed the issue off, acknowledged or not. */
+export function hasHandoffReasonCard(
+  attention: readonly AttentionItemResponse[],
+  issueId: string,
+): boolean {
+  return attention.some(
+    (item) =>
+      item.issue_id === issueId &&
+      item.kind === "reaction_escalated" &&
+      Boolean(item.evidence.reason),
+  );
+}
+
+// An issue stays watched after its handoff, so its status alone does not tell; the served texts are
+// compared whole and never parsed.
+function statesHandoff(sentence: string, outcome: IssueOutcomeResponse): boolean {
+  return (
+    outcome.kind === "handed_off" &&
+    (sentence === outcome.status_text_full || sentence === outcome.handoff_checks?.text)
+  );
+}
+
+/** Gives the clock time an issue's closing line carries: when its ending was observed, once it ended or `sentence` states its handoff, else now. */
 export function closingClock(
   detail: Pick<IssueDetailResponse, "status" | "history">,
+  sentence: string,
   now: number,
 ): string {
-  const ending = detail.status === "history" ? detail.history?.issue_outcome : null;
-  return fmtClock(ending ? ending.observed_at : new Date(now));
+  const outcome = detail.history?.issue_outcome;
+  const isStated =
+    outcome !== null &&
+    outcome !== undefined &&
+    (detail.status === "history" || statesHandoff(sentence, outcome));
+  return fmtClock(isStated ? outcome.observed_at : new Date(now));
 }
 
 /** An issue whose newest run today ended with an outcome and which Sortie no longer holds. */
@@ -58,6 +86,7 @@ function activeIssueIds(state: StateResponse): Set<string> {
     state.parked,
     state.pending_reactions,
     state.between_stages,
+    state.handoff_holds,
     state.held,
   ];
   return new Set(lists.flatMap((list) => (list ?? []).map((entry) => entry.issue_id)));

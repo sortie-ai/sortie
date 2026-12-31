@@ -18,10 +18,8 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -275,7 +273,7 @@ func (a *GiteaAdapter) readCatalogLabelNames(ctx context.Context, states issueki
 	orgLabels, err := a.paginateLabels(ctx, "/orgs/"+url.PathEscape(a.owner)+"/labels")
 	switch {
 	case err == nil, domain.IsNotFound(err):
-	case isForbidden(err):
+	case scmcore.IsRefused(err):
 		level := slog.LevelDebug
 		if len(states.MissingActiveLabels(giteaLabelNames(repoLabels))) > 0 {
 			level = slog.LevelWarn
@@ -287,13 +285,6 @@ func (a *GiteaAdapter) readCatalogLabelNames(ctx context.Context, states issueki
 	}
 
 	return giteaLabelNames(append(repoLabels, orgLabels...)), nil
-}
-
-// isForbidden reports whether err is a 403, which Gitea answers a token
-// lacking a scope, as opposed to the 401 that rejects the token itself.
-func isForbidden(err error) bool {
-	var te *domain.TrackerError
-	return errors.As(err, &te) && te.Status == http.StatusForbidden
 }
 
 // paginateLabels pages a label-array route to exhaustion through the Link

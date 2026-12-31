@@ -23,6 +23,7 @@ type Situation struct {
 	BetweenStages    *orchestrator.SnapshotStageHop
 	PendingReactions []orchestrator.SnapshotPendingReaction // the issue's rows
 	ReactionsHeld    bool                                   // a park keeps the reactions from starting fix runs
+	HandoffHold      *orchestrator.SnapshotHandoffHold      // nil when the handoff is not held
 	Spend            *Spend                                 // nil when run history was not read
 }
 
@@ -86,6 +87,9 @@ type outcomePair struct {
 
 func selectOutcomes(s Situation, c Context) []outcomePair {
 	var pairs []outcomePair
+	if pair, ok := handoffHoldPair(s, c); ok {
+		pairs = append(pairs, pair)
+	}
 	switch {
 	case s.Running != nil:
 		if s.Running.ReactionKind == "" {
@@ -118,6 +122,18 @@ func selectOutcomes(s Situation, c Context) []outcomePair {
 	return pairs
 }
 
+// handoffHoldPair is what a held handoff leads to. A park keeps the hold from
+// moving the issue.
+func handoffHoldPair(s Situation, c Context) (outcomePair, bool) {
+	handoff := strings.TrimSpace(c.Shape.Tracker.HandoffState)
+	if s.HandoffHold == nil || s.ReactionsHeld || handoff == "" {
+		return outcomePair{}, false
+	}
+	data := newData()
+	data["State"] = handoff
+	return outcomePair{condition: "next_when_checks_pass", text: "next_handoff_held", data: data}, true
+}
+
 // newData returns the data map of one pair with every key a next outcome
 // template reads set to its zero value, since a missing key fails the render.
 func newData() map[string]any {
@@ -137,6 +153,7 @@ func newData() map[string]any {
 		"Handoff":         "",
 		"NoChange":        "",
 		"Watch":           []string{},
+		"HoldsHandoff":    false,
 		"Budget":          new(int64),
 		"MoneyHold":       false,
 		"TokenHold":       false,
@@ -312,6 +329,7 @@ func runPairs(s Situation, c Context) []outcomePair {
 // nothing, and the reactions that watch the pull request a run leaves.
 func recordHandoff(data map[string]any, shape *orchestrator.WorkflowShape, handoff string) {
 	data["Handoff"] = handoff
+	data["HoldsHandoff"] = shape.Reactions.CIFailure != nil && shape.Reactions.CIFailure.HoldsHandoff
 	noChange := strings.TrimSpace(shape.Tracker.NoChangeState)
 	if !strings.EqualFold(noChange, handoff) {
 		data["NoChange"] = noChange

@@ -71,8 +71,7 @@ func reconcileReviewComments(state *State, params ReconcileParams, log *slog.Log
 		entryLog := logging.WithIssue(log, pending.IssueID, pending.Identifier)
 		rkey := ReactionKey(pending.IssueID, ReactionKindReview)
 
-		// A standing escalation is never aged out; its own facts end it.
-		windowElapsed := ttl > 0 && !pending.escalationStands() && now.Sub(watchWindowStart(pending)) > ttl
+		windowElapsed := watchWindowElapsed(state, pending, ttl, now)
 
 		dropWatch := func() {
 			cancelReactionTriage(pending)
@@ -291,7 +290,7 @@ func reconcileReviewComments(state *State, params ReconcileParams, log *slog.Log
 			continue
 		}
 
-		if wait, held := reactionHold(state, pending.IssueID); held {
+		if wait, held := holdOn(state, pending.IssueID, onFix); held {
 			logHoldDeferral(entryLog, ReactionKindReview, wait)
 			pending.PendingRetryAt = now.Add(pollInterval)
 			pending.WatchRestartedAt = pending.PendingRetryAt
@@ -299,7 +298,7 @@ func reconcileReviewComments(state *State, params ReconcileParams, log *slog.Log
 			continue
 		}
 
-		if incumbent := retrySlotIncumbent(state, pending.IssueID); incumbent != nil {
+		if incumbent := retrySlotIncumbent(state, pending.IssueID); incumbent != nil || fixWaitsForRun(state, pending.IssueID, params.HandoffState) {
 			logRetrySlotDeferral(entryLog, ReactionKindReview, incumbent)
 			pending.WatchRestartedAt = now
 			requeueReaction(state, key, pending, waitRetrySlot)

@@ -161,6 +161,22 @@ var (
 	vAgentTextBody = str("agent_text", "Waiting for a decision on the schema.", "The agent's statement, masked of registered secrets, empty when the agent gave none").empty()
 )
 
+func ciFailureValues() []contractValue {
+	return []contractValue{
+		vRef,
+		count("attempts", "CI-fix continuations run"),
+		count("failing_count", "Failing checks"),
+		flag("has_failing_checks", "failing_count is above zero"),
+		objList("checks", "Every check run, in result order",
+			str("name", "build", "The check name"),
+			str("conclusion", "failure", "The conclusion the forge reports, an open set"),
+			str("details_url", "https://ci.example.com/runs/1", "The details link, empty when none").empty(),
+			flag("failing", "Whether the check failed"),
+		),
+		strList("failing_check_names", []string{"build", "lint"}, "The names of the failing checks"),
+	}
+}
+
 var contractEvents = []contractEvent{
 	{event: domain.EventTypeSessionStarted},
 	{event: domain.EventSessionCompleted, values: []contractValue{vElapsed, vTurns, vRetry}},
@@ -174,20 +190,13 @@ var contractEvents = []contractEvent{
 		count("next_attempt", "The scheduled attempt, 0 when no retry is scheduled"),
 	}},
 	{event: domain.EventEscalationCIFailure, cases: []contractCase{
-		{name: "exhausted", values: []contractValue{
-			vRef,
-			count("attempts", "CI-fix continuations run"),
-			count("failing_count", "Failing checks"),
-			flag("has_failing_checks", "failing_count is above zero"),
-			objList("checks", "Every check run, in result order",
-				str("name", "build", "The check name"),
-				str("conclusion", "failure", "The conclusion the forge reports, an open set"),
-				str("details_url", "https://ci.example.com/runs/1", "The details link, empty when none").empty(),
-				flag("failing", "Whether the check failed"),
-			),
-			strList("failing_check_names", []string{"build", "lint"}, "The names of the failing checks"),
-		}},
+		{name: "exhausted", values: ciFailureValues()},
 		{name: "triage", values: []contractValue{vRef}},
+		{name: "handoff", values: append(ciFailureValues(),
+			closedStr("reason", "Why the handoff needs a person",
+				"limit_reached", "fixes_used_up", "fix_refused", "triage", "merge_conflict", "checks_unreadable",
+				"other_app_failed", "commit_missing", "pull_request_closed", domain.HandoffReasonWriteRefused),
+		)},
 	}},
 	{event: domain.EventEscalationReviewComments, cases: []contractCase{
 		{name: "exhausted", values: []contractValue{vPR, str("branch", "feature/login", "The pull request branch"), vTurns}},
@@ -240,6 +249,10 @@ var contractEvents = []contractEvent{
 		flag("used_usd_known", "The cost is exact or a lower bound above zero"),
 		count("stopped_in_flight", "Sessions stopped in flight"),
 		flag("has_stopped_in_flight", "stopped_in_flight is above zero"),
+	}},
+	{event: domain.EventHandoffHeld, values: []contractValue{
+		vRef.empty(), vPR,
+		seconds("limit_seconds", 7200, "The longest the handoff waits"),
 	}},
 	{event: domain.EventStageAdvanced, values: []contractValue{vStageFrom, vStageTo, vHopCount, vStageReason}},
 	{event: domain.EventStageNotAdvanced, values: []contractValue{vStageFrom, vStageTo, vHopCount, vStageReason}},

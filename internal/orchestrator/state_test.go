@@ -2306,7 +2306,7 @@ func TestPopulateParked(t *testing.T) {
 		}
 	})
 
-	t.Run("resulting state.Parked is honored by ShouldDispatch", func(t *testing.T) {
+	t.Run("resulting state.Parked is honored by dispatchable", func(t *testing.T) {
 		t.Parallel()
 
 		state := NewState(5000, 4, 0, nil, AgentTotals{})
@@ -2315,8 +2315,8 @@ func TestPopulateParked(t *testing.T) {
 		}, nil)
 
 		issue := domain.Issue{ID: "id-4", Identifier: "PROJ-4", Title: "T", State: "To Do"}
-		if ShouldDispatch(issue, state, []string{"To Do"}, []string{"Done"}) {
-			t.Error("ShouldDispatch dispatched an issue PopulateParked loaded into state.Parked")
+		if dispatchable(issue, state, []string{"To Do"}, []string{"Done"}) {
+			t.Error("dispatchable dispatched an issue PopulateParked loaded into state.Parked")
 		}
 	})
 }

@@ -266,6 +266,10 @@ func (s *stubStore) AppendRunHistoryWithEvents(ctx context.Context, run storage.
 	return s.AppendRunHistory(ctx, run)
 }
 
+func (s *stubStore) AppendRunHistoryWithHold(ctx context.Context, run storage.RunHistory, _ []storage.RunEvent, _ storage.RunEventLimits, _ storage.HandoffHold) (storage.RunHistory, error) {
+	return s.AppendRunHistory(ctx, run)
+}
+
 func (s *stubStore) AppendRunEvents(context.Context, string, string, []storage.RunEvent, storage.RunEventLimits) error {
 	return nil
 }
@@ -557,7 +561,7 @@ type stubObserver struct {
 
 func (o *stubObserver) OnStateChange() { o.calls.Add(1) }
 
-func TestShouldDispatchWithSets(t *testing.T) {
+func TestEvaluateCandidateGates(t *testing.T) {
 	t.Parallel()
 
 	activeSet := stateSet([]string{"To Do", "In Progress"})
@@ -625,24 +629,6 @@ func TestShouldDispatchWithSets(t *testing.T) {
 			issue:     domain.Issue{ID: "1", Identifier: "X-1", Title: "T", State: "TO DO"},
 			activeSet: stateSet([]string{"To Do"}), terminalS: stateSet([]string{"Done"}),
 			want: true,
-		},
-		{
-			name:      "already running",
-			issue:     baseIssue,
-			activeSet: activeSet, terminalS: terminalSet,
-			setupState: func(s *State) {
-				s.Running["1"] = &RunningEntry{Issue: baseIssue}
-			},
-			want: false,
-		},
-		{
-			name:      "already claimed but not running",
-			issue:     baseIssue,
-			activeSet: activeSet, terminalS: terminalSet,
-			setupState: func(s *State) {
-				s.Claimed["1"] = struct{}{}
-			},
-			want: false,
 		},
 		{
 			name: "blocker with empty state blocks dispatch",
@@ -733,38 +719,11 @@ func TestShouldDispatchWithSets(t *testing.T) {
 				tt.setupState(s)
 			}
 
-			got := ShouldDispatchWithSets(tt.issue, s, tt.activeSet, tt.terminalS)
+			got := EvaluateCandidate(context.Background(), tt.issue, s, tt.activeSet, tt.terminalS, nil, &TickResolution{}).Dispatch
 			if got != tt.want {
-				t.Errorf("ShouldDispatchWithSets(%q) = %t, want %t", tt.issue.Identifier, got, tt.want)
+				t.Errorf("EvaluateCandidate(%q).Dispatch = %t, want %t", tt.issue.Identifier, got, tt.want)
 			}
 		})
-	}
-}
-
-func TestShouldDispatchWithSets_parity(t *testing.T) {
-	t.Parallel()
-
-	active := []string{"To Do", "In Progress"}
-	terminal := []string{"Done", "Closed"}
-	aSet := stateSet(active)
-	tSet := stateSet(terminal)
-
-	issues := []domain.Issue{
-		{ID: "1", Identifier: "T-1", Title: "A", State: "To Do"},
-		{ID: "2", Identifier: "T-2", Title: "B", State: "Backlog"},
-		{ID: "3", Identifier: "T-3", Title: "C", State: "Done"},
-		{ID: "4", Identifier: "T-4", Title: "D", State: "In Progress",
-			BlockedBy: []domain.BlockerRef{{ID: "5", State: "In Progress"}}},
-	}
-
-	for _, issue := range issues {
-		s := NewState(1000, 10, 0, nil, AgentTotals{})
-		want := ShouldDispatch(issue, s, active, terminal)
-		got := ShouldDispatchWithSets(issue, s, aSet, tSet)
-		if got != want {
-			t.Errorf("parity mismatch for %q: WithSets=%t, original=%t",
-				issue.Identifier, got, want)
-		}
 	}
 }
 

@@ -270,7 +270,8 @@ type IssueGroupKey struct {
 
 // IssueOutcome is how an issue's latest work ended, as the orchestrator
 // observed it. State is empty for a merged outcome; MergeReactionKind,
-// PRNumber, and PRRepository are set only for a merged outcome.
+// PRNumber, and PRRepository are set only for a merged outcome. The Checks
+// fields are set only for a handoff that ended a handoff hold.
 type IssueOutcome struct {
 	// Kind is "handed_off", "merged", or "terminal".
 	Kind string
@@ -285,6 +286,16 @@ type IssueOutcome struct {
 	PRNumber int
 	// PRRepository is the merged pull request's owner/repo, unmasked.
 	PRRepository string
+	// ChecksReason names why the hold ended.
+	ChecksReason string
+	// ChecksCommit is the commit ChecksText names; empty when it names none.
+	ChecksCommit string
+	// ChecksNamed holds the check names behind the reason, unmasked.
+	ChecksNamed []string
+	// ChecksText is the sentence of the reason, unmasked.
+	ChecksText string
+	// ChecksNeedPerson reports that the end of the hold asked for a person.
+	ChecksNeedPerson bool
 }
 
 // PassRef names one pass of one issue and when its first run was dispatched.

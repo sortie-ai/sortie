@@ -221,25 +221,68 @@ func TestFetchCIStatus_AllPassing(t *testing.T) {
 func TestFetchCIStatus_Failing(t *testing.T) {
 	t.Parallel()
 
-	f := fakeForJob(t, 2001, loadFixture(t, "job_101566349874_steps.json"), loadFixture(t, "job_101566349874.log"))
-	f.checkRuns = loadFixture(t, "check_runs_failing.json")
+	tests := []struct {
+		name        string
+		ignore      []string
+		alsoFailing string
+		wantStatus  domain.CIStatus
+		wantFailing int
+		wantRuns    int
+		wantExcerpt string
+	}{
+		{
+			name:        "failing check",
+			wantStatus:  domain.CIStatusFailing,
+			wantFailing: 1,
+			wantRuns:    2,
+			wantExcerpt: locatedNote("Run tests"),
+		},
+		{
+			name:       "ignored failing check",
+			ignore:     []string{"test"},
+			wantStatus: domain.CIStatusPassing,
+			wantRuns:   1,
+		},
+		{
+			name:        "ignored failing check listed before another failing one",
+			ignore:      []string{"flaky"},
+			alsoFailing: "flaky",
+			wantStatus:  domain.CIStatusFailing,
+			wantFailing: 1,
+			wantRuns:    2,
+			wantExcerpt: locatedNote("Run tests"),
+		},
+	}
 
-	result := fetchFromFake(context.Background(), t, f, 50)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	if result.Status != domain.CIStatusFailing {
-		t.Errorf("Status = %q, want %q", result.Status, domain.CIStatusFailing)
-	}
-	if first, _, _ := strings.Cut(result.LogExcerpt, "\n"); first != locatedNote("Run tests") {
-		t.Errorf("LogExcerpt first line = %q, want %q", first, locatedNote("Run tests"))
-	}
-	if result.FailingCount != 1 {
-		t.Errorf("FailingCount = %d, want 1", result.FailingCount)
-	}
-	if len(result.CheckRuns) != 2 {
-		t.Errorf("len(CheckRuns) = %d, want 2", len(result.CheckRuns))
-	}
-	if n := f.requested("/repos/owner/repo/actions/jobs/2001"); n != 1 {
-		t.Errorf("job object requested %d times for the failing check run's id, want 1", n)
+			f := fakeForJob(t, 2001, loadFixture(t, "job_101566349874_steps.json"), loadFixture(t, "job_101566349874.log"))
+			f.checkRuns = loadFixture(t, "check_runs_failing.json")
+			if tt.alsoFailing != "" {
+				first := `"check_runs": [{"id":9001,"name":"` + tt.alsoFailing + `","status":"completed","conclusion":"failure","app":{"slug":"github-actions"}},`
+				f.checkRuns = []byte(strings.Replace(string(f.checkRuns), `"check_runs": [`, first, 1))
+			}
+			srv := httptest.NewServer(f)
+			t.Cleanup(srv.Close)
+
+			result, err := newTestCIProvider(t, srv.URL, 50).FetchCIStatus(context.Background(), "owner", "repo", "main", tt.ignore...)
+
+			if err != nil {
+				t.Fatalf("FetchCIStatus(ignore %q): %v", tt.ignore, err)
+			}
+			if result.Status != tt.wantStatus || result.FailingCount != tt.wantFailing || len(result.CheckRuns) != tt.wantRuns {
+				t.Errorf("FetchCIStatus(ignore %q) = status %q, failing %d, runs %d, want %q, %d, %d",
+					tt.ignore, result.Status, result.FailingCount, len(result.CheckRuns), tt.wantStatus, tt.wantFailing, tt.wantRuns)
+			}
+			if first, _, _ := strings.Cut(result.LogExcerpt, "\n"); first != tt.wantExcerpt {
+				t.Errorf("LogExcerpt first line = %q, want %q", first, tt.wantExcerpt)
+			}
+			if got, want := f.requested("/repos/owner/repo/actions/jobs/2001") == 1, tt.wantExcerpt != ""; got != want {
+				t.Errorf("job of check run 2001 requested once = %t, want %t", got, want)
+			}
+		})
 	}
 }
 

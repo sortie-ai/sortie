@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"slices"
 	"time"
+
+	"github.com/sortie-ai/sortie/internal/orchestrator"
 )
 
 const (
@@ -11,6 +13,7 @@ const (
 	statusRetrying         = "retrying"
 	statusBudgetExhausted  = "budget_exhausted"
 	statusParked           = "parked"
+	statusHandoffHeld      = "handoff_held"
 	statusPendingReactions = "pending_reactions"
 	statusBetweenStages    = "between_stages"
 )
@@ -45,6 +48,7 @@ type issueRows struct {
 	retry   *retryEntryResponse
 	budget  *budgetExhaustedResponse
 	parked  *parkedEntryResponse
+	hold    *handoffHoldResponse
 	pending []pendingReactionResponse // in served order
 	between *stageHopResponse
 }
@@ -60,6 +64,8 @@ func (r issueRows) status() string {
 		return statusBudgetExhausted
 	case r.parked != nil:
 		return statusParked
+	case r.hold != nil:
+		return statusHandoffHeld
 	case len(r.pending) > 0:
 		return statusPendingReactions
 	case r.between != nil:
@@ -105,6 +111,17 @@ func activeIssueOf(rows issueRows) activeIssueResponse {
 			StagePosition: r.StagePosition, AgentKind: r.AgentKind, ConfiguredModel: r.ConfiguredModel,
 			DispatchedAt: r.DispatchedAt, StatusText: r.StatusText, StatusTextFull: r.StatusTextFull,
 		}
+	case statusHandoffHeld:
+		h := rows.hold
+		// A hold has no watch for a moment after a restart, and its rule and
+		// agent are then unknown.
+		watch, _ := ciRow(rows.pending)
+		return activeIssueResponse{
+			IssueID: h.IssueID, IssueIdentifier: h.IssueIdentifier, DisplayIdentifier: h.DisplayIdentifier,
+			IssueTitle: h.IssueTitle, IssueURL: h.IssueURL, Status: status, RuleName: watch.RuleName,
+			StagePosition: watch.StagePosition, AgentKind: watch.AgentKind, ConfiguredModel: watch.ConfiguredModel,
+			DispatchedAt: watch.DispatchedAt, StatusText: h.StatusText, StatusTextFull: h.StatusTextFull,
+		}
 	case statusPendingReactions:
 		r := decidingPendingReaction(rows.pending)
 		return activeIssueResponse{
@@ -122,6 +139,14 @@ func activeIssueOf(rows issueRows) activeIssueResponse {
 			DispatchedAt: r.DispatchedAt, StatusText: r.StatusText, StatusTextFull: r.StatusTextFull,
 		}
 	}
+}
+
+func ciRow(rows []pendingReactionResponse) (pendingReactionResponse, bool) {
+	i := slices.IndexFunc(rows, func(r pendingReactionResponse) bool { return r.Kind == orchestrator.ReactionKindCI })
+	if i < 0 {
+		return pendingReactionResponse{}, false
+	}
+	return rows[i], true
 }
 
 // activeIssuesOf merges the row lists of resp into one entry per issue,
@@ -149,6 +174,9 @@ func activeIssuesOf(resp stateResponse, order map[string]time.Time) []activeIssu
 	}
 	for i := range resp.Parked {
 		rowsOf(resp.Parked[i].IssueID).parked = &resp.Parked[i]
+	}
+	for i := range resp.HandoffHolds {
+		rowsOf(resp.HandoffHolds[i].IssueID).hold = &resp.HandoffHolds[i]
 	}
 	for i := range resp.BetweenStages {
 		rowsOf(resp.BetweenStages[i].IssueID).between = &resp.BetweenStages[i]

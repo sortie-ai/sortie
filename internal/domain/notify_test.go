@@ -125,7 +125,7 @@ func TestEventTypes_Catalog(t *testing.T) {
 		"session.started", "session.completed", "session.stopped", "session.failed",
 		"escalation.ci_failure", "escalation.review_comments", "escalation.bot_review",
 		"escalation.merge_conflicts", "escalation.auto_merge", "escalation.merge_completion",
-		"auto_merge.merged", "budget.held", "stage.advanced", "stage.not_advanced", "agent.message",
+		"auto_merge.merged", "budget.held", "handoff.held", "stage.advanced", "stage.not_advanced", "agent.message",
 	}
 
 	got := EventTypes()

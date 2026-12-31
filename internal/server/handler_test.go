@@ -12,6 +12,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -28,6 +29,7 @@ import (
 	"github.com/sortie-ai/sortie/internal/registry"
 	"github.com/sortie-ai/sortie/internal/sentence"
 	"github.com/sortie-ai/sortie/internal/storage"
+	"github.com/sortie-ai/sortie/internal/storage/sqlite"
 )
 
 type stubStates struct {
@@ -1556,7 +1558,7 @@ func TestToStateResponse(t *testing.T) {
 
 		assertJSONKeys(t, got, map[string]any{
 			"counts": map[string]any{
-				"running": 0, "retrying": 0, "budget_exhausted": 0, "parked": 0, "pending_reactions": 2, "between_stages": 0, "held": 0, "attention": 1,
+				"running": 0, "retrying": 0, "budget_exhausted": 0, "parked": 0, "pending_reactions": 2, "between_stages": 0, "held": 0, "handoff_holds": 0, "attention": 1,
 			},
 			"pending_reactions": json.RawMessage(wantPendingReactionsJSON),
 		})
@@ -1573,7 +1575,7 @@ func TestToStateResponse(t *testing.T) {
 
 		assertJSONKeys(t, got, map[string]any{
 			"counts": map[string]any{
-				"running": 0, "retrying": 0, "budget_exhausted": 0, "parked": 0, "pending_reactions": 0, "between_stages": 1, "held": 0, "attention": 0,
+				"running": 0, "retrying": 0, "budget_exhausted": 0, "parked": 0, "pending_reactions": 0, "between_stages": 1, "held": 0, "handoff_holds": 0, "attention": 0,
 			},
 			"between_stages": json.RawMessage(`[{"issue_id": "id-1", "issue_identifier": "MT-1", "source_rule": "specify",
 				"target_rule": "implement", "target_label": "stage:implement", "hopped_at": null, "dispatched_at": null, "stage_position": null, "hold": null,
@@ -4097,6 +4099,249 @@ func TestStateStallInstants(t *testing.T) {
 			} {
 				if got, want := pair[0], pair[1]; (got == nil) != (want == nil) || got != nil && !got.Equal(*want) {
 					t.Errorf("running row %s = %v, want %v", name, got, want)
+				}
+			}
+		})
+	}
+}
+
+const (
+	handoffHead    = "abc1234f00000000000000000000000000000000"
+	handoffNewHead = "def5678f00000000000000000000000000000000"
+)
+
+type handoffTracker struct {
+	domain.TrackerAdapter
+	state string
+}
+
+type handoffForge struct {
+	domain.SCMAdapter
+	domain.CIStatusProvider
+
+	tracker *handoffTracker
+	head    string
+	status  domain.CIStatus
+}
+
+func (f *handoffTracker) FetchIssueByID(_ context.Context, issueID string) (domain.Issue, error) {
+	return domain.Issue{ID: issueID, Identifier: "MT-1", State: f.state}, nil
+}
+
+func (f *handoffTracker) FetchIssueStatesAndLabelsByIDs(_ context.Context, issueIDs []string) (map[string]domain.IssueStateAndLabels, error) {
+	return map[string]domain.IssueStateAndLabels{issueIDs[0]: {State: f.state}}, nil
+}
+
+func (f *handoffTracker) TransitionIssue(_ context.Context, _, state string) error {
+	f.state = state
+	return nil
+}
+
+func (*handoffTracker) AddLabel(context.Context, string, string) error    { return nil }
+func (*handoffTracker) RemoveLabel(context.Context, string, string) error { return nil }
+
+func (f *handoffForge) GetMergeability(context.Context, int, string, string) (domain.PRMergeStatus, error) {
+	return domain.PRMergeStatus{HeadSHA: f.head}, nil
+}
+
+func (f *handoffForge) result() domain.CIResult {
+	run := domain.CheckRun{Name: "unit", Status: domain.CheckRunStatusInProgress, Required: true}
+	failing := 0
+	if f.status != domain.CIStatusPending {
+		run.Status, run.Conclusion = domain.CheckRunStatusCompleted, domain.CheckConclusionSuccess
+	}
+	if f.status == domain.CIStatusFailing {
+		run.Conclusion, failing = domain.CheckConclusionFailure, 1
+	}
+	return domain.CIResult{Status: f.status, CheckRuns: []domain.CheckRun{run}, FailingCount: failing}
+}
+
+func (f *handoffForge) FetchCIStatus(context.Context, string, string, string, ...string) (domain.CIResult, error) {
+	return f.result(), nil
+}
+
+func (f *handoffForge) FetchPullRequestChecks(context.Context, domain.PullRequestChecksQuery) (domain.PullRequestChecks, error) {
+	return domain.PullRequestChecks{Result: f.result()}, nil
+}
+
+func openHandoffStore(t *testing.T, path string) *sqlite.Store {
+	t.Helper()
+	store, err := sqlite.Open(t.Context(), path)
+	if err != nil {
+		t.Fatalf("sqlite.Open(%q): %v", path, err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.Migrate(t.Context()); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+	return store
+}
+
+func handoffTick(t *testing.T, state *orchestrator.State, store *sqlite.Store, forge *handoffForge, ci config.CIFeedbackConfig, at time.Time) {
+	t.Helper()
+	orchestrator.ReconcileRunningIssues(state, orchestrator.ReconcileParams{
+		Ctx:            t.Context(),
+		Logger:         slog.New(slog.DiscardHandler),
+		NowFunc:        func() time.Time { return at },
+		Store:          store,
+		TrackerAdapter: forge.tracker,
+		SCMAdapter:     forge,
+		CIProvider:     forge,
+		CIFeedback:     ci,
+		HandoffState:   "In Review",
+		ActiveStates:   []string{"In Progress"},
+		TerminalStates: []string{"Done"},
+		OnRetryFire:    func(string) {},
+	})
+	state.TrackerOpsWg.Wait()
+}
+
+func restartedState(t *testing.T, store *sqlite.Store, forge *handoffForge, at time.Time) *orchestrator.State {
+	t.Helper()
+	state := orchestrator.NewState(1000, 1, 0, nil, orchestrator.AgentTotals{})
+	if _, err := orchestrator.RestoreReactionEscalations(t.Context(), state, store, orchestrator.PendingReactionRecoveryParams{
+		HandoffState: "In Review",
+		SCMAdapter:   forge,
+		CIProvider:   forge,
+		NowFunc:      func() time.Time { return at },
+		Logger:       slog.New(slog.DiscardHandler),
+	}); err != nil {
+		t.Fatalf("RestoreReactionEscalations: %v", err)
+	}
+	return state
+}
+
+func servedCIEscalation(t *testing.T, state *orchestrator.State, at time.Time) map[string]any {
+	t.Helper()
+	ts := testServer(t, fixedSnapshot(orchestrator.RuntimeSnapshot(state, at)), acceptingRefresh())
+	code, body := getJSON[struct {
+		Attention        []map[string]any `json:"attention"`
+		PendingReactions []map[string]any `json:"pending_reactions"`
+	}](t, ts, "/api/v1/state")
+	if code != http.StatusOK || len(body.Attention) != 1 || len(body.PendingReactions) != 1 {
+		t.Fatalf("GET /api/v1/state = %d, attention %v, pending_reactions %v, want 200 with one of each", code, body.Attention, body.PendingReactions)
+	}
+	item, row := body.Attention[0], body.PendingReactions[0]
+	evidence, _ := item["evidence"].(map[string]any)
+	return map[string]any{
+		"group_text":         item["group_text"],
+		"reason_text":        item["reason_text"],
+		"why_text":           item["why_text"],
+		"clears_text":        item["clears_text"],
+		"evidence.reason":    evidence["reason"],
+		"status_text":        row["status_text"],
+		"status_text_full":   row["status_text_full"],
+		"escalation_trigger": row["escalation_trigger"],
+	}
+}
+
+func TestHandoffChecksTextSurvivesRestart(t *testing.T) {
+	t.Parallel()
+
+	const (
+		checksText = "`unit` did not pass within 2h on commit `abc1234`."
+		clears     = "Clears when a check of PR #931 passes, a new commit lands on it, it merges or closes, " +
+			"or the issue reaches a terminal tracker state."
+	)
+	ofHoldEnd := map[string]any{
+		"group_text":         "Handed off without passed checks",
+		"reason_text":        "Handed off without passed checks",
+		"why_text":           checksText,
+		"clears_text":        clears,
+		"evidence.reason":    "limit_reached",
+		"status_text":        "Handed off without passed checks",
+		"status_text_full":   checksText,
+		"escalation_trigger": "handoff_hold",
+	}
+
+	tests := []struct {
+		name          string
+		holdOn        bool
+		holdTimeoutMS int
+	}{
+		{name: "another limit", holdOn: true, holdTimeoutMS: 1_800_000},
+		{name: "hold switched off", holdOn: false, holdTimeoutMS: 7_200_000},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			path := filepath.Join(t.TempDir(), "sortie.db")
+			endedAt := time.Date(2026, 3, 24, 12, 0, 0, 400_000_000, time.UTC)
+			startedAt := endedAt.Add(-3 * time.Hour).Format(time.RFC3339)
+			forge := &handoffForge{tracker: &handoffTracker{state: "In Progress"}, head: handoffHead, status: domain.CIStatusPending}
+			ci := config.CIFeedbackConfig{HoldHandoff: true, HoldTimeoutMS: 7_200_000, Escalation: "label", EscalationLabel: "needs-human"}
+
+			store := openHandoffStore(t, path)
+			if _, err := store.AppendRunHistory(t.Context(), storage.RunHistory{
+				IssueID: "id-1", Identifier: "MT-1", Attempt: 1, AgentAdapter: "mock", Workspace: t.TempDir(),
+				StartedAt: startedAt, CompletedAt: startedAt, Status: "succeeded",
+			}); err != nil {
+				t.Fatalf("AppendRunHistory: %v", err)
+			}
+			state := orchestrator.NewState(1000, 1, 0, nil, orchestrator.AgentTotals{})
+			orchestrator.PopulateHandoffHolds(state, []storage.HandoffHold{{
+				IssueID: "id-1", Condition: "ci", Target: "handoff", Identifier: "MT-1", HeldState: "In Progress",
+				PRNumber: 931, PROwner: "acme", PRRepo: "web", PRBranch: "fix", PushedSHA: handoffHead,
+				StartedAt: startedAt, ClockStartedAt: startedAt,
+			}}, slog.New(slog.DiscardHandler))
+			handoffTick(t, state, store, forge, ci, endedAt)
+			if got := servedCIEscalation(t, state, endedAt); !maps.Equal(got, ofHoldEnd) {
+				t.Fatalf("served at the end of the hold = %v, want %v", got, ofHoldEnd)
+			}
+			if err := store.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+
+			store = openHandoffStore(t, path)
+			restartedAt := endedAt.Add(time.Hour)
+			state = restartedState(t, store, forge, restartedAt)
+
+			if got := servedCIEscalation(t, state, restartedAt); !maps.Equal(got, ofHoldEnd) {
+				t.Errorf("served after a restart = %v, want %v", got, ofHoldEnd)
+			}
+			outcomes, err := store.IssueOutcomes(t.Context(), []string{"id-1"})
+			if err != nil {
+				t.Fatalf("IssueOutcomes: %v", err)
+			}
+			got := outcomes["id-1"]
+			if got.ChecksReason != "limit_reached" || got.ChecksCommit != handoffHead || got.ChecksText != checksText ||
+				!slices.Equal(got.ChecksNamed, []string{"unit"}) || !got.ChecksNeedPerson {
+				t.Errorf("stored outcome = %+v, want the checks of the limit_reached end on %s", got, handoffHead)
+			}
+			records, err := store.ListStandingReactionEscalations(t.Context())
+			if err != nil || len(records) != 1 || records[0].HoldLabel != "needs-human" {
+				t.Errorf("ListStandingReactionEscalations() = %+v, %v, want one record with hold label %q", records, err, "needs-human")
+			}
+
+			ci.HoldHandoff, ci.HoldTimeoutMS = tt.holdOn, tt.holdTimeoutMS
+			forge.status = domain.CIStatusPassing
+			handoffTick(t, state, store, forge, ci, restartedAt.Add(time.Hour))
+			forge.head, forge.status = handoffNewHead, domain.CIStatusFailing
+			failedAt := restartedAt.Add(2 * time.Hour)
+			handoffTick(t, state, store, forge, ci, failedAt)
+
+			ordinary := map[string]any{
+				"group_text":  "CI escalated",
+				"reason_text": "CI escalated on #931",
+				"why_text":    "Sortie escalated failing CI on PR #931 after 0 CI fixes; the latest check found unit failing.",
+				"clears_text": "Clears when a check of PR #931 passes, a new commit lands on it, it merges or closes, " +
+					"`reactions.ci_failure.max_retries` rises above 0, or the issue reaches a terminal tracker state.",
+				"evidence.reason":    nil,
+				"status_text":        "CI escalated on #931",
+				"status_text_full":   "Sortie escalated failing CI on PR #931; it keeps watching the pull request. CI fixes used: 0.",
+				"escalation_trigger": "budget_exhausted",
+			}
+			if got := servedCIEscalation(t, state, failedAt); !maps.Equal(got, ordinary) {
+				t.Errorf("served for a later ordinary escalation = %v, want %v", got, ordinary)
+			}
+
+			state = restartedState(t, store, forge, failedAt.Add(time.Hour))
+
+			again := servedCIEscalation(t, state, failedAt.Add(time.Hour))
+			for _, key := range []string{"group_text", "reason_text", "evidence.reason", "status_text"} {
+				if again[key] != ordinary[key] {
+					t.Errorf("%s of the later escalation after a restart = %v, want %v", key, again[key], ordinary[key])
 				}
 			}
 		})

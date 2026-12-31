@@ -239,6 +239,7 @@ func TestRouter_Route_Targets(t *testing.T) {
 		tracker bool
 		in      route.Inputs
 		event   domain.EventType
+		facts   domain.MessageFacts
 		want    []string
 	}{
 		{
@@ -314,6 +315,14 @@ func TestRouter_Route_Targets(t *testing.T) {
 			tracker: true,
 			in:      route.Inputs{CommentEscalations: []domain.EventType{domain.EventEscalationBotReview}},
 			event:   domain.EventEscalationCIFailure,
+			facts:   domain.CIFailureFacts{},
+		},
+		{
+			name:    "no explicit entry posts the end of a handoff hold",
+			tracker: true,
+			event:   domain.EventEscalationCIFailure,
+			facts:   domain.HandoffEscalationFacts{},
+			want:    []string{"tracker_comment"},
 		},
 		{
 			name:    "explicit entry replaces the implicit auto merge success",
@@ -402,7 +411,9 @@ func TestRouter_Route_Targets(t *testing.T) {
 			router := route.NewRouter(tracker, nil, lookup, nil)
 			mustUpdate(t, router, tt.in)
 
-			delivery := router.Route(notificationOf(tt.event))
+			notification := notificationOf(tt.event)
+			notification.Message.Facts = tt.facts
+			delivery := router.Route(notification)
 			got := destinations(delivery.Deliver(context.Background()))
 
 			if !slices.Equal(got, tt.want) {

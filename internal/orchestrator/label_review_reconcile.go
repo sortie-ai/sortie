@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -31,47 +32,103 @@ func labelReviewMark(e domain.LabelEvent) string {
 	return e.At.UTC().Format(labelReviewMarkLayout) + "|" + e.ID
 }
 
-// reconcileLabelReviewCommands polls the label-event journal for each
-// label-review entry in state.PendingReactions and dispatches at most one
-// read-only review session per confirmed labeling gesture. Called from
-// [ReconcileRunningIssues] after the sibling reaction passes. Skipped
-// entirely when the SCM adapter is nil or the label-review feature is not
-// configured.
-//
-// The metrics parameter is accepted for signature parity with the sibling
-// reconcile passes invoked positionally from [ReconcileRunningIssues]; this
-// pass records no counter in this slice.
-func reconcileLabelReviewCommands(state *State, params ReconcileParams, log *slog.Logger, ctx context.Context, _ domain.Metrics) {
-	if params.SCMAdapter == nil || !params.LabelReviewReactionConfigured {
+// labelCommand is one command that a label on a managed pull request requests.
+type labelCommand struct {
+	kind           string
+	configured     bool
+	label          string
+	pollIntervalMS int
+	templateKey    string
+	// read returns the fields of the kind's reaction data that a command
+	// writes, and the builder of its template context.
+	read func(kindData any) (mark, actor *string, context labelContext, ok bool)
+}
+
+type labelContext func(actor string, requestedAt time.Time) map[string]any
+
+func labelCommands(params ReconcileParams) []labelCommand {
+	return []labelCommand{
+		{
+			kind:           ReactionKindLabelReview,
+			configured:     params.LabelReviewReactionConfigured,
+			label:          params.LabelReviewConfig.ReviewLabel,
+			pollIntervalMS: params.LabelReviewConfig.PollIntervalMS,
+			templateKey:    "label_review",
+			read: func(kindData any) (*string, *string, labelContext, bool) {
+				data, ok := kindData.(*LabelReviewReactionData)
+				if !ok {
+					return nil, nil, nil, false
+				}
+				return &data.HighWaterMark, &data.LastActor, func(actor string, requestedAt time.Time) map[string]any {
+					return buildLabelReviewMap(data, actor, requestedAt)
+				}, true
+			},
+		},
+		{
+			kind:           ReactionKindLabelFix,
+			configured:     params.LabelFixReactionConfigured,
+			label:          params.LabelFixConfig.FixLabel,
+			pollIntervalMS: params.LabelFixConfig.PollIntervalMS,
+			templateKey:    "label_fix",
+			read: func(kindData any) (*string, *string, labelContext, bool) {
+				data, ok := kindData.(*LabelFixReactionData)
+				if !ok {
+					return nil, nil, nil, false
+				}
+				return &data.HighWaterMark, &data.LastActor, func(actor string, requestedAt time.Time) map[string]any {
+					return buildLabelFixMap(data, actor, requestedAt)
+				}, true
+			},
+		},
+	}
+}
+
+// reconcileLabelCommands polls the label-event journal of each pending label
+// command and dispatches at most one session per confirmed labeling gesture.
+// The metrics parameter is for signature parity with the sibling passes.
+func reconcileLabelCommands(state *State, params ReconcileParams, log *slog.Logger, ctx context.Context, _ domain.Metrics) {
+	if params.SCMAdapter == nil {
 		return
 	}
+	for _, cmd := range labelCommands(params) {
+		if cmd.configured {
+			reconcileLabelCommand(ctx, state, params, cmd, log)
+		}
+	}
+}
 
+func logLabelCommand(ctx context.Context, log *slog.Logger, level slog.Level, message string, attrs ...slog.Attr) {
+	log.LogAttrs(ctx, level, message, attrs...) //nolint:sloglint // each message is a command kind joined to a constant
+}
+
+func reconcileLabelCommand(ctx context.Context, state *State, params ReconcileParams, cmd labelCommand, log *slog.Logger) {
 	now := time.Now().UTC()
 	if params.NowFunc != nil {
 		now = params.NowFunc().UTC()
 	}
 
-	pollInterval := max(time.Duration(params.LabelReviewConfig.PollIntervalMS)*time.Millisecond, labelReviewPendingBackoffBase)
+	pollInterval := max(time.Duration(cmd.pollIntervalMS)*time.Millisecond, labelReviewPendingBackoffBase)
 
 	for key, pending := range state.PendingReactions {
-		if pending.Kind != ReactionKindLabelReview {
+		if pending.Kind != cmd.kind {
 			continue
 		}
 		delete(state.PendingReactions, key)
 
-		data, ok := pending.KindData.(*LabelReviewReactionData)
+		highWaterMark, lastActor, templateContext, ok := cmd.read(pending.KindData)
 		if !ok {
-			log.ErrorContext(ctx, "unexpected KindData type for label-review reaction",
+			logLabelCommand(ctx, log, slog.LevelError, "unexpected KindData type for "+cmd.kind+" reaction",
 				slog.String("issue_id", pending.IssueID),
 				slog.String("type", fmt.Sprintf("%T", pending.KindData)),
 			)
 			continue
 		}
+		pr := pullRequestOf(pending)
 
 		entryLog := logging.WithIssue(log, pending.IssueID, pending.Identifier)
 
-		// A human gesture stays actionable regardless of age, so this kind
-		// has no TTL and no drop-on-age branch.
+		// A human gesture stays actionable regardless of age, so these kinds
+		// have no TTL and no drop-on-age branch.
 		if reactionWaits(pending, now) {
 			state.PendingReactions[key] = pending
 			continue
@@ -79,19 +136,19 @@ func reconcileLabelReviewCommands(state *State, params ReconcileParams, log *slo
 
 		readPullRequestURL(ctx, params.SCMAdapter, pending, entryLog)
 
-		// The dispatched flag is not consulted for this kind. The read error
-		// is: at-most-once rests solely on the mark, and this kind has no
+		// The dispatched flag is not consulted for these kinds. The read error
+		// is: at-most-once rests solely on the mark, and these kinds have no
 		// turn cap to bound a duplicate, so when the mark cannot be read the
 		// pass backs off rather than risk re-dispatching an already
 		// acknowledged command with storedMark treated as empty.
-		storedMark, _, fpErr := params.Store.GetReactionFingerprint(ctx, pending.IssueID, ReactionKindLabelReview)
+		storedMark, _, fpErr := params.Store.GetReactionFingerprint(ctx, pending.IssueID, cmd.kind)
 		if fpErr != nil {
 			pending.PendingAttempts++
 			delay := max(computeReactionPendingDelay(pending.PendingAttempts), pollInterval)
 			pending.PendingRetryAt = now.Add(delay)
 			requeueReaction(state, key, pending, waitBackoff)
-			entryLog.Warn("label-review fingerprint read failed, backing off without dispatch",
-				slog.Int("pr_number", data.PRNumber),
+			logLabelCommand(ctx, entryLog, slog.LevelWarn, cmd.kind+" fingerprint read failed, backing off without dispatch",
+				slog.Int("pr_number", pr.Number),
 				slog.Any("error", fpErr),
 				slog.Int("pending_attempts", pending.PendingAttempts),
 				slog.Int64("retry_after_ms", int64(delay/time.Millisecond)),
@@ -99,14 +156,14 @@ func reconcileLabelReviewCommands(state *State, params ReconcileParams, log *slo
 			continue
 		}
 
-		events, err := params.SCMAdapter.ListLabelEvents(ctx, data.PRNumber, data.Owner, data.Repo)
+		events, err := params.SCMAdapter.ListLabelEvents(ctx, pr.Number, pr.Owner, pr.Repo)
 		if err != nil {
 			pending.PendingAttempts++
 			delay := max(computeReactionPendingDelay(pending.PendingAttempts), pollInterval)
 			pending.PendingRetryAt = now.Add(delay)
 			requeueReaction(state, key, pending, waitBackoff)
-			entryLog.Warn("label-review journal fetch failed, retrying with backoff",
-				slog.Int("pr_number", data.PRNumber),
+			logLabelCommand(ctx, entryLog, slog.LevelWarn, cmd.kind+" journal fetch failed, retrying with backoff",
+				slog.Int("pr_number", pr.Number),
 				slog.Any("error", err),
 				slog.Int("pending_attempts", pending.PendingAttempts),
 				slog.Int64("retry_after_ms", int64(delay/time.Millisecond)),
@@ -114,8 +171,7 @@ func reconcileLabelReviewCommands(state *State, params ReconcileParams, log *slo
 			continue
 		}
 
-		// Events strictly newer than the stored position. An empty
-		// storedMark sorts before every real mark.
+		// An empty storedMark sorts before every real mark.
 		var newEvents []domain.LabelEvent
 		for _, e := range events {
 			if labelReviewMark(e) > storedMark {
@@ -130,20 +186,18 @@ func reconcileLabelReviewCommands(state *State, params ReconcileParams, log *slo
 
 		newestMark := labelReviewMark(latestLabelEvent(newEvents))
 
-		// Burst collapse: all matching labeled events in the batch collapse
-		// to at most one command. A self-authored-event filter is not run in
-		// this slice because no orchestrator identity is wired; the structural
-		// guarantee that Sortie never applies command labels makes its absence
-		// a no-op.
+		// All matching labeled events of the batch collapse to at most one
+		// command. Self-authored events are not filtered because no
+		// orchestrator identity is wired; Sortie never applies command labels,
+		// so the filter's absence is a no-op.
 		var matches []domain.LabelEvent
 		for _, e := range newEvents {
-			if e.Added && strings.EqualFold(e.Label, params.LabelReviewConfig.ReviewLabel) {
+			if e.Added && strings.EqualFold(e.Label, cmd.label) {
 				matches = append(matches, e)
 			}
 		}
 
-		labelPresentNow := labelPresent(events, params.LabelReviewConfig.ReviewLabel)
-		commandConfirmed := len(matches) > 0 && labelPresentNow
+		commandConfirmed := len(matches) > 0 && labelPresent(events, cmd.label)
 
 		running := state.Running[pending.IssueID]
 		incumbent := retrySlotIncumbent(state, pending.IssueID)
@@ -151,35 +205,45 @@ func reconcileLabelReviewCommands(state *State, params ReconcileParams, log *slo
 		// A session or retry of another kind defers before the same-kind
 		// collapse check runs: evaluating the collapse arm first would
 		// advance the mark past the labeling event and swallow the gesture.
-		if commandConfirmed && incumbent != nil && incumbent.ReactionKind != ReactionKindLabelReview {
-			logRetrySlotDeferral(entryLog, ReactionKindLabelReview, incumbent)
+		if commandConfirmed && incumbent != nil && incumbent.ReactionKind != cmd.kind {
+			logRetrySlotDeferral(entryLog, cmd.kind, incumbent)
 			requeueReaction(state, key, pending, waitRetrySlot)
 			continue
 		}
-		if commandConfirmed && running != nil && running.ReactionKind != ReactionKindLabelReview {
+		if commandConfirmed && running != nil && running.ReactionKind != cmd.kind {
 			requeueReaction(state, key, pending, waitRetrySlot)
 			continue
 		}
 
-		sameKindQueuedOrRunning := (running != nil && running.ReactionKind == ReactionKindLabelReview) ||
-			(incumbent != nil && incumbent.ReactionKind == ReactionKindLabelReview)
+		sameKindQueuedOrRunning := (running != nil && running.ReactionKind == cmd.kind) ||
+			(incumbent != nil && incumbent.ReactionKind == cmd.kind)
 
 		if commandConfirmed && !sameKindQueuedOrRunning {
+			if wait, held := holdOn(state, pending.IssueID, onCommand); held {
+				logHoldDeferral(entryLog, cmd.kind, wait)
+				pending.PendingRetryAt = now.Add(pollInterval)
+				requeueReaction(state, key, pending, wait)
+				continue
+			}
+			if commandWaitsForBudget(ctx, state, params, key, pending, now, pollInterval, entryLog) {
+				continue
+			}
+
 			// Advance the mark BEFORE scheduling: at-most-once rests on the
 			// persisted mark, so a crash in the window between the two loses
 			// the command rather than duplicating it. The upsert is
 			// best-effort: a write failure is logged and dispatch still
 			// proceeds, degrading the durable guarantee to best-effort for
 			// this tick, matching the sibling reactions.
-			if upErr := params.Store.UpsertReactionFingerprint(ctx, pending.IssueID, ReactionKindLabelReview, newestMark); upErr != nil {
-				entryLog.Warn("failed to upsert label-review reaction fingerprint",
+			if upErr := params.Store.UpsertReactionFingerprint(ctx, pending.IssueID, cmd.kind, newestMark); upErr != nil {
+				logLabelCommand(ctx, entryLog, slog.LevelWarn, "failed to upsert "+cmd.kind+" reaction fingerprint",
 					slog.Any("error", upErr),
 				)
 			}
 
 			newestMatch := latestLabelEvent(matches)
-			data.HighWaterMark = newestMark
-			data.LastActor = newestMatch.Actor
+			*highWaterMark = newestMark
+			*lastActor = newestMatch.Actor
 
 			scheduleReactionContinuation(ctx, state, params.Store, ScheduleRetryParams{
 				IssueID:    pending.IssueID,
@@ -188,9 +252,9 @@ func reconcileLabelReviewCommands(state *State, params ReconcileParams, log *slo
 				Attempt:    pending.Attempt,
 				DelayMS:    continuationDelayMS,
 				ContinuationContext: map[string]any{
-					"label_review": buildLabelReviewMap(data, newestMatch.Actor, newestMatch.At),
+					cmd.templateKey: templateContext(newestMatch.Actor, newestMatch.At),
 				},
-				ReactionKind:        ReactionKindLabelReview,
+				ReactionKind:        cmd.kind,
 				Continuation:        continuationTargetOf(pending, 0),
 				AgentKind:           pending.AgentKind,
 				ConfiguredModel:     pending.ConfiguredModel,
@@ -206,38 +270,63 @@ func reconcileLabelReviewCommands(state *State, params ReconcileParams, log *slo
 			// Best-effort acknowledgment: the label's disappearance tells the
 			// operator the command was accepted. A failure does not affect
 			// dedup (the mark already advanced) and does not block re-enqueue.
-			if rmErr := params.SCMAdapter.RemoveLabel(ctx, data.PRNumber, data.Owner, data.Repo, params.LabelReviewConfig.ReviewLabel); rmErr != nil {
-				entryLog.Warn("label-review label removal failed",
-					slog.Int("pr_number", data.PRNumber),
-					slog.String("label", params.LabelReviewConfig.ReviewLabel),
+			if rmErr := params.SCMAdapter.RemoveLabel(ctx, pr.Number, pr.Owner, pr.Repo, cmd.label); rmErr != nil {
+				logLabelCommand(ctx, entryLog, slog.LevelWarn, cmd.kind+" label removal failed",
+					slog.Int("pr_number", pr.Number),
+					slog.String("label", cmd.label),
 					slog.Any("error", rmErr),
 				)
 			}
 
-			entryLog.Info("label-review dispatched",
-				slog.Int("pr_number", data.PRNumber),
-				slog.String("actor", data.LastActor),
+			logLabelCommand(ctx, entryLog, slog.LevelInfo, cmd.kind+" dispatched",
+				slog.Int("pr_number", pr.Number),
+				slog.String("actor", *lastActor),
 			)
 
 			// Re-enqueue so the detection loop survives the dispatch,
-			// decoupled from the scratch workspace the session runs in.
+			// decoupled from the workspace the session runs in.
 			pending.PendingRetryAt = now.Add(pollInterval)
 			requeueReaction(state, key, pending, waitPollInterval)
 			continue
 		}
 
-		// No dispatch (retraction, foreign labels, unlabeled-only, or
-		// collapse into an outstanding command): advance the mark past the
-		// examined events and re-enqueue at the next poll.
-		if upErr := params.Store.UpsertReactionFingerprint(ctx, pending.IssueID, ReactionKindLabelReview, newestMark); upErr != nil {
-			entryLog.Warn("failed to upsert label-review reaction fingerprint",
+		if upErr := params.Store.UpsertReactionFingerprint(ctx, pending.IssueID, cmd.kind, newestMark); upErr != nil {
+			logLabelCommand(ctx, entryLog, slog.LevelWarn, "failed to upsert "+cmd.kind+" reaction fingerprint",
 				slog.Any("error", upErr),
 			)
 		}
-		data.HighWaterMark = newestMark
+		*highWaterMark = newestMark
 		pending.PendingRetryAt = now.Add(pollInterval)
 		requeueReaction(state, key, pending, waitPollInterval)
 	}
+}
+
+// commandWaitsForBudget requeues a confirmed label command whose issue is
+// out of budget, or whose budget cannot be read, before the caller moves its
+// mark: the retry timer would drop the run, and the gesture with it.
+func commandWaitsForBudget(ctx context.Context, state *State, params ReconcileParams, key string, pending *PendingReaction, now time.Time, pollInterval time.Duration, log *slog.Logger) bool {
+	budget := readIssueBudget(ctx, params.Store, pending.IssueID, params.MaxSessions, params.MaxTokens, params.MaxCostUSD)
+	if budget.sessionsSpent || budget.tokensSpent || budget.moneySpent {
+		logHoldDeferral(log, pending.Kind, waitBudget)
+		pending.PendingRetryAt = now.Add(pollInterval)
+		requeueReaction(state, key, pending, waitBudget)
+		return true
+	}
+	err := errors.Join(budget.sessionsErr, budget.usageErr)
+	if err == nil {
+		return false
+	}
+	pending.PendingAttempts++
+	delay := max(computeReactionPendingDelay(pending.PendingAttempts), pollInterval)
+	pending.PendingRetryAt = now.Add(delay)
+	requeueReaction(state, key, pending, waitBackoff)
+	log.Warn("label command budget read failed, backing off without dispatch",
+		slog.String("reaction_kind", pending.Kind),
+		slog.Any("error", err),
+		slog.Int("pending_attempts", pending.PendingAttempts),
+		slog.Int64("retry_after_ms", int64(delay/time.Millisecond)),
+	)
+	return true
 }
 
 // latestLabelEvent returns the event with the greatest (At, ID) position.

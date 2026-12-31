@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - You can now require sign-in for Sortie and still let monitoring tools such as Prometheus collect its metrics without an API token, by setting `server.metrics_anonymous: true`. ([#1507](https://github.com/sortie-ai/sortie/issues/1507))
 - You can now sign in and out of the dashboard, set your password from an invite or reset link, and create the first administrator of a new installation on a setup screen. ([#1758](https://github.com/sortie-ai/sortie/issues/1758))
 - The dashboard now warns you on every page while it is open to other computers without sign-in, until you dismiss the warning, and shows how to turn sign-in on. ([#1758](https://github.com/sortie-ai/sortie/issues/1758))
+- Sortie can now wait until the tests and other checks on a pull request have finished before it passes the issue to a person: turn this on with `reactions.ci_failure.hold_handoff`, and list checks it should not wait for in `reactions.ci_failure.ignore_checks`. ([#1670](https://github.com/sortie-ai/sortie/issues/1670))
 
 ### Changed
 
@@ -30,6 +31,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Two copies of Sortie can no longer run on the same database, which used to lose run history and start the same issue twice. Give each project its own database with `db_path`, and stop the old version before you start the new one. ([#1504](https://github.com/sortie-ai/sortie/issues/1504))
 - The usage meters on Overview now turn the warning color when you are near a limit, not only when a meter is full. ([#1758](https://github.com/sortie-ai/sortie/issues/1758))
 - While an issue is parked, for example after its agent reports `blocked`, Sortie no longer starts runs for failing checks, review comments, or merge conflicts on its pull request until someone removes the parking label or moves the issue. ([#1689](https://github.com/sortie-ai/sortie/issues/1689))
+- The Overview page of the dashboard now groups everything that needs your attention by the kind of problem, with the most serious problems first. ([#1670](https://github.com/sortie-ai/sortie/issues/1670))
+- On the dashboard, an issue that Sortie has passed to a person now has an arrow as its mark, so you can tell it apart from one that is still waiting. ([#1670](https://github.com/sortie-ai/sortie/issues/1670))
 
 ### Removed
 
@@ -46,6 +49,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - `sortie stats` now says whether the database is missing or your account may not read it, instead of printing `unable to open database file` in both cases.
 - `sortie validate` now reports a wrong `server.port` or `server.host`, instead of passing a workflow that Sortie then refuses to start with.
 - After a run for failing checks, review comments, or a merge conflict, Sortie now keeps checking the pull request, so a new problem or a failed fix gets another try within the configured limits and then goes to a person, instead of being missed until a restart. ([#1689](https://github.com/sortie-ai/sortie/issues/1689))
+- On Gitea and Forgejo, a skipped check no longer keeps a pull request from being merged automatically. ([#1670](https://github.com/sortie-ai/sortie/issues/1670))
+- Deleting an issue on GitHub no longer stops Sortie from noticing changes to your other issues. ([#1670](https://github.com/sortie-ai/sortie/issues/1670))
+- Sortie no longer starts an extra agent run for a problem that the agent has just fixed, which cost money and took the issue away from the person reviewing it. ([#1670](https://github.com/sortie-ai/sortie/issues/1670))
+- On phones and in narrow windows, the labels under the progress steps of an issue no longer overlap. ([#1670](https://github.com/sortie-ai/sortie/issues/1670))
+- When the agent refuses an issue, asks for help, or stops for an unclear reason, the issue now waits for a person instead of being started again and again at your expense. ([#1773](https://github.com/sortie-ai/sortie/issues/1773))
+- When Sortie cannot start the agent, for example because it is not installed, it now tries again less and less often, and work continues by itself once you fix the problem. ([#1773](https://github.com/sortie-ai/sortie/issues/1773))
+- With `reactions.merge_completion`, an issue no longer stays open after its pull request is merged because the tracker was slow to show recent changes. ([#1670](https://github.com/sortie-ai/sortie/issues/1670))
+- Automatic merging now waits until the agent has finished working on the pull request, so the agent's latest changes are no longer left out. ([#1670](https://github.com/sortie-ai/sortie/issues/1670))
+- When you ask for a fix or a review with a label and the issue has used up its budget, the label now stays and the work starts once you raise the budget, instead of the label disappearing with nothing done. ([#1670](https://github.com/sortie-ai/sortie/issues/1670))
+- When Sortie is stopped or restarted while the agent is fixing a failed check, a merge conflict, or a review comment, the fix now starts again instead of being forgotten. ([#1688](https://github.com/sortie-ai/sortie/issues/1688))
 
 ### Security
 

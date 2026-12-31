@@ -173,6 +173,11 @@ func (r runHistoryReader) IssueOutcomes(ctx context.Context, issueIDs []string) 
 			MergeReactionKind: o.MergeReactionKind,
 			PRNumber:          o.PRNumber,
 			PRRepository:      o.PRRepository,
+			ChecksReason:      o.ChecksReason,
+			ChecksCommit:      o.ChecksCommit,
+			ChecksNamed:       o.ChecksNamed,
+			ChecksText:        o.ChecksText,
+			ChecksNeedPerson:  o.ChecksNeedPerson,
 		}
 	}
 	return out, nil

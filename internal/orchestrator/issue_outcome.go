@@ -17,6 +17,11 @@ type mergeWatch struct {
 	Owner, Repo  string
 }
 
+type handoffRecordStore interface {
+	storage.IssueOutcomeStore
+	storage.StageHopStore
+}
+
 // recordIssueOutcome stores outcome under the store's record rule. A failed
 // write is logged and changes nothing else; log must carry the issue.
 func recordIssueOutcome(ctx context.Context, store storage.IssueOutcomeStore, outcome storage.IssueOutcome, log *slog.Logger) {
@@ -54,6 +59,17 @@ func handoffOutcome(issueID, target string, terminalStates []string, at time.Tim
 	}
 }
 
+// recordWrittenHandoff records what a handoff leaves, whoever wrote it: the
+// outcome, the success count, and a new stage chain. An issue a person moved
+// counts as no handoff of Sortie's. log must carry the issue.
+func recordWrittenHandoff(ctx context.Context, state *State, store handoffRecordStore, metrics domain.Metrics, outcome storage.IssueOutcome, log *slog.Logger) {
+	recordIssueOutcome(ctx, store, outcome, log)
+	if outcome.ChecksReason != string(HandoffReasonMoved) {
+		metrics.IncHandoffTransitions(handoffSuccess)
+	}
+	resetStageHop(ctx, state, store, outcome.IssueID, stageResetHandoff, log)
+}
+
 // mergedOutcome builds the outcome of a pull request observed merged by the
 // reaction of kind reactionKind.
 func mergedOutcome(issueID, reactionKind string, prNumber int, owner, repo string, at time.Time) storage.IssueOutcome {
@@ -80,18 +96,18 @@ func terminalOutcome(issueID, state string, at time.Time) storage.IssueOutcome {
 // pendingMergeWatch returns the watch of the issue's pending merge-completion
 // entry, else of its pending auto-merge entry. Merge completion wins because
 // it observes a merge whoever performs it.
-func pendingMergeWatch(state *State, issueID string) (mergeWatch, bool) {
+func pendingMergeWatch(state *State, issueID string) mergeWatch {
 	if pending := state.PendingReactions[ReactionKey(issueID, ReactionKindMergeCompletion)]; pending != nil {
 		if data, ok := pending.KindData.(*MergeCompletionReactionData); ok {
-			return mergeWatch{ReactionKind: ReactionKindMergeCompletion, PRNumber: data.PRNumber, Owner: data.Owner, Repo: data.Repo}, true
+			return mergeWatch{ReactionKind: ReactionKindMergeCompletion, PRNumber: data.PRNumber, Owner: data.Owner, Repo: data.Repo}
 		}
 	}
 	if pending := state.PendingReactions[ReactionKey(issueID, ReactionKindAutoMerge)]; pending != nil {
 		if data, ok := pending.KindData.(*AutoMergeReactionData); ok {
-			return mergeWatch{ReactionKind: ReactionKindAutoMerge, PRNumber: data.PRNumber, Owner: data.Owner, Repo: data.Repo}, true
+			return mergeWatch{ReactionKind: ReactionKindAutoMerge, PRNumber: data.PRNumber, Owner: data.Owner, Repo: data.Repo}
 		}
 	}
-	return mergeWatch{}, false
+	return mergeWatch{}
 }
 
 // releaseReadOutcome reads the watched pull request once and returns the

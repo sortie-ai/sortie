@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/sortie-ai/sortie/internal/storage"
@@ -66,7 +67,7 @@ func TestRecordIssueOutcome_Rule(t *testing.T) {
 			if !tt.wantIncoming {
 				want = outcome(tt.stored, first)
 			}
-			if got["id-1"] != want {
+			if !reflect.DeepEqual(got["id-1"], want) {
 				t.Errorf("IssueOutcomes after %s = %+v, want %+v", tt.name, got["id-1"], want)
 			}
 		})

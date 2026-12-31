@@ -117,7 +117,7 @@ var commentEscalationReactions = []struct {
 
 // Advisories reports every deprecated form cfg relies on, in a fixed
 // order: the three tracker.comments flags, the commenting reactions, the
-// two implicit tracker comments, then the notifications entries without
+// implicit tracker comments, then the notifications entries without
 // events by index. It is pure.
 func Advisories(cfg config.ServiceConfig) []config.Advisory {
 	var advisories []config.Advisory
@@ -175,6 +175,11 @@ func Advisories(cfg config.ServiceConfig) []config.Advisory {
 			advisories = append(advisories, implicitAdvisory(
 				"notifications.tracker_comment.implicit_budget_hold",
 				"the budget-hold comment", domain.EventBudgetHeld))
+		}
+		if cfg.CIFeedback.Kind != "" && cfg.CIFeedback.HoldHandoff {
+			advisories = append(advisories, implicitAdvisory(
+				"notifications.tracker_comment.implicit_handoff",
+				"the comment on a handoff without passed checks", domain.EventEscalationCIFailure))
 		}
 	}
 

@@ -1077,3 +1077,81 @@ func TestFetchCIStatus_UnrecognizedStatusWarning(t *testing.T) {
 		t.Errorf("log output = %q, want it to carry the count", out)
 	}
 }
+
+func TestFetchPullRequestChecks(t *testing.T) {
+	t.Parallel()
+
+	mr := mergeRequestFixture(t, map[string]any{"head_pipeline": map[string]any{
+		"id":     testPipelineID,
+		"sha":    testCommitSHA,
+		"source": "merge_request_event",
+		"ref":    fmt.Sprintf("refs/merge-requests/%d/merge", testPRNumber),
+	}})
+	jobs := fmt.Appendf(nil, `[{"id":1,"name":"test","status":"running","pipeline_id":%[1]d},
+		{"id":2,"name":"audit","status":"success","allow_failure":true,"pipeline_id":%[1]d}]`, testPipelineID)
+	project := "/api/v4/projects/" + testEscapedProject
+
+	s := newFakeServer(t)
+	s.handle(project+"/merge_requests/"+strconv.Itoa(testPRNumber), staticJSONHandler(mr))
+	s.handle(project+"/repository/commits/"+mrBaselineSHA+"/statuses", staticJSONHandler([]byte(`[]`)))
+	withCommitStatuses(t, s, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("pipeline_id") != strconv.Itoa(testPipelineID) {
+			staticJSONHandler([]byte(`[]`))(w, r)
+			return
+		}
+		staticJSONHandler(jobs)(w, r)
+	})
+	srv := httptest.NewServer(s)
+	defer srv.Close()
+
+	got, err := mustCIProvider(t, srv.URL, 0).FetchPullRequestChecks(t.Context(), domain.PullRequestChecksQuery{
+		Owner: "acme", Repo: "widgets", PRNumber: testPRNumber, HeadSHA: mrBaselineSHA,
+	})
+	if err != nil {
+		t.Fatalf("FetchPullRequestChecks(!%d): %v", testPRNumber, err)
+	}
+
+	want := []domain.CheckRun{
+		{Name: "test", Status: domain.CheckRunStatusInProgress, Conclusion: domain.CheckConclusionPending, Required: true},
+		{Name: "audit", Status: domain.CheckRunStatusCompleted, Conclusion: domain.CheckConclusionSuccess},
+	}
+	if !slices.Equal(got.Result.CheckRuns, want) {
+		t.Errorf("FetchPullRequestChecks(!%d).Result.CheckRuns = %+v, want %+v", testPRNumber, got.Result.CheckRuns, want)
+	}
+}
+
+func TestFetchPullRequestChecks_Permission(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name           string
+		status         int
+		wantPermission string
+	}{
+		{name: "a refused read names the scope", status: http.StatusForbidden, wantPermission: "read_api"},
+		{name: "an expired token names none", status: http.StatusUnauthorized},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+			}))
+			defer srv.Close()
+
+			_, err := mustCIProvider(t, srv.URL, 0).FetchPullRequestChecks(t.Context(), domain.PullRequestChecksQuery{
+				Owner: "acme", Repo: "widgets", PRNumber: testPRNumber, HeadSHA: mrBaselineSHA,
+			})
+
+			ciErr, ok := errors.AsType[*domain.CIError](err)
+			if !ok {
+				t.Fatalf("FetchPullRequestChecks() on %d = %v, want *domain.CIError", tt.status, err)
+			}
+			if ciErr.Permission != tt.wantPermission {
+				t.Errorf("FetchPullRequestChecks() on %d Permission = %q, want %q", tt.status, ciErr.Permission, tt.wantPermission)
+			}
+		})
+	}
+}

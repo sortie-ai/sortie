@@ -12,8 +12,12 @@ var _ CIStatusProvider = (*mockCIStatusProvider)(nil)
 
 type mockCIStatusProvider struct{}
 
-func (m *mockCIStatusProvider) FetchCIStatus(_ context.Context, _, _, _ string) (CIResult, error) {
+func (m *mockCIStatusProvider) FetchCIStatus(_ context.Context, _, _, _ string, _ ...string) (CIResult, error) {
 	return CIResult{}, nil
+}
+
+func (m *mockCIStatusProvider) FetchPullRequestChecks(context.Context, PullRequestChecksQuery) (PullRequestChecks, error) {
+	return PullRequestChecks{}, nil
 }
 
 func TestCIResult_ToTemplateMap_FullyPopulated(t *testing.T) {

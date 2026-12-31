@@ -767,7 +767,14 @@ func NewServiceConfig(raw map[string]any, opts ...ServiceConfigOption) (ServiceC
 		if err != nil {
 			return ServiceConfig{}, err
 		}
+		advisories = append(advisories, holdSettingAdvisories(ciReaction)...)
 		delete(reactions, "ci_failure")
+	}
+	if ciFeedback.HoldHandoff && tracker.HandoffState == "" {
+		return ServiceConfig{}, &ConfigError{
+			Field:   "tracker.handoff_state",
+			Message: "tracker.handoff_state is required when reactions.ci_failure.hold_handoff is true",
+		}
 	}
 
 	labelCommands, labelCommandsAdvisory, err := buildLabelCommandsConfig(extractSubMap(extractSubMap(raw, "reactions"), "label_commands"))
@@ -1377,11 +1384,14 @@ func buildAgentConfig(m map[string]any) (AgentConfig, error) {
 // fixup.
 const ciWatchWindowDefaultMS = 86400000
 
+const ciHoldTimeoutDefaultMS = 2 * 60 * 60 * 1000
+
 // populateCIFeedbackFromReactions converts a ReactionConfig for the
 // "ci_failure" reaction kind into a CIFeedbackConfig. Provider maps to
 // Kind, MaxRetries/Escalation/EscalationLabel pass through directly,
 // and MaxLogLines is read from Extra["max_log_lines"] with a default
-// of 50. An empty Provider returns a zero CIFeedbackConfig (CI disabled).
+// of 50. The hold settings and ignore_checks are read from Extra as
+// well. An empty Provider returns a zero CIFeedbackConfig (CI disabled).
 func populateCIFeedbackFromReactions(rc ReactionConfig) (CIFeedbackConfig, error) {
 	if rc.Provider == "" {
 		return CIFeedbackConfig{}, nil
@@ -1423,6 +1433,28 @@ func populateCIFeedbackFromReactions(rc ReactionConfig) (CIFeedbackConfig, error
 		}
 	}
 
+	holdHandoff := false
+	if raw, ok := rc.Extra["hold_handoff"]; ok && raw != nil {
+		parsed, isBool := raw.(bool)
+		if !isBool {
+			return CIFeedbackConfig{}, &ConfigError{
+				Field:   "reactions.ci_failure.hold_handoff",
+				Message: fmt.Sprintf("expected bool, got %T", raw),
+			}
+		}
+		holdHandoff = parsed
+	}
+
+	holdTimeoutMS, err := parseHoldTimeoutMS(rc.Extra["hold_timeout_ms"])
+	if err != nil {
+		return CIFeedbackConfig{}, err
+	}
+
+	ignoreChecks, err := parseIgnoreChecks(rc.Extra["ignore_checks"])
+	if err != nil {
+		return CIFeedbackConfig{}, err
+	}
+
 	return CIFeedbackConfig{
 		Kind:            rc.Provider,
 		MaxRetries:      rc.MaxRetries,
@@ -1430,8 +1462,77 @@ func populateCIFeedbackFromReactions(rc ReactionConfig) (CIFeedbackConfig, error
 		Escalation:      rc.Escalation,
 		EscalationLabel: rc.EscalationLabel,
 		WatchWindowMS:   watchWindowMS,
+		HoldHandoff:     holdHandoff,
+		HoldTimeoutMS:   holdTimeoutMS,
+		IgnoreChecks:    ignoreChecks,
 		Triage:          rc.Triage,
 	}, nil
+}
+
+func parseHoldTimeoutMS(raw any) (int, error) {
+	if raw == nil {
+		return ciHoldTimeoutDefaultMS, nil
+	}
+	const field = "reactions.ci_failure.hold_timeout_ms"
+	parsed, err := coerceInt(raw)
+	if err != nil {
+		return 0, &ConfigError{
+			Field:   field,
+			Message: integerFaultMessage(err, fmt.Sprintf("invalid integer value: %v", raw)),
+		}
+	}
+	if parsed < 1 || int64(parsed) > MaxDurationMS {
+		return 0, &ConfigError{
+			Field:   field,
+			Message: fmt.Sprintf("must be between 1 and %d, got %d", MaxDurationMS, parsed),
+		}
+	}
+	return parsed, nil
+}
+
+func parseIgnoreChecks(raw any) ([]string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	const field = "reactions.ci_failure.ignore_checks"
+	list, ok := raw.([]any)
+	if !ok {
+		return nil, &ConfigError{Field: field, Message: fmt.Sprintf("expected list of strings, got %T", raw)}
+	}
+	names := make([]string, 0, len(list))
+	for i, elem := range list {
+		name, isString := elem.(string)
+		if !isString || strings.TrimSpace(name) == "" {
+			return nil, &ConfigError{
+				Field:   fmt.Sprintf("%s[%d]", field, i),
+				Message: "must be a non-blank string",
+			}
+		}
+		names = append(names, name)
+	}
+	return names, nil
+}
+
+// Advisories, unlike front matter warnings, also reach startup and reload.
+func holdSettingAdvisories(rc ReactionConfig) []Advisory {
+	switch holdHandoff, _ := rc.Extra["hold_handoff"].(bool); {
+	case holdHandoff && rc.Provider == "":
+		return []Advisory{ineffectiveSettingAdvisory(
+			"reactions.ci_failure.hold_handoff", "has no effect without reactions.ci_failure.provider")}
+	case !holdHandoff && rc.Extra["hold_timeout_ms"] != nil:
+		return []Advisory{ineffectiveSettingAdvisory(
+			"reactions.ci_failure.hold_timeout_ms", "has no effect unless reactions.ci_failure.hold_handoff is true")}
+	}
+	return nil
+}
+
+func ineffectiveSettingAdvisory(field, reason string) Advisory {
+	return Advisory{
+		Check:   "ineffective_setting",
+		Text:    field + ": " + reason,
+		Message: "setting has no effect",
+		Attrs:   []slog.Attr{slog.String("field", field), slog.String("reason", reason)},
+	}
 }
 
 func buildSelfReviewConfig(m map[string]any) (SelfReviewConfig, error) {
@@ -2204,6 +2305,18 @@ type CIFeedbackConfig struct {
 	// clock bound. Must be non-negative and must not exceed
 	// [MaxWatchWindowMS].
 	WatchWindowMS int
+
+	// HoldHandoff holds the handoff back until the checks of the pull
+	// request finish. Default false.
+	HoldHandoff bool
+
+	// HoldTimeoutMS bounds how long one handoff is held. Default
+	// 7200000 (two hours). At least 1 and at most [MaxDurationMS].
+	HoldTimeoutMS int
+
+	// IgnoreChecks names the checks that CI feedback leaves out,
+	// compared exactly with a check's name or status context.
+	IgnoreChecks []string
 
 	// Triage is the parsed triage block for the ci_failure reaction,
 	// copied verbatim from that kind's [ReactionConfig]. This field is

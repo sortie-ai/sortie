@@ -62,6 +62,7 @@ function ownPullRequestOf(deciding: Deciding): PullRequestResponse | undefined {
   switch (deciding.kind) {
     case "running":
     case "pending_reactions":
+    case "handoff_held":
       return deciding.entry.pull_request;
     default:
       return undefined;
@@ -92,6 +93,9 @@ function activeLanes(state: StateResponse, stations: readonly Station[], now: nu
       (reaction) => reaction.issue_id === entry.issue_id,
     );
     const position = positionFrom(entry.stage_position);
+    const isHandoffHeld =
+      entry.status !== "parked" &&
+      (state.handoff_holds ?? []).some((hold) => hold.issue_id === entry.issue_id);
     lanes.push({
       issueId: row.issueId,
       identifier: row.identifier,
@@ -104,7 +108,7 @@ function activeLanes(state: StateResponse, stations: readonly Station[], now: nu
       word: laneWord(standing.mark ?? row.mark),
       statusTextFull: row.statusTextFull,
       marker: standing.mark ?? row.mark,
-      stations: laneOf(stations, standing, pending, entry.pr_loop),
+      stations: laneOf(stations, standing, pending, entry.pr_loop, isHandoffHeld),
       station: standing.station,
       position,
       progress:

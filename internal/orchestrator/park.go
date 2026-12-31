@@ -18,21 +18,22 @@ const (
 	parkReasonAgentBlocked   = "agent_blocked"
 	parkReasonHandoffAbsence = "handoff_absence"
 	parkReasonTokenLimit     = "turn_token_limit"
+	parkReasonAgentRefused   = "agent_refused"
+	parkReasonInputRequired  = "input_required"
+	parkReasonOutcomeUnknown = "outcome_unknown"
 
 	unparkTriggerStateChanged     = "state_changed"
 	unparkTriggerLabelRemoved     = "label_removed"
 	unparkTriggerEvidenceObserved = "evidence_observed"
 )
 
-func reactionHold(state *State, issueID string) (wait string, held bool) {
-	// A park outranks a spent budget: only a release lifts it.
-	if _, parked := state.Parked[issueID]; parked {
-		return waitParked, true
-	}
-	if _, exhausted := state.BudgetExhausted[issueID]; exhausted {
-		return waitBudget, true
-	}
-	return "", false
+// parkReasons maps an agent error that no retry can cure, and that concerns
+// the issue, to the park it causes.
+var parkReasons = map[domain.AgentErrorKind]string{
+	domain.ErrTurnTokenLimit:     parkReasonTokenLimit,
+	domain.ErrTurnRefused:        parkReasonAgentRefused,
+	domain.ErrTurnInputRequired:  parkReasonInputRequired,
+	domain.ErrTurnOutcomeUnknown: parkReasonOutcomeUnknown,
 }
 
 func logHoldDeferral(log *slog.Logger, challenger, wait string) {
@@ -51,6 +52,7 @@ type ParkStore interface {
 	storage.RetryEntryStore
 	storage.RunHistoryStore
 	storage.StageHopStore
+	storage.HandoffHoldStore
 }
 
 // parkHandOver is what a park keeps from the run it follows for the first
@@ -309,7 +311,8 @@ func isReleaseGesture(trigger string) bool {
 // stage hop count, and settles the persisted row. A person's release moves
 // the entry to state.ParkReleases and keeps the row, with its release
 // columns set, until [consumeParkRelease] runs; any other trigger deletes the
-// row. It is a no-op when issueID is absent from state.Parked.
+// row. A person's release also ends the issue's handoff hold, so the issue
+// can be dispatched. It is a no-op when issueID is absent from state.Parked.
 func unparkIssue(ctx context.Context, state *State, issueID, trigger string, store ParkStore, log *slog.Logger) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -328,6 +331,7 @@ func unparkIssue(ctx context.Context, state *State, issueID, trigger string, sto
 		entry.ReleasedAt = time.Now().UTC().Truncate(time.Second)
 		entry.ReleaseGesture = trigger
 		state.ParkReleases[issueID] = entry
+		removeHandoffHold(ctx, state, store, issueID, log)
 		if err := store.UpsertParkedIssue(ctx, parkedIssueRow(issueID, entry)); err != nil {
 			log.Error("failed to persist park release", slog.Any("error", err))
 		}

@@ -248,7 +248,7 @@ func (c *labelFixAPIClient) deleteBranch(t *testing.T, owner, repo, branch strin
 	}
 }
 
-// TestReconcileLabelFix_LiveAPI_E2E exercises reconcileLabelFixCommands
+// TestReconcileLabelFix_LiveAPI_E2E exercises reconcileLabelCommands
 // against the live GitHub API. It creates a throwaway PR, runs the
 // content-write scope preflight against the live adapter, applies the
 // configured fix label via the REST API, wires the real SCM adapter, and
@@ -338,7 +338,7 @@ func TestReconcileLabelFix_LiveAPI_E2E(t *testing.T) {
 
 	const maxTicks = 8
 	dispatchTick := func() error {
-		reconcileLabelFixCommands(state, params, discardLogger(), ctx, &domain.NoopMetrics{})
+		reconcileLabelCommands(state, params, discardLogger(), ctx, &domain.NoopMetrics{})
 
 		if _, retryQueued := state.RetryAttempts[issueID]; retryQueued {
 			return nil

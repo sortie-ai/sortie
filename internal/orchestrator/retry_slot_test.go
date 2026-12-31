@@ -20,8 +20,12 @@ type retrySlotCI struct {
 
 var _ domain.CIStatusProvider = (*retrySlotCI)(nil)
 
-func (c *retrySlotCI) FetchCIStatus(_ context.Context, _, _, _ string) (domain.CIResult, error) {
+func (c *retrySlotCI) FetchCIStatus(_ context.Context, _, _, _ string, _ ...string) (domain.CIResult, error) {
 	return c.result, c.err
+}
+
+func (c *retrySlotCI) FetchPullRequestChecks(context.Context, domain.PullRequestChecksQuery) (domain.PullRequestChecks, error) {
+	return domain.PullRequestChecks{Result: c.result}, c.err
 }
 
 // retrySlotSCM is a single controllable SCMAdapter covering every method

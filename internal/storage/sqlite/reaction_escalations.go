@@ -15,11 +15,13 @@ var _ storage.ReactionEscalationStore = (*Store)(nil)
 const reactionEscalationColumns = `issue_id, kind, subject, escalated_at, escalation_trigger,
 	attempts, pr_number, pr_owner, pr_repo, pr_branch`
 
+const reactionEscalationReadColumns = reactionEscalationColumns + `, hold_label`
+
 // GetReactionEscalation returns the record of the given issue and kind.
 // The bool is false when no row exists.
 func (s *Store) GetReactionEscalation(ctx context.Context, issueID, kind string) (storage.ReactionEscalation, bool, error) {
 	row := s.db.QueryRowContext(ctx, `
-		SELECT `+reactionEscalationColumns+`
+		SELECT `+reactionEscalationReadColumns+`
 		FROM reaction_escalations
 		WHERE issue_id = ? AND kind = ?`,
 		issueID, kind,
@@ -35,7 +37,7 @@ func (s *Store) GetReactionEscalation(ctx context.Context, issueID, kind string)
 }
 
 // SaveReactionEscalation inserts the record or replaces the row with the
-// same issue and kind.
+// same issue and kind, keeping the stored hold label.
 func (s *Store) SaveReactionEscalation(ctx context.Context, rec storage.ReactionEscalation) error {
 	var escalatedAt sql.NullString
 	if rec.EscalatedAt != nil {
@@ -70,6 +72,21 @@ func (s *Store) EndReactionEscalation(ctx context.Context, issueID, kind string)
 	return err
 }
 
+// SetReactionEscalationHoldLabel stores label on the record of the given
+// issue and kind, creating a record that does not stand when none exists.
+func (s *Store) SetReactionEscalationHoldLabel(ctx context.Context, issueID, kind, label string) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO reaction_escalations (issue_id, kind, escalation_trigger, pr_number, pr_owner, pr_repo, hold_label)
+		VALUES (?, ?, '', 0, '', '', ?)
+		ON CONFLICT (issue_id, kind) DO UPDATE SET hold_label = excluded.hold_label`,
+		issueID, kind, label,
+	)
+	if err != nil {
+		return fmt.Errorf("set reaction escalation hold label %q: %w", issueID, err)
+	}
+	return nil
+}
+
 // DeleteReactionEscalations removes every record of the given issue, all
 // kinds.
 func (s *Store) DeleteReactionEscalations(ctx context.Context, issueID string) error {
@@ -85,7 +102,7 @@ func (s *Store) DeleteReactionEscalations(ctx context.Context, issueID string) e
 // slice when none stand.
 func (s *Store) ListStandingReactionEscalations(ctx context.Context) ([]storage.ReactionEscalation, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT `+reactionEscalationColumns+`
+		SELECT `+reactionEscalationReadColumns+`
 		FROM reaction_escalations
 		WHERE escalated_at IS NOT NULL
 		ORDER BY issue_id, kind`)
@@ -119,7 +136,7 @@ func scanReactionEscalation(row rowScanner) (storage.ReactionEscalation, error) 
 	)
 	if err := row.Scan(
 		&rec.IssueID, &rec.Kind, &rec.Subject, &escalatedAt, &rec.Trigger,
-		&rec.Attempts, &rec.PRNumber, &rec.PROwner, &rec.PRRepo, &rec.PRBranch,
+		&rec.Attempts, &rec.PRNumber, &rec.PROwner, &rec.PRRepo, &rec.PRBranch, &rec.HoldLabel,
 	); err != nil {
 		return storage.ReactionEscalation{}, err
 	}

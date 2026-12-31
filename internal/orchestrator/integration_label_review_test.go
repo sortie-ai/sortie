@@ -245,7 +245,7 @@ func (c *labelReviewAPIClient) deleteBranch(t *testing.T, owner, repo, branch st
 	}
 }
 
-// TestReconcileLabelReview_LiveAPI_E2E exercises reconcileLabelReviewCommands
+// TestReconcileLabelReview_LiveAPI_E2E exercises reconcileLabelCommands
 // against the live GitHub API. It creates a throwaway PR, applies the
 // configured review label via the REST API, wires the real SCM adapter, and
 // drives the reconcile pass until exactly one label-review dispatch is
@@ -321,7 +321,7 @@ func TestReconcileLabelReview_LiveAPI_E2E(t *testing.T) {
 
 	const maxTicks = 8
 	dispatchTick := func() error {
-		reconcileLabelReviewCommands(state, params, discardLogger(), ctx, &domain.NoopMetrics{})
+		reconcileLabelCommands(state, params, discardLogger(), ctx, &domain.NoopMetrics{})
 
 		if _, retryQueued := state.RetryAttempts[issueID]; retryQueued {
 			return nil

@@ -432,6 +432,10 @@ func (s *fingerprintModelStore) AppendRunHistoryWithEvents(_ context.Context, ru
 	return run, nil
 }
 
+func (s *fingerprintModelStore) AppendRunHistoryWithHold(_ context.Context, run storage.RunHistory, _ []storage.RunEvent, _ storage.RunEventLimits, _ storage.HandoffHold) (storage.RunHistory, error) {
+	return run, nil
+}
+
 func (s *fingerprintModelStore) CountRunHistoryByIssue(context.Context, string) (int, error) {
 	return 0, nil
 }

@@ -37,17 +37,37 @@ type githubCheckRun struct {
 	Conclusion *string      `json:"conclusion"`
 	HTMLURL    string       `json:"html_url"`
 	App        *checkRunApp `json:"app"`
+	CheckSuite struct {
+		ID int64 `json:"id"`
+	} `json:"check_suite"`
 }
 
 type checkRunApp struct {
 	Slug string `json:"slug"`
 }
 
-// GitHubCIProvider implements [domain.CIStatusProvider] for the GitHub
-// Checks API. Safe for concurrent use.
+func (r githubCheckRun) appSlug() string {
+	if r.App == nil {
+		return ""
+	}
+	return r.App.Slug
+}
+
+func toCheckRun(r githubCheckRun) domain.CheckRun {
+	return domain.CheckRun{
+		Name:       r.Name,
+		Status:     mapCheckRunStatus(r.Status),
+		Conclusion: mapCheckConclusion(r.Conclusion),
+		DetailsURL: r.HTMLURL,
+	}
+}
+
+// GitHubCIProvider implements [domain.CIStatusProvider] for GitHub checks,
+// commit statuses, and Actions workflows. Safe for concurrent use.
 type GitHubCIProvider struct {
-	client      *httpkit.Client
-	maxLogLines int
+	client        *httpkit.Client
+	graphqlClient *httpkit.Client
+	maxLogLines   int
 }
 
 // NewGitHubCIProvider creates a [GitHubCIProvider] from primitives and
@@ -92,8 +112,9 @@ func NewGitHubCIProvider(maxLogLines int, adapterConfig map[string]any) (domain.
 	}
 
 	return &GitHubCIProvider{
-		client:      newGitHubClient(endpoint, apiKey, userAgent),
-		maxLogLines: maxLogLines,
+		client:        newGitHubClient(endpoint, apiKey, userAgent),
+		graphqlClient: newGitHubClient(graphqlBaseURL(endpoint), apiKey, userAgent),
+		maxLogLines:   maxLogLines,
 	}, nil
 }
 
@@ -103,21 +124,19 @@ func NewGitHubCIProvider(maxLogLines int, adapterConfig map[string]any) (domain.
 // from the first failing GitHub Actions check run when maxLogLines is
 // positive. The excerpt holds the output of the step that failed, or the
 // end of the job log when that step cannot be located, and opens with a
-// note line saying which.
-func (p *GitHubCIProvider) FetchCIStatus(ctx context.Context, owner, repo, ref string) (domain.CIResult, error) {
-	raw, err := p.fetchAllCheckRuns(ctx, owner, repo, ref)
+// note line saying which. Check runs named in ignore are left out of the
+// status, the counts, and the excerpt.
+func (p *GitHubCIProvider) FetchCIStatus(ctx context.Context, owner, repo, ref string, ignore ...string) (domain.CIResult, error) {
+	raw, err := p.fetchAllCheckRuns(ctx, owner, repo, ref, url.Values{"per_page": {"100"}})
 	if err != nil {
 		return domain.CIResult{}, scmcore.ToCIError(fmt.Errorf("fetching checks for ref %q: %w", ref, err))
 	}
 
+	raw, _ = scmcore.SplitIgnored(raw, ignore, func(gh githubCheckRun) string { return gh.Name })
+
 	runs := make([]domain.CheckRun, len(raw))
 	for i, gh := range raw {
-		runs[i] = domain.CheckRun{
-			Name:       gh.Name,
-			Status:     mapCheckRunStatus(gh.Status),
-			Conclusion: mapCheckConclusion(gh.Conclusion),
-			DetailsURL: gh.HTMLURL,
-		}
+		runs[i] = toCheckRun(gh)
 	}
 
 	status := scmcore.AggregateCIStatus(runs)
@@ -144,9 +163,8 @@ func (p *GitHubCIProvider) FetchCIStatus(ctx context.Context, owner, repo, ref s
 	}, nil
 }
 
-func (p *GitHubCIProvider) fetchAllCheckRuns(ctx context.Context, owner, repo, ref string) ([]githubCheckRun, error) {
+func (p *GitHubCIProvider) fetchAllCheckRuns(ctx context.Context, owner, repo, ref string, params url.Values) ([]githubCheckRun, error) {
 	path := fmt.Sprintf("/repos/%s/%s/commits/%s/check-runs", url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(ref))
-	params := url.Values{"per_page": {"100"}}
 
 	paginator := httpkit.NewLinkPaginator(p.client, path, params, func(body []byte) ([]githubCheckRun, error) {
 		var resp checkRunsResponse

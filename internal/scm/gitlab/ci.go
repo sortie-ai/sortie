@@ -26,6 +26,8 @@ func init() {
 // Compile-time interface satisfaction check.
 var _ domain.CIStatusProvider = (*GitLabCIProvider)(nil)
 
+const readAPIScope = "read_api"
+
 // runnerPrefixPattern matches the timestamp and stream-token prefix a
 // GitLab runner writes at the start of every trace line, including the
 // continuation form that ends in "+" with no trailing space.
@@ -263,10 +265,7 @@ func (p *GitLabCIProvider) logExcerpt(ctx context.Context, project string, statu
 	}
 
 	idx := -1
-	for i := range statuses {
-		if !scmcore.IsFailingConclusion(runs[i].Conclusion) {
-			continue
-		}
+	for _, i := range scmcore.LogCandidates(runs) {
 		if _, ok := jobIDs[statuses[i].ID]; !ok {
 			continue
 		}
@@ -322,14 +321,15 @@ func (p *GitLabCIProvider) logExcerpt(ctx context.Context, project string, statu
 // carries no pipeline or the pipeline carries no statuses. Status and
 // FailingCount come from [scmcore.AggregateCIStatus] and
 // [scmcore.FailingCount]; Ref echoes the caller's ref verbatim, never the
-// resolved SHA. On a failing verdict with log fetching enabled, LogExcerpt
+// resolved SHA. Entries whose name is in ignore are left out. On a failing
+// verdict with log fetching enabled, LogExcerpt
 // carries an excerpt of the first failing job's trace anchored on the runner
 // stage in which the job stopped, or the empty string when no failing entry
 // is a job or the trace could not be read. A
 // failure returns a [*domain.CIError]; a context cancellation or deadline
 // error is returned without conversion to one, so a caller can still
 // match it with [errors.Is].
-func (p *GitLabCIProvider) FetchCIStatus(ctx context.Context, owner, repo, ref string) (domain.CIResult, error) {
+func (p *GitLabCIProvider) FetchCIStatus(ctx context.Context, owner, repo, ref string, ignore ...string) (domain.CIResult, error) {
 	project := projectPath(owner, repo)
 	sha, pipelineID, err := p.resolveCommit(ctx, project, ref)
 	if err != nil {
@@ -344,13 +344,8 @@ func (p *GitLabCIProvider) FetchCIStatus(ctx context.Context, owner, repo, ref s
 		}
 	}
 
-	runs, unknownExample, unknownCount := normalizeCommitStatuses(statuses)
-	if unknownCount > 0 {
-		p.log.Warn("unrecognized gitlab job status",
-			slog.String("status", unknownExample),
-			slog.Int("count", unknownCount))
-	}
-
+	statuses, _ = scmcore.SplitIgnored(statuses, ignore, func(s gitlabCommitStatus) string { return s.Name })
+	runs := p.checkRuns(statuses)
 	status := scmcore.AggregateCIStatus(runs)
 
 	var excerpt string
@@ -365,4 +360,79 @@ func (p *GitLabCIProvider) FetchCIStatus(ctx context.Context, owner, repo, ref s
 		FailingCount: scmcore.FailingCount(runs),
 		Ref:          ref,
 	}, nil
+}
+
+// FetchPullRequestChecks returns the jobs and external statuses of the merge
+// request's head pipeline as checks, every one not allowed to fail marked
+// required. A merge request without a head pipeline has no checks, and a head
+// pipeline of another commit than the query's head is one unfinished check
+// named "pipeline". A failure is a [*domain.CIError], except that a context
+// cancellation or deadline error is returned as it is.
+func (p *GitLabCIProvider) FetchPullRequestChecks(ctx context.Context, query domain.PullRequestChecksQuery) (domain.PullRequestChecks, error) {
+	project := projectPath(query.Owner, query.Repo)
+	statuses, pipelineID, err := p.headPipelineStatuses(ctx, project, query)
+	if err != nil {
+		return domain.PullRequestChecks{}, scmcore.ToCIError(scmcore.NamePermission(err, readAPIScope))
+	}
+
+	runs := p.checkRuns(statuses)
+	reported := make([]scmcore.ReportedCheck[gitlabCommitStatus], len(statuses))
+	for i := range statuses {
+		runs[i].Required = !statuses[i].AllowFailure
+		reported[i] = scmcore.ReportedCheck[gitlabCommitStatus]{CheckRun: runs[i], Source: statuses[i]}
+	}
+	checks, kept, _ := scmcore.AssembleChecks(query, reported, nil, nil)
+
+	if checks.Result.FailingCount > 0 && p.maxLogLines > 0 {
+		checks.Result.LogExcerpt = p.logExcerpt(ctx, project, kept, checks.Result.CheckRuns, pipelineID)
+	}
+	return checks, nil
+}
+
+func (p *GitLabCIProvider) headPipelineStatuses(ctx context.Context, project string, query domain.PullRequestChecksQuery) ([]gitlabCommitStatus, int64, error) {
+	body, _, err := p.client.Get(ctx, "/projects/"+project+"/merge_requests/"+strconv.Itoa(query.PRNumber), nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	var mr gitlabMergeRequest
+	if err := json.Unmarshal(body, &mr); err != nil {
+		return nil, 0, &domain.CIError{
+			Kind:    domain.ErrCIPayload,
+			Message: "failed to parse merge request response",
+			Err:     err,
+		}
+	}
+
+	pipeline := mr.HeadPipeline
+	if pipeline == nil {
+		return nil, 0, nil
+	}
+	describedSHA := pipeline.SHA
+	// A pipeline generated for the merge request runs on a commit of its own,
+	// so it stands for the merge request's head.
+	if isGeneratedMergeRefPipeline(pipeline, query.PRNumber) {
+		describedSHA = mr.SHA
+	}
+	if !strings.EqualFold(describedSHA, query.HeadSHA) {
+		return []gitlabCommitStatus{{Name: "pipeline", Status: "running"}}, pipeline.ID, nil
+	}
+	if pipeline.SHA == "" || pipeline.ID == 0 {
+		return nil, 0, &domain.CIError{
+			Kind:    domain.ErrCIPayload,
+			Message: "head pipeline missing sha or id",
+		}
+	}
+
+	statuses, err := p.fetchCommitStatuses(ctx, project, pipeline.SHA, pipeline.ID)
+	return statuses, pipeline.ID, err
+}
+
+func (p *GitLabCIProvider) checkRuns(statuses []gitlabCommitStatus) []domain.CheckRun {
+	runs, unknownExample, unknownCount := normalizeCommitStatuses(statuses)
+	if unknownCount > 0 {
+		p.log.Warn("unrecognized gitlab job status",
+			slog.String("status", unknownExample),
+			slog.Int("count", unknownCount))
+	}
+	return runs
 }

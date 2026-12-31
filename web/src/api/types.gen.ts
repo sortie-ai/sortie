@@ -110,6 +110,7 @@ export interface AttentionItemResponse {
   display_identifier?: string;
   issue_title?: string;
   issue_url?: string;
+  group_text: string;
   reason_text: string;
   why_text: string;
   clears_text: string;
@@ -299,6 +300,31 @@ export interface Group {
   unmeasured_units: string[] | null;
 }
 
+export interface HandoffChecksResponse {
+  reason: string;
+  text: string;
+  commit?: string;
+  checks: string[] | null;
+  needs_person: boolean;
+}
+
+export interface HandoffHoldResponse {
+  issue_id: string;
+  issue_identifier: string;
+  display_identifier?: string;
+  issue_title?: string;
+  issue_url?: string;
+  pull_request: PullRequestResponse;
+  commit?: string;
+  started_at: string;
+  limit_seconds: number;
+  ends_at: string | null;
+  used_fixes: number;
+  last_check: ReactionCheckResponse | null;
+  status_text: string;
+  status_text_full: string;
+}
+
 export interface HealthCheckResponse {
   status: string;
   checked_at: string | null;
@@ -396,6 +422,7 @@ export interface IssueDetailResponse {
   parked: ParkedEntryResponse | null;
   pending_reactions: PendingReactionResponse[] | null;
   between_stages: StageHopResponse | null;
+  handoff_hold: HandoffHoldResponse | null;
   recent_events: RunEventResponse[] | null;
   last_error: string | null;
   tracked: Record<string, unknown> | null;
@@ -441,6 +468,7 @@ export interface IssueOutcomeResponse {
   state?: string;
   merge_path?: string;
   pull_request?: PullRequestResponse;
+  handoff_checks?: HandoffChecksResponse;
   status_text: string;
   status_text_full: string;
 }
@@ -1166,6 +1194,7 @@ export interface StateCounts {
   pending_reactions: number;
   between_stages: number;
   held: number;
+  handoff_holds: number;
   attention: number;
 }
 
@@ -1190,6 +1219,7 @@ export interface StateResponse {
   between_stages: StageHopResponse[] | null;
   active: ActiveIssueResponse[] | null;
   held: HeldIssueResponse[] | null;
+  handoff_holds: HandoffHoldResponse[] | null;
   attention: AttentionItemResponse[] | null;
   agent_totals: SnapshotAgentTotals;
   rate_limits: Record<string, AgentUsageWindowsResponse>;

@@ -40,7 +40,7 @@ func observeSCM(inner domain.SCMAdapter, rec *healthRecord) domain.SCMAdapter {
 	return base
 }
 
-// observeCI wraps inner so every status read it serves updates rec.
+// observeCI wraps inner so every read it serves updates rec.
 func observeCI(inner domain.CIStatusProvider, rec *healthRecord) domain.CIStatusProvider {
 	return observedCI{inner: inner, rec: rec}
 }
@@ -126,8 +126,14 @@ type observedCI struct {
 	rec   *healthRecord
 }
 
-func (p observedCI) FetchCIStatus(ctx context.Context, owner, repo, ref string) (domain.CIResult, error) {
-	result, err := p.inner.FetchCIStatus(ctx, owner, repo, ref)
+func (p observedCI) FetchCIStatus(ctx context.Context, owner, repo, ref string, ignore ...string) (domain.CIResult, error) {
+	result, err := p.inner.FetchCIStatus(ctx, owner, repo, ref, ignore...)
 	observeRead(ctx, p.rec, err)
 	return result, err
+}
+
+func (p observedCI) FetchPullRequestChecks(ctx context.Context, query domain.PullRequestChecksQuery) (domain.PullRequestChecks, error) {
+	checks, err := p.inner.FetchPullRequestChecks(ctx, query)
+	observeRead(ctx, p.rec, err)
+	return checks, err
 }

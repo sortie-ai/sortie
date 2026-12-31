@@ -794,8 +794,12 @@ type panicCIProvider struct{}
 
 var _ domain.CIStatusProvider = (*panicCIProvider)(nil)
 
-func (p *panicCIProvider) FetchCIStatus(_ context.Context, _, _, _ string) (domain.CIResult, error) {
+func (p *panicCIProvider) FetchCIStatus(_ context.Context, _, _, _ string, _ ...string) (domain.CIResult, error) {
 	panic("FetchCIStatus must not be called during RecoverPendingReactions")
+}
+
+func (p *panicCIProvider) FetchPullRequestChecks(context.Context, domain.PullRequestChecksQuery) (domain.PullRequestChecks, error) {
+	panic("FetchPullRequestChecks must not be called during RecoverPendingReactions")
 }
 
 // stubSCMForRecovery is a non-nil SCMAdapter that satisfies the interface without panicking,
@@ -845,8 +849,12 @@ type stubCIForRecovery struct{}
 
 var _ domain.CIStatusProvider = (*stubCIForRecovery)(nil)
 
-func (s *stubCIForRecovery) FetchCIStatus(_ context.Context, _, _, _ string) (domain.CIResult, error) {
+func (s *stubCIForRecovery) FetchCIStatus(_ context.Context, _, _, _ string, _ ...string) (domain.CIResult, error) {
 	return domain.CIResult{}, nil
+}
+
+func (s *stubCIForRecovery) FetchPullRequestChecks(context.Context, domain.PullRequestChecksQuery) (domain.PullRequestChecks, error) {
+	return domain.PullRequestChecks{}, nil
 }
 
 // defaultRecoveryParams builds PendingReactionRecoveryParams with sensible defaults for tests.

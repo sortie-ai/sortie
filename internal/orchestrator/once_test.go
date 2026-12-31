@@ -120,6 +120,18 @@ func TestOnce_RunReturnsWhenTheWorkSettles(t *testing.T) {
 			wantOutcomes: []OnceOutcome{{Identifier: "A-1", Outcome: RunOutcomeSucceeded}},
 		},
 		{
+			name:       "an agent that is not found",
+			candidates: []domain.Issue{first},
+			setup: func(h *runHarness) {
+				h.tracker.issues[first.ID] = first
+				h.recorders["kind-a"].adapter.startSessionFn = func(context.Context, domain.StartSessionParams) (domain.Session, error) {
+					return domain.Session{}, &domain.AgentError{Kind: domain.ErrAgentNotFound}
+				}
+			},
+			wantStarted: []string{"A-1"},
+			want:        OnceResult{Issues: 1, NotSucceeded: []string{"A-1"}},
+		},
+		{
 			name:        "two candidates under one slot",
 			tune:        func(cfg *config.ServiceConfig) { cfg.Agent.MaxConcurrentAgents = 1 },
 			candidates:  []domain.Issue{first, second},

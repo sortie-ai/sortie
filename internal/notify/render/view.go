@@ -64,6 +64,8 @@ func caseOf(n domain.Notification) (string, error) {
 		return "exhausted", nil
 	case domain.TriageEscalationFacts:
 		return "triage", nil
+	case domain.HandoffEscalationFacts:
+		return "handoff", nil
 	case domain.MergeCompletionFacts:
 		return "transition_failed", nil
 	case domain.MergeCompletionMissingSHAFacts:
@@ -112,6 +114,12 @@ func factValues(n domain.Notification) (map[string]any, error) {
 		return ciValues(f), nil
 	case domain.TriageEscalationFacts:
 		return map[string]any{"ref": f.Ref, "pr_number": f.PRNumber}, nil
+	case domain.HandoffEscalationFacts:
+		values := ciValues(f.CIFailureFacts)
+		values["reason"] = f.Reason
+		return values, nil
+	case domain.HandoffHeldFacts:
+		return map[string]any{"ref": f.Ref, "pr_number": f.PRNumber, "limit_seconds": f.Limit.Seconds()}, nil
 	case domain.ReviewEscalationFacts:
 		return map[string]any{"pr_number": f.PRNumber, "branch": f.Branch, "turns": f.Turns}, nil
 	case domain.BotReviewEscalationFacts:

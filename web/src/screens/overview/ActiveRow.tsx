@@ -1,6 +1,7 @@
 import { IssueTitleLink } from "@/components/IssueTitleLink";
 import { MarkSlot } from "@/components/Lane";
 import { Parts } from "@/components/Parts";
+import { ServedText } from "@/components/ServedText";
 import { MONO } from "@/components/ui/mono";
 import { cn } from "@/lib/cn";
 import { fmtClock, parseInstant } from "@/lib/format";
@@ -57,7 +58,9 @@ export function ActiveRow({ row, now, isSelected, showSelection, onOpen }: Activ
           </p>
         )}
         {row.holdText === null ? undefined : (
-          <p className={cn("text-body-sm", secondLineColor(isLook))}>{row.holdText}</p>
+          <p className={cn("text-body-sm", secondLineColor(isLook))}>
+            <ServedText text={row.holdText} isPlain />
+          </p>
         )}
       </div>
       <p

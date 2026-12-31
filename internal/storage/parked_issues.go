@@ -10,7 +10,7 @@ type ParkedIssue struct {
 	IssueID      string
 	Identifier   string
 	DisplayID    string // empty when the tracker needs no qualified form
-	Reason       string // "agent_blocked", "handoff_absence", or "turn_token_limit"
+	Reason       string // "agent_blocked", "handoff_absence", "turn_token_limit", "agent_refused", "input_required", or "outcome_unknown"
 	ParkedState  string // tracker state observed at park time; empty when unobserved
 	Label        string // parking label the orchestrator applied
 	LabelApplied bool

@@ -387,7 +387,7 @@ The family has the following parts:
 
 The backend packages obey the adapter-family boundary rules: no cross-adapter imports, no importing the orchestrator, normalization to the domain type at the boundary, and generic `notifier_*` vocabulary in the core, never `slack_*`.
 
-**Event catalog.** The orchestrator produces each event at the point where it formerly wrote the matching tracker comment, and the event body, as the renderer builds it from the event's facts, is exactly the text that comment carried; a `session.stopped` event that carries the agent's statement is posted as that body followed by the statement. A destination whose entry has a template for the event sends the template's output instead (Section 10.4.8). The stage events had no comment: the orchestrator produces them at the hop decision, with a body of their own that carries no error text, session identifier, or agent kind, so a `tracker_comment` entry may post it.
+**Event catalog.** The orchestrator produces each event at the point where it formerly wrote the matching tracker comment, and the event body, as the renderer builds it from the event's facts, is exactly the text that comment carried; a `session.stopped` event that carries the agent's statement is posted as that body followed by the statement. A destination whose entry has a template for the event sends the template's output instead (Section 10.4.8). The stage events and `handoff.held` had no comment: the orchestrator produces the stage events at the hop decision and `handoff.held` when a handoff hold starts (Section 7.3), each with a body of its own that carries no error text, session identifier, or agent kind, so a `tracker_comment` entry may post it. The `handoff.held` body names the first seven characters of the pushed commit, or the checks of the pull request when the commit is not known, and the limit of the wait.
 
 | Event type | Produced when | Severity |
 |---|---|---|
@@ -395,9 +395,10 @@ The backend packages obey the adapter-family boundary rules: no cross-adapter im
 | `session.completed` | a worker exits normally | `info` |
 | `session.stopped` | a worker exits on a soft stop (`blocked`, `needs-human-review`, or `no-change-needed`) | `warning`; `info` for `no-change-needed` |
 | `session.failed` | a worker exits with an error, or a run whose handoff the evidence verdict withheld; when a provider usage limit refuses an issue's runs one after another, only the first refusal publishes it, and the next refusal after a run the limit did not refuse publishes it again | `warning` |
-| `escalation.ci_failure`, `escalation.review_comments`, `escalation.bot_review`, `escalation.merge_conflicts`, `escalation.auto_merge`, `escalation.merge_completion` | the reaction hands its subject to a person, under any `escalation` value | `warning` |
+| `escalation.ci_failure`, `escalation.review_comments`, `escalation.bot_review`, `escalation.merge_conflicts`, `escalation.auto_merge`, `escalation.merge_completion` | the reaction hands its subject to a person, under any `escalation` value; for `escalation.ci_failure` also when a handoff hold ends and needs a person, or the tracker refuses the handoff write of a hold, at most once per hold | `warning` |
 | `auto_merge.merged` | an auto-merge succeeds | `info` |
 | `budget.held` | an issue enters the held set under a per-issue ceiling | `warning` |
+| `handoff.held` | a new handoff hold starts | `info` |
 | `stage.advanced` | a hop decision's result is `advanced` or `partial`: the issue moved to the next stage | `info` |
 | `stage.not_advanced` | a hop decision's result is `failed` or `ceiling`: a due move was not made, and `Reason` carries the result | `warning` |
 | `agent.message` | the agent calls `notify_operator` | set by the agent |
@@ -406,9 +407,9 @@ A cancelled run publishes no session event.
 
 **Routing and delivery.**
 
-- Each `notifications` entry carries an `events` list: the event types that destination receives. An entry of a registered kind that writes no `events` receives `agent.message` only. Routing is a pure function of the loaded configuration and the event type; the agent never influences it, and event names are listed explicitly with no wildcard or filter.
+- Each `notifications` entry carries an `events` list: the event types that destination receives. An entry of a registered kind that writes no `events` receives `agent.message` only. Routing is a pure function of the loaded configuration and the event type, apart from the default comment on the end of a handoff hold below; the agent never influences it, and event names are listed explicitly with no wildcard or filter.
 - A destination for orchestrator events is an entry of a registered kind whose `events` hold at least one orchestrator event. The main process constructs it with the same constructor the sidecar uses. An entry that receives only `agent.message` is never constructed in the main process for delivery.
-- The `tracker_comment` destination receives the union of the `events` of its single entry and the subscriptions synthesized from the deprecated comment settings and `escalation: comment` (Section 5.3.10). One event is delivered at most once to each destination, however many subscriptions select it.
+- The `tracker_comment` destination receives the union of the `events` of its single entry and the subscriptions synthesized from the deprecated comment settings and `escalation: comment` (Section 5.3.10). While no `tracker_comment` entry exists, it also receives the `escalation.ci_failure` of the case `handoff`, whatever the `escalation` value, while an ordinary CI escalation gets no comment by this default. One event is delivered at most once to each destination, however many subscriptions select it.
 - A producer routes the event at its decision point, so a detached write is routed by the configuration its decision saw, and then delivers through one call that returns the outcome of every destination. Delivery sends to all destinations concurrently, so a slow notification endpoint never consumes the tracker comment's deadline.
 - The producer keeps its own goroutine, wait group, timeout, deduplication, pacing, and metrics. Only `session.started` splits its delivery: the `tracker_comment` target stays on the worker, as the dispatch comment did, and every other destination is delivered detached in the tracker-operations wait group, so an operator endpoint never delays the agent's start.
 - A failed delivery to one destination is logged at WARN and does not prevent delivery to the others. Nothing is retried, and no notifier outcome stands in for the outcome of the action a producer uses to confirm its own delivery.
@@ -471,7 +472,7 @@ An event's own values never reuse a common name or `run`. `event` holds no close
 | `run.sent_at` | string | The send time |
 | `run.chain_id` | string | The stage chain identifier, empty except on a stage event |
 
-An event no dispatch produced is every escalation event, `auto_merge.merged`, and `budget.held`. The tracker-internal issue id and the notification id are offered to no template. Error text is in the data of no event.
+An event no dispatch produced is every escalation event, `auto_merge.merged`, `budget.held`, and `handoff.held`. The tracker-internal issue id and the notification id are offered to no template. Error text is in the data of no event.
 
 **Per-event values.** Each row lists the values an event offers beyond the common ones. A case is named where the event has cases.
 
@@ -495,6 +496,8 @@ An event no dispatch produced is every escalation event, `auto_merge.merged`, an
 | | `checks` | list | Every check run, in result order, each with `name`, `conclusion` (an open set the forge reports), `details_url` (empty when none), and `failing` (bool) |
 | | `failing_check_names` | list of string | The names of the failing checks |
 | `escalation.ci_failure`, case `triage` | `ref` | string | The commit under test |
+| `escalation.ci_failure`, case `handoff` | `ref`, `attempts`, `failing_count`, `has_failing_checks`, `checks`, `failing_check_names` | | As in the case `exhausted`; `ref` is the branch when no commit is known |
+| | `reason` | string | `limit_reached`, `fixes_used_up`, `fix_refused`, `triage`, `merge_conflict`, `checks_unreadable`, `other_app_failed`, `commit_missing`, `pull_request_closed`, or `write_refused` |
 | `escalation.review_comments`, case `exhausted` | `pr_number` | int | The pull request |
 | | `branch` | string | The pull request branch |
 | | `turns` | int | Continuation turns run |
@@ -533,6 +536,9 @@ An event no dispatch produced is every escalation event, `auto_merge.merged`, an
 | | `used_usd_known` | bool | The cost is exact or a lower bound above zero |
 | | `stopped_in_flight` | int | Sessions stopped in flight |
 | | `has_stopped_in_flight` | bool | `stopped_in_flight` is above zero |
+| `handoff.held` | `ref` | string | The pushed commit, empty when it is not known |
+| | `pr_number` | int | The pull request |
+| | `limit_seconds` | float | The longest the handoff waits |
 | `stage.advanced` | `from_stage`, `to_stage` | string | The source and target stage rules |
 | | `hop_count` | int | The hop count |
 | | `stage_reason` | string | Empty |
@@ -541,7 +547,7 @@ An event no dispatch produced is every escalation event, `auto_merge.merged`, an
 | `agent.message` | `title`, `body` | string | The agent's own text, operator view only |
 | | `category` | string | `decision_needed`, `progress`, `blocked`, `completed`, or `other`, empty when none |
 
-The variant-shape events are `escalation.ci_failure`, `escalation.review_comments`, `escalation.bot_review`, and `escalation.merge_conflicts`, whose cases are `exhausted` and `triage`, and `escalation.merge_completion`, whose cases are `transition_failed` and `missing_sha`. A case follows the facts type and never the wording.
+The variant-shape events are `escalation.ci_failure`, whose cases are `exhausted`, `triage`, and `handoff`; `escalation.review_comments`, `escalation.bot_review`, and `escalation.merge_conflicts`, whose cases are `exhausted` and `triage`; and `escalation.merge_completion`, whose cases are `transition_failed` and `missing_sha`. A case follows the facts type and never the wording.
 
 **The syntax profile.** A template is `text/template` source accepted only if every node is allowed.
 

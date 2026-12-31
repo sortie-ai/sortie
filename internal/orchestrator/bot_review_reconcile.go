@@ -58,8 +58,7 @@ func reconcileBotReviewComments(state *State, params ReconcileParams, log *slog.
 		entryLog := logging.WithIssue(log, pending.IssueID, pending.Identifier)
 		rkey := ReactionKey(pending.IssueID, ReactionKindBotReview)
 
-		// A standing escalation is never aged out; its own facts end it.
-		if ttl > 0 && !pending.escalationStands() && now.Sub(watchWindowStart(pending)) > ttl {
+		if watchWindowElapsed(state, pending, ttl, now) {
 			cancelReactionTriage(pending)
 			forgetWatchCounts(state, rkey, ReactionKindBotReview, params)
 			entryLog.Warn("bot review watch window elapsed, dropping",
@@ -188,7 +187,7 @@ func reconcileBotReviewComments(state *State, params ReconcileParams, log *slog.
 		pending.LastCheck = commentReactionCheck(now, len(actionable),
 			newCommentCount(state, pending.IssueID, ReactionKindBotReview, actionable))
 
-		if wait, held := reactionHold(state, pending.IssueID); held {
+		if wait, held := holdOn(state, pending.IssueID, onFix); held {
 			logHoldDeferral(entryLog, ReactionKindBotReview, wait)
 			pending.PendingRetryAt = now.Add(pollInterval)
 			pending.WatchRestartedAt = pending.PendingRetryAt
@@ -196,7 +195,7 @@ func reconcileBotReviewComments(state *State, params ReconcileParams, log *slog.
 			continue
 		}
 
-		if incumbent := retrySlotIncumbent(state, pending.IssueID); incumbent != nil {
+		if incumbent := retrySlotIncumbent(state, pending.IssueID); incumbent != nil || fixWaitsForRun(state, pending.IssueID, params.HandoffState) {
 			logRetrySlotDeferral(entryLog, ReactionKindBotReview, incumbent)
 			pending.WatchRestartedAt = now
 			requeueReaction(state, key, pending, waitRetrySlot)

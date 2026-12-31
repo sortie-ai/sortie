@@ -4536,7 +4536,9 @@ func TestValidateRenderTextFormat(t *testing.T) {
 			wantStdout: "notifications[0].templates[escalation.ci_failure][exhausted] slack full\nsent\n\n" +
 				"notifications[0].templates[escalation.ci_failure][exhausted] slack bare\nsent\n\n" +
 				"notifications[0].templates[escalation.ci_failure][triage] slack full\nsent\n\n" +
-				"notifications[0].templates[escalation.ci_failure][triage] slack bare\nsent\n\n",
+				"notifications[0].templates[escalation.ci_failure][triage] slack bare\nsent\n\n" +
+				"notifications[0].templates[escalation.ci_failure][handoff] slack full\nsent\n\n" +
+				"notifications[0].templates[escalation.ci_failure][handoff] slack bare\nsent\n\n",
 		},
 		{
 			name:    "named case renders that case only",

@@ -64,6 +64,17 @@ func CompareHandoffEvidenceBaseline(ctx context.Context, workspacePath string, b
 	}, nil
 }
 
+// HeadCommit returns the ID of the commit that HEAD names in the Git
+// work tree at workspacePath. It fails when there is no such commit. The
+// caller bounds the inspection through ctx.
+func HeadCommit(ctx context.Context, workspacePath string) (string, error) {
+	out, err := runGit(ctx, workspacePath, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return "", fmt.Errorf("inspect Git HEAD: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
 func inspectHandoffEvidenceState(ctx context.Context, workspacePath string) (string, [sha256.Size]byte, error) {
 	var zero [sha256.Size]byte
 	if workspacePath == "" {

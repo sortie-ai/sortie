@@ -98,11 +98,28 @@ func reconcileAutoMerge(state *State, params ReconcileParams, log *slog.Logger, 
 			continue
 		}
 
-		if ttl > 0 && !pending.escalationStands() && now.Sub(pending.CreatedAt) > ttl {
+		// The wait is not the pull request's doing, so it must not expire the
+		// watch. A merge under a run that can still push would leave that
+		// run's commits behind.
+		running := state.Running[pending.IssueID]
+		mayPush := running != nil && dispatchPostureForReactionKind(running.ReactionKind) != PostureReview
+		if mayPush && !pending.escalationStands() {
+			pending.WatchRestartedAt = now
+			requeueReaction(state, key, pending, waitRetrySlot)
+			continue
+		}
+
+		if wait, held := holdOn(state, pending.IssueID, onMerge); held && !pending.escalationStands() {
+			pending.WatchRestartedAt = now
+			requeueReaction(state, key, pending, wait)
+			continue
+		}
+
+		if watchWindowElapsed(state, pending, ttl, now) {
 			delete(state.ReactionAttempts, ReactionKey(pending.IssueID, ReactionKindAutoMerge))
 			entryLog.Warn("auto_merge watch window elapsed, dropping",
 				slog.Int64("window_ms", int64(ttl/time.Millisecond)),
-				slog.Int64("age_ms", int64(now.Sub(pending.CreatedAt)/time.Millisecond)),
+				slog.Int64("age_ms", int64(now.Sub(watchWindowStart(pending))/time.Millisecond)),
 			)
 			continue
 		}

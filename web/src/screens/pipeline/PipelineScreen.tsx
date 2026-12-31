@@ -5,7 +5,7 @@ import { useEndedQuery, useStateQuery } from "@/api/queries";
 import { useHold, useNow } from "@/app/live";
 import { useShortcuts } from "@/app/keys";
 import { Link, useNavigate } from "@/components/carried-links";
-import { CircleAlertFilledIcon } from "@/components/icons";
+import { ArrowRightIcon, CircleAlertFilledIcon } from "@/components/icons";
 import { WAITING_DOT } from "@/components/Lane";
 import { Parts } from "@/components/Parts";
 import { Panel } from "@/components/Panel";
@@ -113,6 +113,10 @@ function Legend({ hasReactions, hasChains }: LegendProps) {
       <span className="inline-flex items-center gap-xs">
         <CircleAlertFilledIcon aria-hidden="true" className="-m-px size-3.5" />
         needs attention
+      </span>
+      <span className="inline-flex items-center gap-xs">
+        <ArrowRightIcon aria-hidden="true" className="size-3.5 text-ink-body" />
+        handed off
       </span>
       <span className="inline-flex items-center gap-xs">
         <i

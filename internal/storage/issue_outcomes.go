@@ -14,7 +14,8 @@ const (
 // IssueOutcome is how an issue's latest work ended, as the orchestrator
 // observed it. ObservedAt is RFC 3339 in UTC. State is empty for a merged
 // outcome; MergeReactionKind, PRNumber, and PRRepository are set only for a
-// merged outcome.
+// merged outcome. The Checks fields are set only for a handoff that ended a
+// handoff hold.
 type IssueOutcome struct {
 	IssueID           string
 	Kind              string
@@ -23,6 +24,11 @@ type IssueOutcome struct {
 	MergeReactionKind string
 	PRNumber          int
 	PRRepository      string
+	ChecksReason      string
+	ChecksCommit      string
+	ChecksNamed       []string
+	ChecksText        string
+	ChecksNeedPerson  bool
 }
 
 // IssueOutcomeStore records the outcome observed for each issue.

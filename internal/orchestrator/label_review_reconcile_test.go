@@ -128,8 +128,9 @@ type labelReviewFingerprintStore struct {
 	noEscalationRecords
 	unsupportedReactionObservationStore
 
-	marks  map[string]string
-	getErr error
+	marks     map[string]string
+	getErr    error
+	budgetErr error
 
 	upsertCalls int
 	getCalls    int
@@ -153,6 +154,14 @@ func (s *labelReviewFingerprintStore) GetReactionFingerprint(_ context.Context, 
 		return "", false, s.getErr
 	}
 	return s.marks[issueID+":"+kind], false, nil
+}
+
+func (s *labelReviewFingerprintStore) CountRunHistoryByIssue(context.Context, string) (int, error) {
+	return 1, s.budgetErr
+}
+
+func (s *labelReviewFingerprintStore) TokenUsageByIssue(context.Context, string) (storage.IssueTokenUsage, error) {
+	return storage.IssueTokenUsage{UncachedTokens: 100, RecordedCostUSD: 1, PricedSessions: 1}, s.budgetErr
 }
 
 func (s *labelReviewFingerprintStore) SaveRetryEntry(_ context.Context, _ storage.RetryEntry) error {
@@ -269,7 +278,7 @@ func TestReconcileLabelReviewCommands_Disabled(t *testing.T) {
 			}
 			params.LabelReviewReactionConfigured = tt.configured
 
-			reconcileLabelReviewCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+			reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 			if scm.listCalls != 0 {
 				t.Errorf("ListLabelEvents calls = %d, want 0", scm.listCalls)
@@ -300,7 +309,7 @@ func TestReconcileLabelReviewCommands_Dispatch(t *testing.T) {
 	store := newLabelReviewFingerprintStore()
 	params := labelReviewParams(store, scm)
 
-	reconcileLabelReviewCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	retry, ok := state.RetryAttempts[issueID]
 	if !ok {
@@ -406,7 +415,7 @@ func TestReconcileLabelReviewCommands_ContinuesAfterAgeRemoval(t *testing.T) {
 	store := newLabelReviewFingerprintStore()
 	params := labelReviewParams(store, scm)
 
-	reconcileLabelReviewCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	retry, ok := state.RetryAttempts[issueID]
 	if !ok {
@@ -439,7 +448,7 @@ func TestReconcileLabelReviewCommands_LabelAbsentAtDetection(t *testing.T) {
 	store := newLabelReviewFingerprintStore()
 	params := labelReviewParams(store, scm)
 
-	reconcileLabelReviewCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	if _, dispatched := state.RetryAttempts[issueID]; dispatched {
 		t.Error("retry scheduled despite the label being absent at detection time; want none")
@@ -478,7 +487,7 @@ func TestReconcileLabelReviewCommands_BurstCollapse(t *testing.T) {
 	store := newLabelReviewFingerprintStore()
 	params := labelReviewParams(store, scm)
 
-	reconcileLabelReviewCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	if len(state.RetryAttempts) != 1 {
 		t.Fatalf("RetryAttempts count = %d, want 1 (burst collapses to one command)", len(state.RetryAttempts))
@@ -515,7 +524,7 @@ func TestReconcileLabelReviewCommands_DepthOneWhileRunning(t *testing.T) {
 	store := newLabelReviewFingerprintStore()
 	params := labelReviewParams(store, scm)
 
-	reconcileLabelReviewCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	if _, dispatched := state.RetryAttempts[issueID]; dispatched {
 		t.Error("retry scheduled while a label-review session is already running; want depth-one collapse")
@@ -550,7 +559,7 @@ func TestReconcileLabelReviewCommands_DepthOneWhileQueued(t *testing.T) {
 	store := newLabelReviewFingerprintStore()
 	params := labelReviewParams(store, scm)
 
-	reconcileLabelReviewCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	if len(state.RetryAttempts) != 1 {
 		t.Fatalf("RetryAttempts count = %d, want 1 (no second entry)", len(state.RetryAttempts))
@@ -579,7 +588,7 @@ func TestReconcileLabelReviewCommands_RepeatAfterCompletion(t *testing.T) {
 	store := newLabelReviewFingerprintStore()
 	params := labelReviewParams(store, scm)
 
-	reconcileLabelReviewCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	if _, ok := state.RetryAttempts[issueID]; !ok {
 		t.Fatal("first dispatch did not fire; want scheduled")
@@ -600,7 +609,7 @@ func TestReconcileLabelReviewCommands_RepeatAfterCompletion(t *testing.T) {
 	state.PendingReactions[rkey] = pending
 	scm.events = append(scm.events, labelEvent("2", "sortie:review", "alice", true, labelReviewBaseTime.Add(-1*time.Minute)))
 
-	reconcileLabelReviewCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	if _, ok := state.RetryAttempts[issueID]; !ok {
 		t.Error("second dispatch did not fire after re-applying the label; want scheduled")
@@ -626,7 +635,7 @@ func TestReconcileLabelReviewCommands_AtMostOnceAcrossRestart(t *testing.T) {
 	scm1 := &labelReviewSCMFake{events: []domain.LabelEvent{event}}
 	params1 := labelReviewParams(store, scm1)
 
-	reconcileLabelReviewCommands(state1, params1, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state1, params1, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	if _, ok := state1.RetryAttempts[issueID]; !ok {
 		t.Fatal("first dispatch did not fire; want scheduled")
@@ -645,7 +654,7 @@ func TestReconcileLabelReviewCommands_AtMostOnceAcrossRestart(t *testing.T) {
 	scm2 := &labelReviewSCMFake{events: []domain.LabelEvent{event}}
 	params2 := labelReviewParams(store, scm2)
 
-	reconcileLabelReviewCommands(state2, params2, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state2, params2, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	if _, dispatched := state2.RetryAttempts[issueID]; dispatched {
 		t.Error("second process re-dispatched the same journal event; want no dispatch (mark already advanced past it)")
@@ -673,7 +682,7 @@ func TestReconcileLabelReviewCommands_AcknowledgmentBestEffort(t *testing.T) {
 	var buf bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
-	reconcileLabelReviewCommands(state, params, log, context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, log, context.Background(), &domain.NoopMetrics{})
 
 	if scm.removeCalls != 1 {
 		t.Fatalf("RemoveLabel calls = %d, want 1", scm.removeCalls)
@@ -710,7 +719,7 @@ func TestReconcileLabelReviewCommands_SelfAuthoredEventsExcluded(t *testing.T) {
 	store := newLabelReviewFingerprintStore()
 	params := labelReviewParams(store, scm)
 
-	reconcileLabelReviewCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	retry, ok := state.RetryAttempts[issueID]
 	if !ok {
@@ -738,7 +747,7 @@ func TestReconcileLabelReviewCommands_JournalReadError(t *testing.T) {
 	store := newLabelReviewFingerprintStore()
 	params := labelReviewParams(store, scm)
 
-	reconcileLabelReviewCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	entry, ok := state.PendingReactions[rkey]
 	if !ok {
@@ -773,7 +782,7 @@ func TestReconcileLabelReviewCommands_FingerprintReadError(t *testing.T) {
 	store.getErr = errors.New("sqlite is locked")
 	params := labelReviewParams(store, scm)
 
-	reconcileLabelReviewCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	entry, ok := state.PendingReactions[rkey]
 	if !ok {
@@ -816,7 +825,7 @@ func TestReconcileLabelReviewCommands_NoTTLDrop(t *testing.T) {
 	store := newLabelReviewFingerprintStore()
 	params := labelReviewParams(store, scm)
 
-	reconcileLabelReviewCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	if _, dispatched := state.RetryAttempts[issueID]; !dispatched {
 		t.Error("year-old entry was not processed; want no TTL-drop branch for label-review")
@@ -859,7 +868,7 @@ func TestReconcileLabelReviewCommands_CrossKindIsolation(t *testing.T) {
 	}
 	params := labelReviewParams(store, scm)
 
-	reconcileLabelReviewCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	if _, ok := state.RetryAttempts[issueID]; !ok {
 		t.Fatal("label-review dispatch did not fire")
@@ -907,7 +916,7 @@ func TestReconcileLabelReviewCommands_DispatchLogsActorAndPRNumber(t *testing.T)
 	var buf bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
-	reconcileLabelReviewCommands(state, params, log, context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, log, context.Background(), &domain.NoopMetrics{})
 
 	out := buf.String()
 	if !strings.Contains(out, "label-review dispatched") {
@@ -934,7 +943,7 @@ func TestReconcileLabelReviewCommands_JournalSubstrateNotSnapshot(t *testing.T) 
 	store := newLabelReviewFingerprintStore()
 	params := labelReviewParams(store, scm)
 
-	reconcileLabelReviewCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	if _, ok := state.RetryAttempts[issueID]; !ok {
 		t.Error("dispatch did not fire; want scheduled using only ListLabelEvents/RemoveLabel")
@@ -991,18 +1000,17 @@ func TestReconcileLabelCommands_StopPollingAfterTerminal(t *testing.T) {
 	}
 }
 
-func TestReconcileLabelCommands_DispatchesOnceOtherKindSessionEnds(t *testing.T) {
+func TestReconcileLabelCommands_DispatchesOnceNothingBlocks(t *testing.T) {
 	t.Parallel()
 
 	const issueID = "LBL-DEFER"
 
 	tests := []struct {
-		name      string
-		kind      string
-		label     string
-		state     func(t *testing.T) *State
-		params    func(ReconcileStore, domain.SCMAdapter) ReconcileParams
-		reconcile func(*State, ReconcileParams)
+		name   string
+		kind   string
+		label  string
+		state  func(t *testing.T) *State
+		params func(ReconcileStore, domain.SCMAdapter) ReconcileParams
 	}{
 		{
 			name:   "label_review",
@@ -1010,9 +1018,6 @@ func TestReconcileLabelCommands_DispatchesOnceOtherKindSessionEnds(t *testing.T)
 			label:  "sortie:review",
 			state:  func(t *testing.T) *State { return stateWithLabelReviewPending(t, issueID, 10) },
 			params: labelReviewParams,
-			reconcile: func(s *State, p ReconcileParams) {
-				reconcileLabelReviewCommands(s, p, discardLogger(), context.Background(), &domain.NoopMetrics{})
-			},
 		},
 		{
 			name:   "label_fix",
@@ -1020,35 +1025,60 @@ func TestReconcileLabelCommands_DispatchesOnceOtherKindSessionEnds(t *testing.T)
 			label:  "sortie:fix",
 			state:  func(t *testing.T) *State { return stateWithLabelFixPending(t, issueID, 10, "feature/lbl-defer") },
 			params: labelFixParams,
-			reconcile: func(s *State, p ReconcileParams) {
-				reconcileLabelFixCommands(s, p, discardLogger(), context.Background(), &domain.NoopMetrics{})
-			},
 		},
 	}
 
+	blockers := []struct {
+		name             string
+		running          bool
+		sessions, tokens int
+		costUSD          float64
+		readErr          error
+		wantWait         string
+	}{
+		{name: "other kind running", running: true, wantWait: waitRetrySlot},
+		{name: "session budget", sessions: 1, wantWait: waitBudget},
+		{name: "token budget", tokens: 100, wantWait: waitBudget},
+		{name: "money budget", costUSD: 1, wantWait: waitBudget},
+		{name: "budget read fails", sessions: 5, readErr: errors.New("db locked"), wantWait: waitBackoff},
+	}
+
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+		for _, blocker := range blockers {
+			t.Run(tt.name+" "+blocker.name, func(t *testing.T) {
+				t.Parallel()
 
-			state := tt.state(t)
-			state.Running[issueID] = &RunningEntry{Identifier: issueID + "-ident", ReactionKind: ReactionKindCI}
-			scm := &labelReviewSCMFake{
-				events: []domain.LabelEvent{
-					labelEvent("1", tt.label, "alice", true, labelReviewBaseTime.Add(-1*time.Minute)),
-				},
-			}
-			params := tt.params(newLabelReviewFingerprintStore(), scm)
+				state := tt.state(t)
+				if blocker.running {
+					state.Running[issueID] = &RunningEntry{Identifier: issueID + "-ident", ReactionKind: ReactionKindCI}
+				}
+				scm := &labelReviewSCMFake{
+					events: []domain.LabelEvent{
+						labelEvent("1", tt.label, "alice", true, labelReviewBaseTime.Add(-1*time.Minute)),
+					},
+				}
+				store := &labelReviewFingerprintStore{marks: map[string]string{}, budgetErr: blocker.readErr}
+				params := tt.params(store, scm)
+				params.MaxSessions, params.MaxTokens, params.MaxCostUSD = blocker.sessions, blocker.tokens, blocker.costUSD
 
-			tt.reconcile(state, params)
-			delete(state.Running, issueID)
-			params.NowFunc = func() time.Time { return labelReviewBaseTime.Add(time.Hour) }
-			tt.reconcile(state, params)
+				reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
-			retry := state.RetryAttempts[issueID]
-			if retry == nil || retry.ReactionKind != tt.kind {
-				t.Errorf("RetryAttempts[%q] = %+v, want a retry of kind %q", issueID, retry, tt.kind)
-			}
-		})
+				pending := state.PendingReactions[ReactionKey(issueID, tt.kind)]
+				if pending == nil || pending.Wait != blocker.wantWait || scm.removeCalls+store.upsertCalls+len(state.RetryAttempts) != 0 {
+					t.Fatalf("while blocked: pending = %+v, label removals, mark writes, retries = %d, %d, %d; want wait %q and none", pending, scm.removeCalls, store.upsertCalls, len(state.RetryAttempts), blocker.wantWait)
+				}
+
+				delete(state.Running, issueID)
+				store.budgetErr = nil
+				params.MaxSessions, params.MaxTokens, params.MaxCostUSD = 2*blocker.sessions, 2*blocker.tokens, 2*blocker.costUSD
+				params.NowFunc = func() time.Time { return labelReviewBaseTime.Add(time.Hour) }
+				reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+
+				if retry := state.RetryAttempts[issueID]; retry == nil || retry.ReactionKind != tt.kind {
+					t.Errorf("RetryAttempts[%q] = %+v, want a retry of kind %q", issueID, retry, tt.kind)
+				}
+			})
+		}
 	}
 }
 
@@ -1135,7 +1165,7 @@ func TestReconcileLabelReviewCommands_ForeignIncumbentDefers(t *testing.T) {
 	store := newLabelReviewFingerprintStore()
 	params := labelReviewParams(store, scm)
 
-	reconcileLabelReviewCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	entry, ok := state.PendingReactions[rkey]
 	if !ok {
@@ -1185,7 +1215,7 @@ func TestReconcileLabelReviewCommands_SameKindCollapseAdvancesMarkAndReenqueues(
 	store := newLabelReviewFingerprintStore()
 	params := labelReviewParams(store, scm)
 
-	reconcileLabelReviewCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
+	reconcileLabelCommands(state, params, discardLogger(), context.Background(), &domain.NoopMetrics{})
 
 	if len(state.RetryAttempts) != 1 {
 		t.Fatalf("RetryAttempts count = %d, want 1 (no second dispatch)", len(state.RetryAttempts))

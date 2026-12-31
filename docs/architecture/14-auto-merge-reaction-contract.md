@@ -47,7 +47,9 @@ The auto-merge reconcile loop imposes merge-specific dispositions on this kind. 
 
 The auto-merge reconcile loop runs as Part G of active run reconciliation (see §8.5 Part G for the algorithm). The loop processes entries from `pending_reactions` whose kind discriminator is `"merge"`.
 
-The loop drops an entry whose age, measured from the entry's creation, exceeds the configured `reactions.auto_merge.watch_window_ms` (default `1800000`, thirty minutes; `0` removes the bound), and deletes the `merge`-kind attempt counter with it. The drop logs at WARN and performs no escalation, so an entry that never satisfies its preconditions produces no tracker-visible signal. The window never drops an entry whose escalation stands (§11C.6).
+The loop drops an entry whose age, measured from the entry's creation or the last restart of its window, exceeds the configured `reactions.auto_merge.watch_window_ms` (default `1800000`, thirty minutes; `0` removes the bound), and deletes the `merge`-kind attempt counter with it. The drop logs at WARN and performs no escalation, so an entry that never satisfies its preconditions produces no tracker-visible signal. The window never drops an entry whose escalation stands (§11C.6).
+
+While a run of the issue that can push is active, which a `label-review` run cannot, the entry makes no merge and waits as `retry_slot`, and each such pass restarts the window. A pass during a handoff hold restarts it too. Neither applies to an entry whose escalation stands.
 
 The loop also drops an entry whose `GetMergeability` read reports the pull request already merged, whatever its mergeability: a pull request a person or a forge merged first reads `unknown` on some forges, and without this drop the merge call would never run and the entry would live until its watch window ends, or without end under `0`. The drop records the merged outcome with the `merge` path (Section 4.1.8), deletes the `merge`-kind attempt counter and fingerprint, and logs at INFO. It performs no escalation, emits no `auto_merge.merged` event, and deletes no branch.
 

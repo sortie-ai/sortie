@@ -84,10 +84,11 @@ Fields:
 - `issue_types` (list of strings, optional)
   - GitLab only: the work item types the adapter serves, from `issue`, `incident`, `test_case`, and `task`. Unset or empty serves `issue` only. An unknown value is a configuration error. Other tracker kinds ignore it.
 - `handoff_state` (string, optional)
-  - Target tracker state for orchestrator-initiated handoff transitions after a successful worker run (see ADR-0007).
+  - Target tracker state for orchestrator-initiated handoff transitions after a successful worker run (see ADR-0007). With `reactions.ci_failure.hold_handoff` on, the write waits for the checks of the pull request (Section 7.3, Handoff hold), and a handoff hold writes the state configured when it ends.
   - Supports `$VAR` environment indirection.
   - When absent, no handoff transition is performed; the orchestrator uses continuation retry as before.
   - Required when any dispatch rule carries `next` (Section 5.3.9): every path on which a hop is not made lands on the handoff transition, and without a handoff state it would degrade to a continuation retry that re-runs the same stage.
+  - Required when `reactions.ci_failure.hold_handoff` is `true`.
   - A successful run of a rule that carries `next` takes this transition only when the hop to the next stage is not made (Section 5.3.9, Stage chains); when the hop is made, no transition is written and the issue stays in its active state.
   - Empty values, including `$VAR` references that resolve to empty, are treated as configuration errors.
   - Must not appear in `active_states` (would cause immediate re-dispatch after handoff).
@@ -100,6 +101,7 @@ Fields:
   - When absent, a declared run targets `handoff_state` instead; a deployment that does not set this field sees no change in where its issues land.
   - Empty values, including `$VAR` references that resolve to empty, are treated as configuration errors.
   - Requires `handoff_state` to be non-empty: a declared run performs no transition where no handoff path applies.
+  - While `reactions.ci_failure.hold_handoff` is on, a declared run of a held issue does not move it to this state: the handoff hold decides where the issue goes (Section 7.3, Handoff hold).
   - A declared run of a rule that carries `next` hops like any other successful run and selects this state only when the hop is not made.
   - Must equal `handoff_state` (case-insensitive) or name a member of `terminal_states` exactly as written in front matter (case-insensitive); no other value is permitted, and the list is read as written.
   - Changes take effect for future worker exits, not in-flight sessions.
@@ -333,7 +335,7 @@ Fields:
 
 Reaction configuration. Each key under `reactions` identifies a reaction kind (e.g. `ci_failure`, `review_comments`). The orchestrator creates pending reaction entries on normal worker exit and processes them during the reconcile tick. Reaction kinds are extensible: unknown kind keys are parsed into a generic `ReactionConfig` and made available to future consumers.
 
-A *fix* is a continuation run that `ci_failure`, `review_comments`, `bot_review`, or `merge_conflicts` schedules, and the pending entry of such a kind is its *watch*. The watch is away only while its own fix is queued or running. It comes back when that fix ends, whatever the exit kind, or leaves the retry slot, unless the issue is gone, terminal, or handed to its next stage. The restored watch takes its pull request from `.sortie/scm.json`, or else from the pull request the fix was dispatched to continue. A due watch that finds work starts nothing while it is on hold, and the state API serves the hold as `wait`: `parked` under any park, `budget` while a per-issue ceiling holds the issue, and `issue_state` while the issue reads outside `tracker.handoff_state` and Sortie does not drive it. A hold restarts the watch window, while a parked or budget-held issue whose watch finds nothing to act on lets the window run. A hold that lasts longer than `workspace.retention_days`, when set, ends the watch. Section 7.3 (Reaction watch) states the full rules.
+A *fix* is a continuation run that `ci_failure`, `review_comments`, `bot_review`, or `merge_conflicts` schedules, and the pending entry of such a kind is its *watch*. The watch is away only while its own fix is queued or running. It comes back when that fix ends, whatever the exit kind, or leaves the retry slot, unless the issue is gone, terminal, or handed to its next stage, or a person moved a held issue to an inactive state. The restored watch takes its pull request from `.sortie/scm.json`, or else from the pull request the fix was dispatched to continue. A due watch that finds work starts nothing while it is on hold, and the state API serves the hold as `wait`: `parked` under any park, `budget` while a per-issue ceiling holds the issue, and `issue_state` while the issue reads outside `tracker.handoff_state` and Sortie does not drive it, as it drives a held issue. With a handoff state configured, no fix is queued while a run of the issue is active (Section 7.5). While an issue has a handoff hold, the watch windows of its `review_comments`, `bot_review`, and `merge_conflicts` watches do not run out, and are measured from the handoff afterwards. A hold restarts the watch window, while a parked or budget-held issue whose watch finds nothing to act on lets the window run. A hold that lasts longer than `workspace.retention_days`, when set, ends the watch. Section 7.3 (Reaction watch) states the full rules.
 
 **Common fields per reaction kind:**
 
@@ -346,12 +348,12 @@ Each reaction kind sub-object shares a common field schema:
   - MUST be non-negative; negative values are rejected with a configuration error.
   - `review_comments` and `bot_review` do not consume this field. Each bounds its dispatches with its own `max_continuation_turns` instead, and a value set here has no effect on those two kinds.
 - `escalation` (string)
-  - Action taken when the kind stops dispatching continuations and hands the subject to a person. These conditions reach it: the kind's dispatch budget is exhausted, whether that budget is `max_retries` or `max_continuation_turns`; a `triage` command answers `escalate`; the forge refuses the merge call of `auto_merge`, or the tracker refuses the issue move of `merge_completion`, with an authentication or payload error, which escalates at once; and, for `merge_completion`, a merged pull request that the forge reports without a merge commit after the fixed grace period. For `review_comments` and `bot_review`, an exhausted budget reaches the escalation only when a comment arrives that no earlier run of the issue was given, and for `bot_review` only an inline comment counts. Valid values: `label` (default), `comment` (deprecated), and `none`. Every escalation emits its `escalation.<kind>` event (Section 5.3.10) whatever the value. `label` applies the label, and the event reaches only the destinations subscribed to it. `none` applies no label, and the event reaches only the destinations subscribed to it. `comment` applies no label and subscribes the `tracker_comment` destination to the event, keeps working, and draws a deprecation advisory whose replacement is `escalation: none` plus the event in the `events` of a `tracker_comment` entry. An omitted `escalation` resolves to `label` for every kind, `auto_merge` included, and draws no advisory. An escalation stays in force until its kind's ending fact: while it stands, the kind dispatches nothing and applies its action once for the subject it escalated, and it ends when the pull request merges, closes, or is missing, when the issue reaches a terminal state, when a person moves the issue out of `tracker.handoff_state` or releases its park so Sortie runs the issue again, or on a fact of the kind itself (Sections 11A.7 to 11G.6). An escalation survives a restart.
+  - Action taken when the kind stops dispatching continuations and hands the subject to a person. These conditions reach it: the kind's dispatch budget is exhausted, whether that budget is `max_retries` or `max_continuation_turns`; a `triage` command answers `escalate`; the forge refuses the merge call of `auto_merge`, or the tracker refuses the issue move of `merge_completion`, with an authentication or payload error, which escalates at once; and, for `merge_completion`, a merged pull request that the forge reports without a merge commit after the fixed grace period. For `ci_failure`, the end of a handoff hold that needs a person reaches it too (Section 11A.10). For `review_comments` and `bot_review`, an exhausted budget reaches the escalation only when a comment arrives that no earlier run of the issue was given, and for `bot_review` only an inline comment counts. Valid values: `label` (default), `comment` (deprecated), and `none`. Every escalation emits its `escalation.<kind>` event (Section 5.3.10) whatever the value. `label` applies the label, and the event reaches only the destinations subscribed to it. `none` applies no label, and the event reaches only the destinations subscribed to it. `comment` applies no label and subscribes the `tracker_comment` destination to the event, keeps working, and draws a deprecation advisory whose replacement is `escalation: none` plus the event in the `events` of a `tracker_comment` entry. An omitted `escalation` resolves to `label` for every kind, `auto_merge` included, and draws no advisory. An escalation stays in force until its kind's ending fact: while it stands, the kind dispatches nothing and applies its action once for the subject it escalated, and it ends when the pull request merges, closes, or is missing (a close does not end a `ci_failure` escalation whose trigger is `pull_request_closed`, Section 7.3, Reaction watch), when the issue reaches a terminal state, when a person moves the issue out of `tracker.handoff_state` or releases its park so Sortie runs the issue again, or on a fact of the kind itself (Sections 11A.7 to 11G.6). An escalation survives a restart.
 - `escalation_label` (string)
   - Label applied when `escalation` is `label`. Default: `needs-human`.
 - `triage` (object)
   - Operator-owned command that runs in the issue workspace once the reaction has found a new subject and is about to dispatch an agent continuation. The command answers `handled`, `dispatch-agent`, or `escalate`, so deterministic work is resolved without spending an agent session, a continuation attempt, or a token budget. See Section 9.4 for the execution contract.
-  - Recognized under exactly four reaction kinds: `ci_failure`, `review_comments`, `bot_review`, and `merge_conflicts`. Under any other key of `reactions`, including `auto_merge`, `merge_completion`, and `label_commands`, the block is rejected with a configuration error.
+  - Recognized under these reaction kinds: `ci_failure`, `review_comments`, `bot_review`, and `merge_conflicts`. Under any other key of `reactions`, including `auto_merge`, `merge_completion`, and `label_commands`, the block is rejected with a configuration error.
   - `triage.script` (string): the shell script body, executed through the same machinery as the workspace hooks. Required when the block is present. MUST be a string and MUST NOT be blank after whitespace trimming.
   - `triage.timeout_ms` (integer): bounds one triage run. Default: `60000`. MUST lie in the closed range `1` to `600000`. The ceiling sits below the smallest default reaction watch window, so a pending entry whose triage run hangs still ages out of that window.
   - Every field of the block is read once when the orchestrator is constructed, so a change takes effect on the next restart rather than on the next configuration reload.
@@ -363,7 +365,12 @@ Remaining keys within a kind sub-object are collected into an `Extra` map for ki
 See Section 11A for the CI feedback contract. Extra fields:
 
 - `max_log_lines` (integer, via Extra): maximum number of log lines in the CI failure log excerpt (Section 11A.2). Default: `50`.
-- `watch_window_ms` (integer, via Extra): bounds a pending CI entry's age, measured from the last recorded head, or from the last restart of the watch (the put-back of a dropped fix, or the next check that a hold set) when that is later. Default: `86400000` (twenty-four hours). MUST be non-negative and MUST NOT exceed `9223372036854`. `0` removes the clock bound. A standing escalation is never aged out.
+- `watch_window_ms` (integer, via Extra): bounds a pending CI entry's age, measured from the last recorded head, or from the last restart of the watch (the put-back of a dropped fix, or the next check that a hold set) when that is later. Default: `86400000` (twenty-four hours). MUST be non-negative and MUST NOT exceed `9223372036854`. `0` removes the clock bound. A standing escalation is never aged out. The window does not apply to the watch of a held issue, which `hold_timeout_ms` bounds.
+- `hold_handoff` (boolean, via Extra): holds the handoff until the checks of the pull request finish (Section 7.3, Handoff hold). Default: `false`. `true` requires `tracker.handoff_state`, and without it the configuration is rejected with `tracker.handoff_state is required when reactions.ci_failure.hold_handoff is true`.
+- `hold_timeout_ms` (integer, via Extra): bounds a handoff hold. Default: `7200000` (two hours). MUST be from `1` through `9223372036854`. `0` is rejected, because every handoff hold ends. A reload applies to existing holds.
+- `ignore_checks` (list of strings, via Extra): the checks that CI feedback leaves out, each compared exactly with the check's name or status context. Default: empty. A value that is not a list of strings, or a blank entry, is rejected. It applies with the hold on or off, and does not change what `auto_merge` waits for.
+
+With `hold_handoff` on, only a failed required check starts a fix or an escalation after the handoff, and a label that Sortie set for a handoff hold is removed once the required checks pass, unless a park or another escalation of the issue uses that label (Section 11A).
 
 **Reaction kind: `review_comments`**
 
@@ -399,7 +406,7 @@ Extra fields:
 - `require_ci` (boolean, via Extra): whether merge requires CI success. Default: `true`.
 - `delete_branch` (boolean, via Extra): whether to delete the head branch after merge. Default: `true`.
 - `poll_interval_ms` (integer, via Extra): polling interval for merge-precondition checks. Default: `60000` (1 minute). Minimum: `30000`.
-- `watch_window_ms` (integer, via Extra): bounds a pending auto-merge entry's age, measured from the entry's creation. Default: `1800000` (thirty minutes). MUST be non-negative and MUST NOT exceed `9223372036854`. `0` removes the clock bound. A standing escalation is never aged out.
+- `watch_window_ms` (integer, via Extra): bounds a pending auto-merge entry's age, measured from the entry's creation, or from the last restart of the watch: a wait for a run of the issue that can push, or a handoff hold. Default: `1800000` (thirty minutes). MUST be non-negative and MUST NOT exceed `9223372036854`. `0` removes the clock bound. A standing escalation is never aged out.
 
 Example:
 
@@ -459,6 +466,7 @@ The kind carries no `watch_window_ms`: a pull request may remain unmerged for an
 - Invalid kind keys are rejected with a configuration error.
 - Per-kind common fields are validated as follows: `max_retries` MUST be a non-negative integer, `escalation` MUST be `label`, `comment`, or `none`, and `provider`, `escalation`, and `escalation_label` MUST be strings. Each violation is rejected with a configuration error.
 - Extra fields are kind-specific; the orchestrator validates them when constructing the kind-specific config (e.g. `BuildReviewReactionConfig`).
+- The `ci_failure` hold keys and `ignore_checks` are checked while the configuration is built, so startup, `sortie validate`, and reload report a violation, and a rejected reload keeps the previous configuration. `hold_handoff: true` without `provider`, and `hold_timeout_ms` without `hold_handoff: true`, each draw an `ineffective_setting` warning. A `ci_failure` block without `provider` is otherwise not checked.
 - A `triage` block under any reaction key other than `ci_failure`, `review_comments`, `bot_review`, or `merge_conflicts` is rejected with a configuration error, as is a block whose `script` is absent, not a string, or blank, and one whose `timeout_ms` falls outside the closed range `1` to `600000`.
 
 #### 5.3.9 `dispatch` (object, optional)
@@ -700,16 +708,17 @@ notifications:
 | `session.completed` | A worker exited normally |
 | `session.stopped` | A worker exited on a soft stop: `blocked`, `needs-human-review`, or `no-change-needed`; it carries the agent's reason when the agent wrote one (Section 21.1) |
 | `session.failed` | A worker exited with an error, or its handoff was withheld by the evidence verdict. When a provider usage limit refuses an issue's runs one after another, only the first refusal publishes it |
-| `escalation.ci_failure`, `escalation.review_comments`, `escalation.bot_review`, `escalation.merge_conflicts`, `escalation.auto_merge`, `escalation.merge_completion` | The matching reaction (Section 5.3.8) handed its subject to a person, under any `escalation` value |
+| `handoff.held` | A handoff hold began: the run is done, and the handoff waits for the checks of its pull request (Section 7.3) |
+| `escalation.ci_failure`, `escalation.review_comments`, `escalation.bot_review`, `escalation.merge_conflicts`, `escalation.auto_merge`, `escalation.merge_completion` | The matching reaction (Section 5.3.8) handed its subject to a person, under any `escalation` value. `escalation.ci_failure` is also published when a handoff hold ends without passed checks, or the tracker refuses its write (Section 11A.10) |
 | `auto_merge.merged` | The auto-merge reaction merged a pull request, or its merge call found the pull request already merged |
 | `budget.held` | An issue was held out of dispatch by `agent.max_sessions`, `agent.max_tokens`, or `agent.max_cost_usd` |
 | `stage.advanced` | A stage hop was made: the issue moved to the next stage, whether or not every old stage label was removed |
 | `stage.not_advanced` | A stage hop was due and not made, because the next stage's label could not be added or the hop ceiling was reached; the event carries the reason |
 | `agent.message` | The agent called `notify_operator` |
 
-**The `tracker_comment` destination.** The destination posts an event's body as a comment on the event's issue through the tracker adapter, and renders nothing else of the event except the agent's reason on a `session.stopped` event, which it posts after the body, separated by a blank line (Section 10.4.7, Section 21.1). A template on the entry replaces that text for its event, and the template decides where the agent's reason goes. It is available only when `tracker.kind` is configured. At most one entry has this kind. The destination receives the union of three sets: the `events` of its explicit entry, the subscriptions synthesized from `tracker.comments` and from `escalation: comment` (Section 5.3.1, Section 5.3.8), and, while no explicit entry exists, implicit subscriptions to `auto_merge.merged` and `budget.held`. The union is monotone: writing the new form never withdraws a comment an old key enabled, and one event is delivered at most once to a destination however many subscriptions select it. An operator who keeps `tracker.comments.on_completion: true` and also lists `session.completed` on a `tracker_comment` entry gets one comment per completion.
+**The `tracker_comment` destination.** The destination posts an event's body as a comment on the event's issue through the tracker adapter, and renders nothing else of the event except the agent's reason on a `session.stopped` event, which it posts after the body, separated by a blank line (Section 10.4.7, Section 21.1). A template on the entry replaces that text for its event, and the template decides where the agent's reason goes. It is available only when `tracker.kind` is configured. At most one entry has this kind. The destination receives the union of three sets: the `events` of its explicit entry, the subscriptions synthesized from `tracker.comments` and from `escalation: comment` (Section 5.3.1, Section 5.3.8), and, while no explicit entry exists, implicit subscriptions to `auto_merge.merged`, `budget.held`, and the `handoff` case of `escalation.ci_failure`, the one a handoff hold publishes. An ordinary CI escalation has no implicit subscription. The union is monotone: writing the new form never withdraws a comment an old key enabled, and one event is delivered at most once to a destination however many subscriptions select it. An operator who keeps `tracker.comments.on_completion: true` and also lists `session.completed` on a `tracker_comment` entry gets one comment per completion.
 
-**An explicit entry is authoritative for the two formerly ungated comments.** The auto-merge success comment and the budget-hold comment were posted without any configuration gate. They keep posting through implicit subscriptions only while no `tracker_comment` entry exists. An entry is the operator's own statement of what the issue receives, so it receives `auto_merge.merged` and `budget.held` only when it lists them. With no tracker configured no implicit destination exists.
+**An explicit entry is authoritative for the implicit comments.** The auto-merge success comment, the budget-hold comment, and the comment for a handoff hold that ends without passed checks post through implicit subscriptions only while no `tracker_comment` entry exists. An entry is the operator's own statement of what the issue receives, so it receives `auto_merge.merged`, `budget.held`, and `escalation.ci_failure` only when it lists them. With no tracker configured no implicit destination exists.
 
 A front matter fragment written in the old form, with completion and failure comments, a commenting CI reaction, and one Slack channel for the agent:
 
@@ -732,7 +741,7 @@ notifications:
     webhook_url: $SORTIE_SLACK_WEBHOOK_URL
 ```
 
-The same comments and messages in the new form. The two formerly ungated events are listed because an explicit entry ends their implicit subscriptions; neither feature is configured here, so they post nothing until it is:
+The same comments and messages in the new form. The formerly ungated events are listed because an explicit entry ends their implicit subscriptions; neither feature is configured here, so they post nothing until it is:
 
 ```yaml
 tracker:
@@ -770,6 +779,7 @@ Validation and resolution:
 - A reaction with a non-empty `provider` among `ci_failure`, `review_comments`, `bot_review`, `merge_conflicts`, `auto_merge`, and `merge_completion` sets `escalation: comment`.
 - `tracker.kind` is configured, no `tracker_comment` entry exists, and `reactions.auto_merge.provider` is non-empty: the auto-merge success comment posts only through the implicit subscription.
 - `tracker.kind` is configured, no `tracker_comment` entry exists, and `agent.max_sessions`, `agent.max_tokens`, or `agent.max_cost_usd` is above `0`: the budget-hold comment posts only through the implicit subscription.
+- `tracker.kind` is configured, no `tracker_comment` entry exists, `reactions.ci_failure.provider` is set, and `reactions.ci_failure.hold_handoff` is on: the comment for a handoff without passed checks posts only through the implicit subscription.
 - An entry that is not `tracker_comment` omits `events`.
 
 No removal date or removal version is set for any deprecated form.
@@ -887,7 +897,7 @@ Template input variables:
   - `previous` and `previous_outcome` are frozen with the dispatch selection, so a retry or reaction continuation renders the pair its first dispatch rendered, also after a restart.
 - `park` (object or null)
   - Always present as a key, so a template that references it never fails; null except on turn 1 of the first run after a person releases a park, which a label removal or a state change does.
-  - `reason` (string): `agent_blocked`, `handoff_absence`, or `turn_token_limit`.
+  - `reason` (string): `agent_blocked`, `handoff_absence`, `turn_token_limit`, `agent_refused`, `input_required`, or `outcome_unknown`.
   - `statement` (string): the stop statement of the run the park follows; empty when that run declared none.
   - `parked_at` and `released_at` (strings): RFC 3339 times in UTC, whole seconds.
   - `gesture` (string): `label_removed` or `state_changed`.

@@ -15,6 +15,8 @@ import (
 // critical or warning. Since is nil only for a park whose stored time did not
 // parse. AcknowledgedAt is nil while no person
 // has acknowledged the item. The issue fields are empty on a process-wide item.
+// GroupText is the heading of the item's kind: ReasonText without the pull
+// request it names.
 type AttentionItem struct {
 	ID                string
 	Kind              string
@@ -26,6 +28,7 @@ type AttentionItem struct {
 	DisplayIdentifier string
 	IssueTitle        string
 	IssueURL          string
+	GroupText         string
 	ReasonText        string
 	WhyText           string
 	ClearsText        string
@@ -153,6 +156,7 @@ func parkedItem(cause orchestrator.AttentionCause) AttentionItem {
 		DisplayIdentifier: e.DisplayID,
 		IssueTitle:        e.IssueTitle,
 		IssueURL:          e.IssueURL,
+		GroupText:         reason,
 		ReasonText:        reason,
 		WhyText:           why,
 		ClearsText:        clears,
@@ -219,6 +223,7 @@ func budgetItem(cause orchestrator.AttentionCause) AttentionItem {
 		DisplayIdentifier: e.DisplayID,
 		IssueTitle:        e.IssueTitle,
 		IssueURL:          e.IssueURL,
+		GroupText:         reason,
 		ReasonText:        reason,
 		WhyText:           why,
 		ClearsText:        clears,
@@ -257,7 +262,21 @@ func escalatedReactionItem(cause orchestrator.AttentionCause, c Context) Attenti
 	}
 	addShapeFacts(data, e.Kind, c.Shape)
 
+	group := render(escalatedTemplates[e.Kind], "group", data)
 	reason, why, clears := attentionTexts(escalatedTemplates[e.Kind], data)
+	var endReason string
+	if endedHandoffHold(e) {
+		data["Text"] = e.HandoffEndText
+		endReason = string(e.HandoffEndReason)
+		var closedClears string
+		reason, why, closedClears = attentionTexts("attn_handoff_ended", data)
+		group = reason
+		// Nothing reads the checks of a closed pull request, and its close
+		// ends nothing.
+		if e.EscalationTrigger == string(orchestrator.EscalationTriggerPullRequestClosed) {
+			clears = closedClears
+		}
+	}
 	pullRequest := e.PullRequest
 	return AttentionItem{
 		ID:                cause.ID,
@@ -269,11 +288,13 @@ func escalatedReactionItem(cause orchestrator.AttentionCause, c Context) Attenti
 		DisplayIdentifier: e.DisplayID,
 		IssueTitle:        e.IssueTitle,
 		IssueURL:          e.IssueURL,
+		GroupText:         group,
 		ReasonText:        reason,
 		WhyText:           why,
 		ClearsText:        clears,
 		Action:            escalationAction(*e),
 		Evidence: AttentionEvidence{
+			Reason:            endReason,
 			ReactionKind:      e.Kind,
 			ConfigKey:         e.ConfigKey,
 			PullRequest:       &pullRequest,
@@ -338,6 +359,7 @@ func failingCheckItem(cause orchestrator.AttentionCause, template string, data m
 		Kind:       cause.Kind,
 		Severity:   severityCritical,
 		Since:      cause.Since,
+		GroupText:  reason,
 		ReasonText: reason,
 		WhyText:    why,
 		ClearsText: clears,

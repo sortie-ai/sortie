@@ -31,6 +31,7 @@ type stateResponse struct {
 	BetweenStages          []stageHopResponse                   `json:"between_stages"`
 	Active                 []activeIssueResponse                `json:"active"`
 	Held                   []heldIssueResponse                  `json:"held"`
+	HandoffHolds           []handoffHoldResponse                `json:"handoff_holds"`
 	Attention              []attentionItemResponse              `json:"attention"`
 	AgentTotals            orchestrator.SnapshotAgentTotals     `json:"agent_totals"`
 	RateLimits             map[string]agentUsageWindowsResponse `json:"rate_limits"`
@@ -73,6 +74,7 @@ type stateCounts struct {
 	PendingReactions int `json:"pending_reactions"`
 	BetweenStages    int `json:"between_stages"`
 	Held             int `json:"held"`
+	HandoffHolds     int `json:"handoff_holds"`
 	Attention        int `json:"attention"`
 }
 
@@ -392,6 +394,32 @@ type pendingReactionResponse struct {
 	StatusTextFull string `json:"status_text_full"`
 }
 
+// handoffHoldResponse is the JSON wire format for one issue whose handoff
+// waits for the checks of its pull request. Used by GET /api/v1/state and
+// GET /api/v1/{identifier}.
+type handoffHoldResponse struct {
+	IssueID           string              `json:"issue_id"`
+	IssueIdentifier   string              `json:"issue_identifier"`
+	DisplayIdentifier string              `json:"display_identifier,omitempty"`
+	IssueTitle        string              `json:"issue_title,omitempty"`
+	IssueURL          string              `json:"issue_url,omitempty"`
+	PullRequest       pullRequestResponse `json:"pull_request"`
+
+	// Commit is the head last read, or the run's own commit until the next
+	// reading.
+	Commit       string    `json:"commit,omitempty"`
+	StartedAt    time.Time `json:"started_at"`
+	LimitSeconds int64     `json:"limit_seconds"`
+
+	// EndsAt is when the limit runs out; null while the issue is parked.
+	EndsAt    *time.Time             `json:"ends_at"`
+	UsedFixes int                    `json:"used_fixes"`
+	LastCheck *reactionCheckResponse `json:"last_check"`
+
+	StatusText     string `json:"status_text"`
+	StatusTextFull string `json:"status_text_full"`
+}
+
 // attentionItemResponse is the JSON wire format for one thing that needs a
 // person. Used by GET /api/v1/state.
 type attentionItemResponse struct {
@@ -405,6 +433,7 @@ type attentionItemResponse struct {
 	DisplayIdentifier string                    `json:"display_identifier,omitempty"`
 	IssueTitle        string                    `json:"issue_title,omitempty"`
 	IssueURL          string                    `json:"issue_url,omitempty"`
+	GroupText         string                    `json:"group_text"`
 	ReasonText        string                    `json:"reason_text"`
 	WhyText           string                    `json:"why_text"`
 	ClearsText        string                    `json:"clears_text"`
@@ -575,6 +604,7 @@ type issueDetailResponse struct {
 	Parked           *parkedEntryResponse      `json:"parked"`
 	PendingReactions []pendingReactionResponse `json:"pending_reactions"`
 	BetweenStages    *stageHopResponse         `json:"between_stages"`
+	HandoffHold      *handoffHoldResponse      `json:"handoff_hold"`
 	RecentEvents     []runEventResponse        `json:"recent_events"`
 	LastError        *string                   `json:"last_error"`
 	Tracked          map[string]any            `json:"tracked"`
@@ -905,6 +935,27 @@ func toHeldIssueResponse(e orchestrator.SnapshotHeldEntry, words sentence.Contex
 	return row
 }
 
+func toHandoffHoldResponse(e orchestrator.SnapshotHandoffHold, words sentence.Context) handoffHoldResponse {
+	resp := handoffHoldResponse{
+		IssueID:           e.IssueID,
+		IssueIdentifier:   e.Identifier,
+		DisplayIdentifier: e.DisplayID,
+		IssueTitle:        e.IssueTitle,
+		IssueURL:          e.IssueURL,
+		PullRequest:       toPullRequestResponse(e.PullRequest),
+		Commit:            e.Commit,
+		StartedAt:         e.StartedAt.UTC(),
+		LimitSeconds:      e.LimitSeconds,
+		UsedFixes:         e.UsedFixes,
+		LastCheck:         (*reactionCheckResponse)(e.LastCheck),
+	}
+	if e.EndsAt != nil {
+		resp.EndsAt = new(e.EndsAt.UTC())
+	}
+	resp.StatusText, resp.StatusTextFull = sentencesOf(sentence.Entry{HandoffHold: &e}, words)
+	return resp
+}
+
 func toRetryEntryResponse(e orchestrator.SnapshotRetryEntry) retryEntryResponse {
 	return retryEntryResponse{
 		IssueID:           e.IssueID,
@@ -1026,6 +1077,7 @@ func toAttentionResponses(items []sentence.AttentionItem) []attentionItemRespons
 			DisplayIdentifier: item.DisplayIdentifier,
 			IssueTitle:        item.IssueTitle,
 			IssueURL:          item.IssueURL,
+			GroupText:         item.GroupText,
 			ReasonText:        item.ReasonText,
 			WhyText:           item.WhyText,
 			ClearsText:        item.ClearsText,
@@ -1227,6 +1279,11 @@ func toStateResponse(snap orchestrator.RuntimeSnapshotResult, words sentence.Con
 		held = append(held, toHeldIssueResponse(e, words))
 	}
 
+	handoffHolds := make([]handoffHoldResponse, 0, len(snap.HandoffHolds))
+	for _, e := range snap.HandoffHolds {
+		handoffHolds = append(handoffHolds, toHandoffHoldResponse(e, words))
+	}
+
 	attention := toAttentionResponses(sentence.Attention(snap, health, words))
 
 	rateLimits := make(map[string]agentUsageWindowsResponse, len(snap.UsageWindows))
@@ -1244,6 +1301,7 @@ func toStateResponse(snap orchestrator.RuntimeSnapshotResult, words sentence.Con
 			PendingReactions: len(pendingReactions),
 			BetweenStages:    len(betweenStages),
 			Held:             len(held),
+			HandoffHolds:     len(handoffHolds),
 			Attention:        countUnacknowledged(attention),
 		},
 		Running:          running,
@@ -1253,6 +1311,7 @@ func toStateResponse(snap orchestrator.RuntimeSnapshotResult, words sentence.Con
 		PendingReactions: pendingReactions,
 		BetweenStages:    betweenStages,
 		Held:             held,
+		HandoffHolds:     handoffHolds,
 		Attention:        attention,
 		AgentTotals:      snap.AgentTotals,
 		RateLimits:       rateLimits,
@@ -1980,6 +2039,15 @@ func buildIssueDetail(identifier, issueID string, snap orchestrator.RuntimeSnaps
 		}
 	}
 
+	var holdEntry *handoffHoldResponse
+	for _, e := range snap.HandoffHolds {
+		if matches(e.Identifier, e.IssueID) {
+			situation.HandoffHold = &e
+			holdEntry = new(toHandoffHoldResponse(e, words))
+			break
+		}
+	}
+
 	var pendingRows []orchestrator.SnapshotPendingReaction
 	for _, e := range snap.PendingReactions {
 		if matches(e.Identifier, e.IssueID) {
@@ -1993,6 +2061,7 @@ func buildIssueDetail(identifier, issueID string, snap orchestrator.RuntimeSnaps
 		retry:   retryEntry,
 		budget:  budgetEntry,
 		parked:  parkedEntry,
+		hold:    holdEntry,
 		pending: pending,
 		between: hopEntry,
 	}
@@ -2051,6 +2120,14 @@ func buildIssueDetail(identifier, issueID string, snap orchestrator.RuntimeSnaps
 			IssueType: parkedEntry.IssueType,
 			Labels:    parkedEntry.IssueLabels,
 			State:     parkedEntry.ParkedState,
+		}
+	case statusHandoffHeld:
+		status = statusHandoffHeld
+		statusText, statusTextFull = holdEntry.StatusText, holdEntry.StatusTextFull
+		entryIdentifier, entryIssueID = holdEntry.IssueIdentifier, holdEntry.IssueID
+		issue = issueResponse{Title: holdEntry.IssueTitle, URL: holdEntry.IssueURL}
+		if watch, ok := ciRow(pending); ok {
+			issue.IssueType, issue.Labels, issue.State = watch.IssueType, watch.IssueLabels, watch.State
 		}
 	case statusPendingReactions:
 		status = statusPendingReactions
@@ -2117,6 +2194,7 @@ func buildIssueDetail(identifier, issueID string, snap orchestrator.RuntimeSnaps
 		Parked:           parkedEntry,
 		PendingReactions: pending,
 		BetweenStages:    hopEntry,
+		HandoffHold:      holdEntry,
 		RecentEvents:     []runEventResponse{},
 		LastError:        lastError,
 		Tracked:          map[string]any{},

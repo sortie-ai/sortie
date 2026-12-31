@@ -84,6 +84,17 @@ func budgetHeldNotification(issueID string, entry *BudgetExhaustedEntry) domain.
 	})
 }
 
+func publishHandoffHeld(ctx context.Context, state *State, router *route.Router, hold *HandoffHoldEntry, limit time.Duration, log *slog.Logger) {
+	record := hold.Record
+	delivery := router.Route(orchestratorNotification(domain.EventHandoffHeld, "",
+		domain.NotificationEnvelope{IssueID: record.IssueID, Identifier: record.Identifier, DisplayID: record.DisplayID},
+		domain.HandoffHeldFacts{Ref: record.PushedSHA, PRNumber: record.PRNumber, Limit: limit},
+	))
+	publishEscalation(ctx, &state.TrackerOpsWg, delivery, log, nil, func(err error) {
+		log.Warn("handoff held comment failed", slog.Any("error", err))
+	})
+}
+
 func orchestratorNotification(t domain.EventType, severity string, envelope domain.NotificationEnvelope, facts domain.MessageFacts) domain.Notification {
 	envelope.EventType = t
 	return domain.Notification{

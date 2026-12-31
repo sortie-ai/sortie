@@ -2,7 +2,7 @@
 
 What to know before you change `internal/scm/gitea`: the design decisions behind it, the places Gitea's model does not line up with ours, and the traps that cost someone a day.
 
-Last updated: 2026-08-23
+Last updated: 2026-12-31
 
 ## Shape of the package
 
@@ -71,6 +71,14 @@ Comments anchored to neither side, and comments anchored outside the diff entire
 **The top-level aggregate state lies about a commit with no CI**, reporting pending where nothing ran. Trusting it would hold auto-merge forever on a repository without CI. Both readers compute the aggregate from the per-status entries instead, and both go through the same shared merge gate so one forge cannot answer "is CI green" two different ways.
 
 The per-status field name for a single entry differs from the top-level aggregate field name. Conflating them is easy and silent.
+
+**`skipped` is a finished state.** Both the CI provider and the merge gate read it as completed and skipped, so a skipped job neither fails a commit nor holds it unfinished.
+
+## Required status contexts
+
+The branch route that carries the required approvals also carries `enable_status_check` and `status_check_contexts`, and `FetchPullRequestChecks` reads the required checks from there. The entries are patterns: `*` matches any characters, `/` included, and `?` matches one. A pattern that uses other glob syntax, a refused or not-found branch read, or an empty base branch marks the required list as unread, so every check counts as required.
+
+A pattern counts as reported when any status context matches it, one named in `ignore_checks` included, and an `ignore_checks` name equal to a pattern removes the pattern. A refused status read is reported as needing the `read:repository` scope.
 
 ## Pagination is not uniform across routes
 

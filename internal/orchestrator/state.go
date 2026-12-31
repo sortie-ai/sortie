@@ -571,21 +571,89 @@ type reactionKindSpec struct {
 	pinsWorkspace bool            // a pending entry of the kind excludes its workspace from sweep candidacy
 	attempts      attemptCounting // the kind's pass counts tries in State.ReactionAttempts
 	escalates     escalation      // the kind's pass escalates and keeps a durable escalation record
+	watch         watchRule       // how a watch of the kind is created
 }
 
 // reactionKinds is the single registry of reaction kinds. Presence in the
 // map means the kind is known. Every entry is an unkeyed literal so the
-// compiler rejects a kind registered without its configuration key, its
-// pin classification, its attempt counting, or its escalation class.
+// compiler rejects a kind registered without every answer.
 var reactionKinds = map[string]reactionKindSpec{
-	ReactionKindCI:              {"ci_failure", true, countsAttempts, escalates},
-	ReactionKindReview:          {"review_comments", true, countsAttempts, escalates},
-	ReactionKindBotReview:       {"bot_review", true, countsAttempts, escalates},
-	ReactionKindAutoMerge:       {"auto_merge", true, countsAttempts, escalates},
-	ReactionKindMergeConflict:   {"merge_conflicts", true, countsAttempts, escalates},
-	ReactionKindLabelReview:     {"label_commands", false, countsNoAttempts, neverEscalates},
-	ReactionKindLabelFix:        {"label_commands", false, countsNoAttempts, neverEscalates},
-	ReactionKindMergeCompletion: {"merge_completion", false, countsAttempts, escalates},
+	ReactionKindCI: {"ci_failure", true, countsAttempts, escalates, watchRule{
+		func(p PendingReactionRecoveryParams) bool { return p.CIProvider != nil && p.SCMAdapter != nil },
+		func(pr pullRequestRef) any {
+			return &CIReactionData{PRNumber: pr.Number, Owner: pr.Owner, Repo: pr.Repo, Branch: pr.Branch, SHA: pr.HeadSHA}
+		},
+		func(r *PendingReactionRecoveryResult) *int { return &r.CIRecovered },
+		needsBranch, afterWorkOrPush, leftToHold, replacesPending, fallsBackToTarget, notesMissing,
+	}},
+	ReactionKindReview: {"review_comments", true, countsAttempts, escalates, watchRule{
+		func(p PendingReactionRecoveryParams) bool { return p.SCMAdapter != nil && p.ReviewReactionConfigured },
+		func(pr pullRequestRef) any {
+			return &ReviewReactionData{PRNumber: pr.Number, Owner: pr.Owner, Repo: pr.Repo, Branch: pr.Branch, SHA: pr.HeadSHA}
+		},
+		func(r *PendingReactionRecoveryResult) *int { return &r.ReviewRecovered },
+		needsBranch, afterWorkOrPush, restoredWhenHeld, keepsPending, fallsBackToTarget, silentWhenMissing,
+	}},
+	ReactionKindBotReview: {"bot_review", true, countsAttempts, escalates, watchRule{
+		// A restart asks for no SCM adapter here; a worker exit asks for one
+		// for every kind.
+		func(p PendingReactionRecoveryParams) bool { return p.BotReviewReactionConfigured },
+		func(pr pullRequestRef) any {
+			return &BotReviewReactionData{PRNumber: pr.Number, Owner: pr.Owner, Repo: pr.Repo, Branch: pr.Branch, SHA: pr.HeadSHA}
+		},
+		func(r *PendingReactionRecoveryResult) *int { return &r.BotReviewRecovered },
+		needsBranch, afterWorkOrPush, restoredWhenHeld, keepsPending, fallsBackToTarget, silentWhenMissing,
+	}},
+	ReactionKindAutoMerge: {"auto_merge", true, countsAttempts, escalates, watchRule{
+		func(p PendingReactionRecoveryParams) bool {
+			return p.SCMAdapter != nil && p.AutoMergeReactionConfigured
+		},
+		func(pr pullRequestRef) any {
+			return &AutoMergeReactionData{PRNumber: pr.Number, Owner: pr.Owner, Repo: pr.Repo, Branch: pr.Branch, SHA: pr.HeadSHA}
+		},
+		func(r *PendingReactionRecoveryResult) *int { return &r.AutoMergeRecovered },
+		needsBranch, afterWorkOrPush, restoredWhenHeld, keepsPending, noTargetFallback, silentWhenMissing,
+	}},
+	ReactionKindMergeConflict: {"merge_conflicts", true, countsAttempts, escalates, watchRule{
+		func(p PendingReactionRecoveryParams) bool {
+			return p.SCMAdapter != nil && p.MergeConflictReactionConfigured
+		},
+		func(pr pullRequestRef) any {
+			return &MergeConflictReactionData{PRNumber: pr.Number, Owner: pr.Owner, Repo: pr.Repo, Branch: pr.Branch, SHA: pr.HeadSHA}
+		},
+		func(r *PendingReactionRecoveryResult) *int { return &r.MergeConflictRecovered },
+		needsBranch, afterWorkOrPush, restoredWhenHeld, keepsPending, fallsBackToTarget, silentWhenMissing,
+	}},
+	ReactionKindLabelReview: {"label_commands", false, countsNoAttempts, neverEscalates, watchRule{
+		func(p PendingReactionRecoveryParams) bool {
+			return p.SCMAdapter != nil && p.LabelReviewReactionConfigured
+		},
+		func(pr pullRequestRef) any {
+			return &LabelReviewReactionData{PRNumber: pr.Number, Owner: pr.Owner, Repo: pr.Repo}
+		},
+		func(r *PendingReactionRecoveryResult) *int { return &r.LabelReviewRecovered },
+		needsNoBranch, afterWork, restoredWhenHeld, keepsPending, noTargetFallback, silentWhenMissing,
+	}},
+	ReactionKindLabelFix: {"label_commands", false, countsNoAttempts, neverEscalates, watchRule{
+		func(p PendingReactionRecoveryParams) bool {
+			return p.SCMAdapter != nil && p.LabelFixReactionConfigured
+		},
+		func(pr pullRequestRef) any {
+			return &LabelFixReactionData{PRNumber: pr.Number, Owner: pr.Owner, Repo: pr.Repo, Branch: pr.Branch}
+		},
+		func(r *PendingReactionRecoveryResult) *int { return &r.LabelFixRecovered },
+		needsBranch, afterWork, restoredWhenHeld, keepsPending, noTargetFallback, silentWhenMissing,
+	}},
+	ReactionKindMergeCompletion: {"merge_completion", false, countsAttempts, escalates, watchRule{
+		func(p PendingReactionRecoveryParams) bool {
+			return p.SCMAdapter != nil && p.MergeCompletionReactionConfigured
+		},
+		func(pr pullRequestRef) any {
+			return &MergeCompletionReactionData{PRNumber: pr.Number, Owner: pr.Owner, Repo: pr.Repo}
+		},
+		func(r *PendingReactionRecoveryResult) *int { return &r.MergeCompletionRecovered },
+		needsNoBranch, afterWorkUnlessHeld, leftToHold, keepsPending, noTargetFallback, silentWhenMissing,
+	}},
 }
 
 // EscalatingReactionKinds returns the registered reaction kinds whose pass
@@ -764,7 +832,8 @@ type PendingReaction struct {
 	EscalationSubject string
 
 	// NoStateObserved reports that a tracker reading found the issue in no
-	// state while an escalation stands. Two consecutive readings end it.
+	// state. A second consecutive one ends a standing escalation, or drops
+	// an unescalated merge-completion watch.
 	NoStateObserved bool
 
 	// resumeAfterRestart marks a merge-completion entry restored at startup
@@ -821,6 +890,11 @@ type PendingReaction struct {
 	// ConfiguredModel is the model the completed worker was configured with;
 	// empty when unset.
 	ConfiguredModel string
+
+	// HandoffEndReason and HandoffEndText are set on the ci watch of an
+	// escalation that the end of a handoff hold began; empty otherwise.
+	HandoffEndReason HandoffHoldReason
+	HandoffEndText   string
 
 	// Triage is the in-flight or finished triage run for the current
 	// subject. Nil when none started, cleared when the fingerprint moves.
@@ -1148,7 +1222,7 @@ type ParkedEntry struct {
 	// read for the park; the zero value holds no read. Its State is never
 	// served: ParkedState is.
 	IssueIdentity IssueIdentity
-	Reason        string // "agent_blocked", "handoff_absence", or "turn_token_limit"
+	Reason        string // one of the parkReason constants
 	ParkedState   string // tracker state observed at park time; empty when unobserved
 	Label         string // parking label the orchestrator applied
 	LabelApplied  bool
@@ -1535,6 +1609,20 @@ type State struct {
 	// table. Only the event loop may mutate this map.
 	StageHops map[string]*StageHopEntry
 
+	// HandoffHolds maps issue ID to the handoff held for the issue. The
+	// durable mirror is the handoff_holds table. Only the event loop may
+	// read or write this map.
+	HandoffHolds map[string]*HandoffHoldEntry
+
+	// handoffReleased holds the issues whose hold ended outside the active
+	// states, until a direct read shows an active one or a listing lacks
+	// them. Only the event loop reads and writes it.
+	handoffReleased map[string]struct{}
+
+	// HandoffHoldTimeoutMS mirrors the configured limit of a handoff hold,
+	// which the snapshot reports. Written only on the event-loop goroutine.
+	HandoffHoldTimeoutMS int
+
 	// ActiveOrder maps the ID of each issue the row lists hold to the time it
 	// is ordered by. Runtime-only; written only on the event-loop goroutine.
 	ActiveOrder map[string]time.Time
@@ -1711,6 +1799,7 @@ func NewState(pollIntervalMS, maxConcurrentAgents, maxTokens int, maxConcurrentB
 		AttentionAcknowledgements: make(map[string]time.Time),
 		UsageLimitHolds:           make(map[UsageLimitHoldKey]UsageLimitHold),
 		StageHops:                 make(map[string]*StageHopEntry),
+		HandoffHolds:              make(map[string]*HandoffHoldEntry),
 		ActiveOrder:               make(map[string]time.Time),
 		AgentTotals:               totals,
 		RetainedEvents:            NewRunEventLog(),
@@ -2057,6 +2146,31 @@ type SnapshotPendingReaction struct {
 	StagePosition   *SnapshotStagePosition `json:"stage_position"`
 	AgentKind       string                 `json:"agent_kind,omitempty"`
 	ConfiguredModel string                 `json:"configured_model,omitempty"`
+
+	// HandoffEndReason and HandoffEndText are set on the ci row of an
+	// escalation that the end of a handoff hold began; empty otherwise.
+	HandoffEndReason HandoffHoldReason `json:"handoff_end_reason,omitempty"`
+	HandoffEndText   string            `json:"handoff_end_text,omitempty"`
+}
+
+// SnapshotHandoffHold is one issue whose handoff waits for the checks of its
+// pull request.
+type SnapshotHandoffHold struct {
+	IssueID     string              `json:"issue_id"`
+	Identifier  string              `json:"issue_identifier"`
+	DisplayID   string              `json:"display_identifier,omitempty"`
+	IssueTitle  string              `json:"issue_title,omitempty"`
+	IssueURL    string              `json:"issue_url,omitempty"`
+	PullRequest SnapshotPullRequest `json:"pull_request"`
+	// Commit is the head last read, or the commit of the last run while no
+	// head has been read since; empty when neither is known.
+	Commit       string    `json:"commit,omitempty"`
+	StartedAt    time.Time `json:"started_at"`
+	LimitSeconds int64     `json:"limit_seconds"`
+	// EndsAt is when the limit runs out; nil while the issue is parked.
+	EndsAt    *time.Time     `json:"ends_at"`
+	UsedFixes int            `json:"used_fixes"`
+	LastCheck *ReactionCheck `json:"last_check"`
 }
 
 // SnapshotPullRequest is the pull request a pending reaction watches.
@@ -2119,6 +2233,9 @@ type RuntimeSnapshotResult struct {
 
 	// Held is never nil.
 	Held []SnapshotHeldEntry `json:"held"`
+
+	// HandoffHolds is never nil.
+	HandoffHolds []SnapshotHandoffHold `json:"handoff_holds"`
 
 	// ActiveOrder maps every issue ID the row lists hold to its order time.
 	// It shares nothing with State.
@@ -2568,6 +2685,7 @@ func captureSnapshot(state *State) *snapshotCapture {
 	snap.PendingReactions = snapshotPendingReactions(state)
 	snap.BetweenStages = snapshotBetweenStages(state)
 	snap.Held = snapshotHeld(state)
+	snap.HandoffHolds = snapshotHandoffHolds(state)
 	snap.ActiveOrder = activeOrderOf(state)
 
 	c.usageWindows = capturedUsageWindowsOf(state)
@@ -2668,6 +2786,9 @@ func snapshotPendingReactions(state *State) []SnapshotPendingReaction {
 			StagePosition:   stagePosition(state, entry.IssueID, entry.RuleName, entry.StageLineage.PreviousRule),
 			AgentKind:       entry.AgentKind,
 			ConfiguredModel: entry.ConfiguredModel,
+
+			HandoffEndReason: entry.HandoffEndReason,
+			HandoffEndText:   redact.Mask(entry.HandoffEndText),
 		}
 		if reactionKinds[entry.Kind].attempts == countsAttempts {
 			used := state.ReactionAttempts[ReactionKey(entry.IssueID, entry.Kind)]
@@ -2681,7 +2802,8 @@ func snapshotPendingReactions(state *State) []SnapshotPendingReaction {
 			row.EscalatedAt = &escalatedAt
 			row.EscalationTrigger = string(entry.EscalationTrigger)
 		}
-		if window, ok := state.ReactionWatchWindows[entry.Kind]; ok && entry.EscalatedAt.IsZero() && !awaits(entry.LastCheck) {
+		heldCI := entry.Kind == ReactionKindCI && handoffHeld(state, entry.IssueID)
+		if window, ok := state.ReactionWatchWindows[entry.Kind]; ok && entry.EscalatedAt.IsZero() && !awaits(entry.LastCheck) && !heldCI {
 			watchEndsAt := watchBasis(entry).Add(window)
 			row.WatchEndsAt = &watchEndsAt
 		}
@@ -2697,6 +2819,50 @@ func snapshotPendingReactions(state *State) []SnapshotPendingReaction {
 	return rows
 }
 
+// snapshotHandoffHolds builds the rows of the held handoffs sorted by issue
+// identifier, then issue ID. It shares nothing with state and masks every
+// runtime-derived string.
+func snapshotHandoffHolds(state *State) []SnapshotHandoffHold {
+	limit := holdLimit(state.HandoffHoldTimeoutMS)
+	ids := heldIssueIDs(state)
+	rows := make([]SnapshotHandoffHold, 0, len(ids))
+	for _, id := range ids {
+		hold := handoffHold(state, id)
+		record := hold.Record
+		identity := maskedIdentity(IssueIdentity{Title: record.IssueTitle, URL: record.IssueURL})
+		commit := redact.Mask(hold.commit())
+		row := SnapshotHandoffHold{
+			IssueID:    id,
+			Identifier: record.Identifier,
+			DisplayID:  record.DisplayID,
+			IssueTitle: identity.Title,
+			IssueURL:   identity.URL,
+			PullRequest: SnapshotPullRequest{
+				Number:     record.PRNumber,
+				Repository: redact.Mask(record.PROwner + "/" + record.PRRepo),
+				URL:        redact.Mask(hold.PullRequestURL),
+				Branch:     redact.Mask(record.PRBranch),
+				HeadSHA:    commit,
+			},
+			Commit:       commit,
+			StartedAt:    parseDispatchedAt(record.StartedAt),
+			LimitSeconds: int64(limit / time.Second),
+			UsedFixes:    hold.fixesUsed(state),
+		}
+		if endsAt, runs := holdEndsAt(state, hold, limit); runs {
+			row.EndsAt = &endsAt
+		}
+		if hold.Checks != nil {
+			row.LastCheck = snapshotReactionCheck(ciReactionCheck(*hold.Checks, hold.Head, hold.CheckedAt))
+		}
+		rows = append(rows, row)
+	}
+	slices.SortFunc(rows, func(a, b SnapshotHandoffHold) int {
+		return cmp.Or(cmp.Compare(a.Identifier, b.Identifier), cmp.Compare(a.IssueID, b.IssueID))
+	})
+	return rows
+}
+
 // watchBasis returns the instant the pass for entry's kind measures its watch
 // window from.
 func watchBasis(entry *PendingReaction) time.Time {
@@ -2707,8 +2873,6 @@ func watchBasis(entry *PendingReaction) time.Time {
 			return entry.WatchRestartedAt
 		}
 		return basis
-	case ReactionKindAutoMerge:
-		return entry.CreatedAt
 	default:
 		return watchWindowStart(entry)
 	}

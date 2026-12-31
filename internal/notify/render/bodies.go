@@ -8,6 +8,7 @@ import (
 
 	"github.com/sortie-ai/sortie/internal/domain"
 	"github.com/sortie-ai/sortie/internal/pricing"
+	"github.com/sortie-ai/sortie/internal/wording"
 )
 
 // startedBody is the text of every session dispatch, for every agent kind
@@ -72,6 +73,27 @@ func ciEscalationBody(f domain.CIFailureFacts) string {
 
 	b.WriteString("\nManual intervention required.")
 	return b.String()
+}
+
+// handoffHeldBody returns the notice that a finished run's handoff waits for
+// the checks.
+func handoffHeldBody(f domain.HandoffHeldFacts) string {
+	subject := "the pull request"
+	if f.Ref != "" {
+		subject = "commit `" + f.Ref[:min(len(f.Ref), 7)] + "`"
+	}
+	return fmt.Sprintf("Work is done. The handoff waits for the checks of %s, for at most %s.",
+		subject, wording.Span(f.Limit.Seconds()))
+}
+
+// handoffEscalationBody returns the text for a handoff hold that ended and
+// needs a person.
+func handoffEscalationBody(f domain.HandoffEscalationFacts) string {
+	headline := "Handed off without passed checks."
+	if f.Reason == domain.HandoffReasonWriteRefused {
+		headline = "The tracker refused to move this issue to " + f.State + "."
+	}
+	return headline + " " + f.Text
 }
 
 // triageEscalationBody returns the operator-facing text for an escalation a

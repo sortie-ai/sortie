@@ -50,6 +50,7 @@ type Entry struct {
 	Retry           *orchestrator.SnapshotRetryEntry
 	BudgetHold      *orchestrator.SnapshotBudgetEntry
 	Parked          *orchestrator.SnapshotParkedEntry
+	HandoffHold     *orchestrator.SnapshotHandoffHold
 	PendingReaction *orchestrator.SnapshotPendingReaction
 	BetweenStages   *orchestrator.SnapshotStageHop
 	Held            *orchestrator.SnapshotHeldEntry
@@ -80,6 +81,9 @@ type Outcome struct {
 	MergePath string
 	// PRNumber is the merged pull request of a merged outcome.
 	PRNumber int
+	// ChecksText says why a handoff hold ended and replaces the long form of
+	// a finished issue; empty when no hold ended.
+	ChecksText string
 }
 
 // For returns the status sentence of the entry e holds, or the zero Status
@@ -94,6 +98,8 @@ func For(e Entry, c Context) Status {
 		return status(selectBudgetHold(e.BudgetHold))
 	case e.Parked != nil:
 		return status(selectParked(e.Parked))
+	case e.HandoffHold != nil:
+		return status("held_handoff", map[string]any{"Commit": shortCommit(e.HandoffHold.Commit)})
 	case e.PendingReaction != nil:
 		return status(selectPendingReaction(e.PendingReaction, c))
 	case e.BetweenStages != nil:
@@ -101,9 +107,22 @@ func For(e Entry, c Context) Status {
 	case e.Held != nil:
 		return status(selectHold(&e.Held.Hold, c))
 	case e.Finished != nil:
-		return status(selectFinished(e.Finished))
+		return finishedStatus(e.Finished)
 	}
 	return Status{}
+}
+
+func finishedStatus(f *Finished) Status {
+	s := status(selectFinished(f))
+	if f.Outcome != nil && f.Outcome.ChecksText != "" {
+		s.Long = redact.Mask(f.Outcome.ChecksText)
+	}
+	return s
+}
+
+// shortCommit abbreviates a commit ID the way every served sentence names one.
+func shortCommit(commit string) string {
+	return commit[:min(len(commit), 7)]
 }
 
 // HoldWords is the operator text of a hold: Reason is the short sentence
@@ -533,6 +552,9 @@ func selectPendingReaction(e *orchestrator.SnapshotPendingReaction, c Context) (
 	addShapeFacts(data, e.Kind, c.Shape)
 
 	switch {
+	case endedHandoffHold(e):
+		data["Text"] = e.HandoffEndText
+		return "held_handed_without_pass", data
 	case e.EscalatedAt != nil && e.Kind == orchestrator.ReactionKindCI:
 		return "held_escalated_ci", data
 	case e.EscalatedAt != nil:
@@ -575,6 +597,12 @@ func selectPendingReaction(e *orchestrator.SnapshotPendingReaction, c Context) (
 		return "wait_label_command", data
 	}
 	return "wait_reaction", data
+}
+
+// endedHandoffHold reports whether the row's standing escalation began when a
+// handoff hold ended.
+func endedHandoffHold(e *orchestrator.SnapshotPendingReaction) bool {
+	return e.Kind == orchestrator.ReactionKindCI && e.EscalatedAt != nil && e.HandoffEndText != ""
 }
 
 // waitClause returns the lead of the next-check clause for an entry's Wait.

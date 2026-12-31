@@ -28,6 +28,8 @@ type ReconcileStore interface {
 	storage.ReactionEscalationStore
 	storage.ReactionActivityStore
 	storage.ReactionTriageOutcomeStore
+	storage.HandoffHoldStore
+	storage.ParkedIssueStore
 }
 
 // ReconcileParams holds the dependencies for [ReconcileRunningIssues] that
@@ -49,7 +51,7 @@ type ReconcileParams struct {
 
 	// HandoffState is treated as a keep-running state only for running
 	// reaction continuations of any known reaction kind. Does not
-	// affect fresh dispatch eligibility in ShouldDispatch.
+	// affect fresh dispatch eligibility.
 	HandoffState string
 
 	// StallTimeoutMS is the configured stall detection threshold.
@@ -63,6 +65,12 @@ type ReconcileParams struct {
 
 	// Store is the SQLite persistence layer for retry entry operations.
 	Store ReconcileStore
+
+	// MaxSessions, MaxTokens, and MaxCostUSD are the per-issue budget
+	// ceilings in force now. 0 turns a ceiling off.
+	MaxSessions int
+	MaxTokens   int
+	MaxCostUSD  float64
 
 	// OnRetryFire is the callback invoked when a stall-detection retry
 	// timer expires. Routes back into the event loop.
@@ -116,8 +124,9 @@ type ReconcileParams struct {
 	AutoMergeConfig AutoMergeReactionConfig
 
 	// AutoMergePendingTTL bounds the age of an auto-merge PendingReaction
-	// entry, measured from the entry's creation. Zero or negative
-	// disables the bound. Supplied from reactions.auto_merge.watch_window_ms.
+	// entry, measured from the entry's creation, or from the window's last
+	// restart when that is later. Zero or negative disables the bound.
+	// Supplied from reactions.auto_merge.watch_window_ms.
 	AutoMergePendingTTL time.Duration
 
 	// AutoMergeReactionConfigured marks whether the auto-merge feature
@@ -208,6 +217,10 @@ type ReconcileParams struct {
 	// watch on hold for longer ends. Zero sets no limit.
 	RetentionDays int
 
+	// Once reports that the process runs one poll, which releases every
+	// handoff hold.
+	Once bool
+
 	// SkipReactions stops reconciliation after the stall, overdue-retry,
 	// and tracker-state passes, so no reaction or label-command pass runs.
 	SkipReactions bool
@@ -288,15 +301,7 @@ func ReconcileRunningIssues(state *State, params ReconcileParams) {
 	// already updated their state before the merge call inspects it.
 	reconcileAutoMerge(state, params, log, ctx, metrics)
 
-	// Detect review-label commands on managed PRs and dispatch read-only
-	// review sessions. Ordering does not affect correctness: the pass is
-	// fully cross-kind isolated. Placed last as the newest reaction added.
-	reconcileLabelReviewCommands(state, params, log, ctx, metrics)
-
-	// Detect fix-label commands on managed PRs and dispatch full read-write
-	// fix sessions. Ordering does not affect correctness: the pass is fully
-	// cross-kind isolated, mutating only label-fix state.
-	reconcileLabelFixCommands(state, params, log, ctx, metrics)
+	reconcileLabelCommands(state, params, log, ctx, metrics)
 
 	// Observe the merge state of managed pull requests and transition
 	// the linked issue to the configured terminal state exactly once.
@@ -456,13 +461,17 @@ func reconcileStalled(state *State, params ReconcileParams, log *slog.Logger, ct
 
 // trackerObservationIDs returns the deduplicated issue ids whose tracker
 // state [reconcileTrackerState] must refresh: every id in state.Running,
-// every issue id carried by an entry in state.PendingReactions, and every
-// id holding a stage hop record.
+// every issue id carried by an entry in state.PendingReactions, every id
+// holding a stage hop record, and every held issue.
 //
 // Returns an empty slice when all inputs are empty; callers must treat
 // that as "make no tracker call".
 func trackerObservationIDs(state *State) []string {
-	seen := make(map[string]struct{}, len(state.Running)+len(state.PendingReactions)+len(state.StageHops))
+	held := heldIssueIDs(state)
+	seen := make(map[string]struct{}, len(state.Running)+len(state.PendingReactions)+len(state.StageHops)+len(held))
+	for _, id := range held {
+		seen[id] = struct{}{}
+	}
 	for id := range state.Running {
 		seen[id] = struct{}{}
 	}
@@ -504,14 +513,15 @@ type issueReleaseCounts struct {
 }
 
 // retryEntryDeleter is what [releaseIssueRuntimeState] clears: the issue's
-// persisted retry and its escalation records.
+// persisted retry, its escalation records, and its handoff hold.
 type retryEntryDeleter interface {
 	storage.RetryEntryStore
 	storage.ReactionEscalationStore
+	storage.HandoffHoldStore
 }
 
 // releaseIssueRuntimeState drops one issue's reaction bookkeeping, pending
-// retry, escalation records, and dispatch claim. The stored handed-off rows
+// retry, escalation records, handoff hold, and dispatch claim. The stored handed-off rows
 // stay, and nothing reaches the tracker, source control, the reaction
 // fingerprints, or a workspace.
 //
@@ -534,6 +544,7 @@ func releaseIssueRuntimeState(ctx context.Context, state *State, store retryEntr
 		counts.PendingReleased++
 	}
 	releaseQueuedFixes(state, issueID)
+	removeHandoffHold(ctx, state, store, issueID, entryLog)
 	for key := range state.ReactionAttempts {
 		if strings.HasPrefix(key, prefix) {
 			delete(state.ReactionAttempts, key)
@@ -609,6 +620,7 @@ func reconcileTrackerState(state *State, params ReconcileParams, log *slog.Logge
 		log.Warn("tracker state refresh failed, keeping workers running",
 			slog.Any("error", err),
 		)
+		reconcileHandoffHolds(ctx, state, params, nil, false, now, log)
 		deferElsewhere(state, params, log, now, func(pending *PendingReaction) bool {
 			return pending.Wait == waitIssueState
 		})
@@ -657,7 +669,7 @@ func reconcileTrackerState(state *State, params ReconcileParams, log *slog.Logge
 				continue
 			}
 
-			watch, _ := pendingMergeWatch(state, issueID)
+			watch := pendingMergeWatch(state, issueID)
 			recordIssueOutcome(ctx, params.Store, releaseReadOutcome(ctx, params.SCMAdapter, watch, issueID, stateName, now, entryLog), entryLog)
 
 			var counts issueReleaseCounts
@@ -740,6 +752,8 @@ func reconcileTrackerState(state *State, params ReconcileParams, log *slog.Logge
 			slog.String("state", stateName),
 		)
 	}
+
+	reconcileHandoffHolds(ctx, state, params, refreshed, true, now, log)
 
 	deferElsewhere(state, params, log, now, func(pending *PendingReaction) bool {
 		read, found := refreshed[pending.IssueID]

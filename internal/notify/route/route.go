@@ -89,6 +89,7 @@ type snapshot struct {
 	entryEvents      []eventSet          // aligned with entries; nil for a tracker_comment entry
 	trackerEvents    eventSet
 	trackerTemplates *render.Templates
+	hasTrackerEntry  bool
 }
 
 // Router routes orchestrator events to the destinations the
@@ -238,6 +239,8 @@ func buildSnapshot(in Inputs, hasTracker bool, destinations []domain.Notifier, t
 		snap.entryEvents[i] = newEventSet(entry.Events...)
 	}
 
+	snap.hasTrackerEntry = explicit != nil
+
 	if !hasTracker {
 		return snap
 	}
@@ -268,6 +271,17 @@ func buildSnapshot(in Inputs, hasTracker bool, destinations []domain.Notifier, t
 	return snap
 }
 
+// commentsOn reports whether n is a tracker comment. The end of a handoff
+// hold is one by default although an ordinary CI escalation, the same event,
+// is not.
+func (s *snapshot) commentsOn(n domain.Notification) bool {
+	if s.trackerEvents.has(n.Envelope.EventType) {
+		return true
+	}
+	_, handoffEnd := n.Message.Facts.(domain.HandoffEscalationFacts)
+	return handoffEnd && !s.hasTrackerEntry
+}
+
 // Route selects the destinations of n against the installed state and
 // stamps the envelope fields the producer left empty. A nil Router and
 // an event type that [domain.EventType.FromOrchestrator] rejects yield
@@ -281,7 +295,7 @@ func (r *Router) Route(n domain.Notification) Delivery {
 	eventType := n.Envelope.EventType
 
 	var targets []target
-	if r.tracker != nil && snap.trackerEvents.has(eventType) {
+	if r.tracker != nil && snap.commentsOn(n) {
 		targets = append(targets, target{
 			destination: domain.TrackerCommentKind,
 			kind:        domain.TrackerCommentKind,
