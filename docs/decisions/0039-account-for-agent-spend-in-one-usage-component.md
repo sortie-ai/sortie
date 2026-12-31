@@ -142,12 +142,14 @@ A run whose spend is known only in vendor units, and a run with no figure at all
 
 | Ceiling | Run with a token figure | Run with spend only in vendor units | Run with no figure |
 | --- | --- | --- | --- |
-| `agent.max_sessions` | Applies, except to a run that a provider usage limit refused with a future reset time, when its figure records no output token | Applies | Applies |
+| `agent.max_sessions` | Applies, except to a run that a provider usage limit refused with a future reset time, when its figure is complete and records no output token | Applies | Applies, except to a run that a provider usage limit refused with a future reset time, when its runtime is known to show every model request it makes in a turn and no turn of the run shows one |
 | `agent.max_turns` | Applies | Applies | Applies |
 | `agent.turn_timeout_ms` and `agent.stall_timeout_ms` | Apply | Apply | Apply |
 | `agent.max_consecutive_absences` | Applies | Applies | Applies |
 | `agent.max_tokens` | Counts the figure | Counts nothing | Counts nothing |
 | `agent.max_cost_usd`, `agent.max_daily_cost_usd`, `agent.max_weekly_cost_usd`, and `agent.max_monthly_cost_usd` | Count the money figure | Count nothing | Count nothing |
+
+An exemption from `agent.max_sessions` rests on a future reset time together with no sign that a turn of the run reached the model. The reset bounds the next try. A complete token figure that records no output token shows no such sign. A missing figure alone proves nothing, because unknown is never zero. Without a figure, the absence of a sign counts only where the runtime is known to show every model request it makes in a turn, its own context compaction included.
 
 ### Pricing classes
 
@@ -178,6 +180,7 @@ One conformance contract runs for every kind that launches a runtime, on the fak
 
   Where ADR-0029 says the adapter computes the total, the usage component now does. ADR-0029 left open whether the adapter contract keeps an unproduced rate-limit field; it does not, and provider usage windows take its place. A pull declaration and a launch addition for working sessions at the per-runtime seam, each selected like any runtime declaration, supersede the limit ADR-0029 puts on per-runtime exceptions at that seam: the measurement reader and the credential-verification addition are no longer the only exceptions admitted there, and a launch addition no longer applies only to the verification session. The rest of ADR-0029 stands.
 - From ADR-0038, the rejection of the runtime's own cost figure, and the rule that a share no layer prices contributes nothing, both of which now give way to an attributable reported amount in US dollars for a model the tables cannot price. The layered tables, the price fixed when a run is written, and the window rules stand.
+- From ADR-0007 and ADR-0027, the count of every completed run toward `agent.max_sessions` with no exemption, which now leaves out the refused runs that confirmation item 12 exempts. The rest of both records stands.
 - ADR-0013's budget unit and ADR-0036's attribution of spend to models are unchanged.
 
 ### Considered Options in Detail
@@ -217,6 +220,7 @@ One conformance contract runs for every kind that launches a runtime, on the fak
 - **Persistence gains provenance.** Run records and per-model shares gain provenance and the reported amount; rows written earlier carry none and show their provenance as unknown.
 - **The bench cannot script an amount a vendor's service computes.** Kiro CLI's credits come from its vendor's service, so the contract cannot verify them.
 - **A pulled window costs a request when every turn ends, and can trail the work.** The turn ends after the pull, within its bound. A remote pull that runs a command or reads a file opens an SSH connection. A vendor's figure can lag the work it counts by minutes, and a runtime that answers from a cached copy reports the window as of that copy.
+- **An exempt refusal meets no session ceiling.** A provider that keeps refusing and names a near reset each time is retried at the pace of the ordinary backoff for as long as the issue stays active.
 
 ## Confirmation
 
@@ -229,11 +233,11 @@ The decision is satisfied when all of the following hold:
 5. No code path sets a variable that enables a launched agent's telemetry, and no source reads telemetry.
 6. A cumulative series that falls is never recorded as negative spend, and the spend counted before the fall stays counted.
 7. A run on a model no table layer prices records the runtime's attributable US-dollar amount as that share's cost, marked agent-reported; an amount in any other unit leaves the share unpriced and is recorded in its own unit; a child session's amount is never added to its parent's.
-8. A run whose spend is only in vendor units, and a run with no figure, add nothing to the totals `agent.max_tokens` and the money ceilings compare, make those totals lower bounds, and remain bounded by `agent.max_sessions`, `agent.max_turns`, `agent.turn_timeout_ms`, `agent.stall_timeout_ms`, and `agent.max_consecutive_absences`.
+8. A run whose spend is only in vendor units, and a run with no figure, add nothing to the totals `agent.max_tokens` and the money ceilings compare, make those totals lower bounds, and remain bounded by `agent.max_sessions`, `agent.max_turns`, `agent.turn_timeout_ms`, `agent.stall_timeout_ms`, and `agent.max_consecutive_absences`. The one exception is a refused run with no figure that item 12 exempts, and it is exempt from `agent.max_sessions` alone.
 9. A long-lived cache write is priced at the cache-write rate and does not mark its share `partial`.
 10. Every run record carries its token figure's sources, strategies, and completeness, and every priced share carries whether the price table or a reported amount priced it.
 11. Every kind that launches a runtime passes the conformance contract locally and in the SSH lab, with the exact scripted figure and the expected source and strategy, for completed, tool-calling, resumed, cancelled, and killed turns. A source whose records are written only when the turn ends passes the killed turn with an unknown amount, never zero. The default declaration passes it with the scripted figure marked a lower bound.
-12. A run that a provider usage limit refused with a future reset time, and whose token figure records no output token, does not count toward `agent.max_sessions`. Every other run a provider usage limit refused counts, including one whose spend is known only in vendor units and one with no figure.
+12. A run that a provider usage limit refused with a future reset time does not count toward `agent.max_sessions` when nothing shows that a turn of it reached the model. Either its token figure is complete and records no output token, or it has no figure, its runtime is known to show every model request it makes in a turn, and no turn of the run shows one. Every other run a provider usage limit refused counts, including one refused without a future reset time, one with a turn whose spend no figure covers, one whose spend is known only in vendor units, and one with no figure on a runtime not known to show every model request it makes.
 13. No adapter package normalizes a window report, builds a window's display name, or merges window reports; a search finds these operations only in the usage component. A share, status, or reset that a report does not carry is unknown wherever the window is shown, never zero.
 14. Every window source declares whether it is live or pull. A pull runs only when a turn that reached the runtime ends, never for a cancelled turn or a credential-verification session; it reads a credential only from the environment Sortie launches the runtime with or from the runtime's own files on its host, sends it only to the endpoint the runtime itself calls, and never stores, logs, refreshes, or rewrites it. A remote session's pull reaches the remote host only through the session's own connection, its own SSH launch, or the shared remote-read operation.
 15. A turn the live source settled reads records only for a source that declares its live reports name no served model, or only the requested selector, and whose records name the served model. That read splits the live amount by served model and changes no amount, the records' figure is never added to the live one, and a failed or missing read leaves the turn's amount settled and unsplit, never unknown.

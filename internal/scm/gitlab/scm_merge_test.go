@@ -141,6 +141,52 @@ func quoteIfEmpty(s string) string {
 	return s
 }
 
+// GitLab reports only the first failing check in detailed_merge_status. On
+// a project whose merge method is rebase_merge or ff, need_rebase comes
+// before conflict, so a merge request with conflicts reports need_rebase.
+// has_conflicts still carries the conflict. GitLab also sets has_conflicts
+// for a missing branch or a merge request without commits, which it
+// reports as commits_status, or as an earlier check such as draft_status.
+func TestGetMergeability_HasConflicts(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		status       string
+		hasConflicts bool
+		wantState    domain.MergeabilityState
+	}{
+		{"need_rebase with conflicts maps to dirty", "need_rebase", true, domain.MergeabilityDirty},
+		{"need_rebase without conflicts stays blocked", "need_rebase", false, domain.MergeabilityBlocked},
+		{"another blocking value with conflicts maps to dirty", "not_approved", true, domain.MergeabilityDirty},
+		{"commits_status with has_conflicts stays blocked", "commits_status", true, domain.MergeabilityBlocked},
+		{"a check before commits_status with has_conflicts stays blocked", "draft_status", true, domain.MergeabilityBlocked},
+		{"a computing value stays unknown", "checking", true, domain.MergeabilityUnknown},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			fixture := mergeRequestFixture(t, map[string]any{
+				"detailed_merge_status": tt.status,
+				"has_conflicts":         tt.hasConflicts,
+			})
+			srv := serveJSON(t, fixture)
+			defer srv.Close()
+
+			adapter := mustSCMAdapter(t, srv.URL)
+			got, err := adapter.GetMergeability(context.Background(), testPRNumber, scmOwner, scmRepo)
+			if err != nil {
+				t.Fatalf("GetMergeability: unexpected error: %v", err)
+			}
+			if got.Mergeability != tt.wantState {
+				t.Errorf("GetMergeability().Mergeability = %q, want %q", got.Mergeability, tt.wantState)
+			}
+		})
+	}
+}
+
 func TestGetMergeability_ExpectedBlockingValues(t *testing.T) {
 	t.Parallel()
 

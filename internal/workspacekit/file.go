@@ -126,11 +126,19 @@ func ReadSortieFile(workspacePath, name string, maxBytes int64) ([]byte, error) 
 // written file. The temporary file is removed if the write, close, or
 // rename fails.
 func ReplaceFile(dir *os.Root, name string, data []byte) error {
+	return ReplaceFileWith(dir, name, data, func(*os.File) error { return nil })
+}
+
+// ReplaceFileWith is [ReplaceFile] with a call of adjust on the new file before
+// it takes its name. Adjust the file here and not after the rename, because
+// whoever can write to dir may have put another file at name by then. An error
+// from adjust leaves the file at name as it was.
+func ReplaceFileWith(dir *os.Root, name string, data []byte, adjust func(*os.File) error) error {
 	if err := validateName(name); err != nil {
 		return err
 	}
 
-	tmpName, err := createTempFile(dir, data)
+	tmpName, err := createTempFile(dir, data, adjust)
 	if err != nil {
 		return err
 	}
@@ -141,7 +149,7 @@ func ReplaceFile(dir *os.Root, name string, data []byte) error {
 	return nil
 }
 
-func createTempFile(dir *os.Root, data []byte) (string, error) {
+func createTempFile(dir *os.Root, data []byte, adjust func(*os.File) error) (string, error) {
 	for range 10000 {
 		suffix, err := randomHex(16)
 		if err != nil {
@@ -157,11 +165,15 @@ func createTempFile(dir *os.Root, data []byte) (string, error) {
 		}
 
 		_, writeErr := f.Write(data)
+		adjustErr := adjust(f)
 		closeErr := f.Close()
-		if writeErr != nil || closeErr != nil {
+		if writeErr != nil || adjustErr != nil || closeErr != nil {
 			_ = dir.Remove(tmpName)
 			if writeErr != nil {
 				return "", fmt.Errorf("write temp file: %w", writeErr)
+			}
+			if adjustErr != nil {
+				return "", fmt.Errorf("adjust temp file: %w", adjustErr)
 			}
 			return "", fmt.Errorf("close temp file: %w", closeErr)
 		}

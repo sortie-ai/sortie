@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -232,6 +233,12 @@ func TestNotificationsConfig_VarResolution_Set(t *testing.T) {
 				"kind": "webhook",
 				"url":  "$SORTIE_TEST_WEBHOOK_URL",
 			},
+			map[string]any{
+				"kind":        "slack",
+				"webhook_url": "https://hooks.slack.com/T/B/SECRET",
+				"templates":   map[string]any{"agent.message": "$SORTIE_TEST_WEBHOOK_URL"},
+				"locale":      "$SORTIE_TEST_WEBHOOK_URL",
+			},
 		},
 	}
 
@@ -240,8 +247,16 @@ func TestNotificationsConfig_VarResolution_Set(t *testing.T) {
 		t.Fatalf("NewServiceConfig with $VAR url: %v", err)
 	}
 
-	if len(cfg.Notifications.Backends) != 1 {
-		t.Fatalf("Backends len = %d, want 1", len(cfg.Notifications.Backends))
+	if len(cfg.Notifications.Backends) != 2 {
+		t.Fatalf("Backends len = %d, want 2", len(cfg.Notifications.Backends))
+	}
+
+	templated := cfg.Notifications.Backends[1]
+	if want := map[string]any{"agent.message": "$SORTIE_TEST_WEBHOOK_URL"}; !reflect.DeepEqual(templated.Templates, want) {
+		t.Errorf("Backends[1].Templates = %v, want %v", templated.Templates, want)
+	}
+	if templated.Locale != "$SORTIE_TEST_WEBHOOK_URL" {
+		t.Errorf("Backends[1].Locale = %v, want %q", templated.Locale, "$SORTIE_TEST_WEBHOOK_URL")
 	}
 
 	got, ok := cfg.Notifications.Backends[0].Config["url"].(string)
@@ -475,13 +490,13 @@ func TestNotificationsConfig_EventsErrors(t *testing.T) {
 			name:        "tracker comment with a pass-through key",
 			raw:         trackerCommentRaw(trackerComment(map[string]any{"events": []any{}, "url": "https://example.com"})),
 			wantField:   "notifications[0].url",
-			wantMessage: "kind tracker_comment takes only kind and events",
+			wantMessage: "kind tracker_comment takes only kind, events, templates, and locale",
 		},
 		{
 			name:        "tracker comment with a cap",
 			raw:         trackerCommentRaw(trackerComment(map[string]any{"events": []any{}, "max_per_session": 3})),
 			wantField:   "notifications[0].max_per_session",
-			wantMessage: "kind tracker_comment takes only kind and events",
+			wantMessage: "kind tracker_comment takes only kind, events, templates, and locale",
 		},
 	}
 
@@ -518,6 +533,9 @@ func TestNotificationsConfig_EventsParsed(t *testing.T) {
 		entry        map[string]any
 		wantEvents   []domain.EventType
 		wantDeclared bool
+
+		wantTemplates any
+		wantLocale    any
 	}{
 		{
 			name:         "every catalog type on a registered kind, in written order",
@@ -549,6 +567,43 @@ func TestNotificationsConfig_EventsParsed(t *testing.T) {
 			wantEvents:   []domain.EventType{domain.EventAgentMessage},
 			wantDeclared: false,
 		},
+		{
+			name: "templates and locale are copied as decoded on a registered kind",
+			entry: map[string]any{
+				"kind":        "slack",
+				"webhook_url": "https://hooks.slack.com/T/B/SECRET",
+				"templates":   map[string]any{"agent.message": map[string]any{"default": "{{.agent_text}}"}},
+				"locale":      "de",
+			},
+			wantEvents:    []domain.EventType{domain.EventAgentMessage},
+			wantTemplates: map[string]any{"agent.message": map[string]any{"default": "{{.agent_text}}"}},
+			wantLocale:    "de",
+		},
+		{
+			name: "templates and locale are accepted on tracker comment",
+			entry: map[string]any{
+				"kind":      domain.TrackerCommentKind,
+				"events":    []any{"budget.held"},
+				"templates": map[string]any{"budget.held": "held"},
+				"locale":    "uk",
+			},
+			wantEvents:    []domain.EventType{domain.EventBudgetHeld},
+			wantDeclared:  true,
+			wantTemplates: map[string]any{"budget.held": "held"},
+			wantLocale:    "uk",
+		},
+		{
+			name:          "a value of any type is copied unread",
+			entry:         map[string]any{"kind": "slack", "webhook_url": "https://hooks.slack.com/T/B/SECRET", "templates": 7, "locale": []any{"de"}},
+			wantEvents:    []domain.EventType{domain.EventAgentMessage},
+			wantTemplates: 7,
+			wantLocale:    []any{"de"},
+		},
+		{
+			name:       "null templates and locale read as absent",
+			entry:      map[string]any{"kind": "slack", "webhook_url": "https://hooks.slack.com/T/B/SECRET", "templates": nil, "locale": nil},
+			wantEvents: []domain.EventType{domain.EventAgentMessage},
+		},
 	}
 
 	for _, tt := range tests {
@@ -572,6 +627,17 @@ func TestNotificationsConfig_EventsParsed(t *testing.T) {
 			}
 			if _, ok := got.Config["events"]; ok {
 				t.Errorf("Backends[0].Config[\"events\"] present, want it excluded from pass-through config")
+			}
+			if !reflect.DeepEqual(got.Templates, tt.wantTemplates) {
+				t.Errorf("Backends[0].Templates = %v, want %v", got.Templates, tt.wantTemplates)
+			}
+			if !reflect.DeepEqual(got.Locale, tt.wantLocale) {
+				t.Errorf("Backends[0].Locale = %v, want %v", got.Locale, tt.wantLocale)
+			}
+			for _, key := range []string{"templates", "locale"} {
+				if _, ok := got.Config[key]; ok {
+					t.Errorf("Backends[0].Config[%q] present, want it excluded from pass-through config", key)
+				}
 			}
 		})
 	}

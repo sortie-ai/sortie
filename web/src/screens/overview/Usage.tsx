@@ -61,6 +61,7 @@ function UsageWindowBlock({ window, memberReportedAt, now }: UsageWindowBlockPro
           line={{ used: amount.used, limit: amount.limit, limitKnown: true }}
           format={fmtAmount}
           text={`${fmtAmount(amount.used)} of ${fmtAmount(amount.limit)} ${amount.unit}`}
+          isWarning={status === "warning"}
         />
       ) : used === null ? (
         <FigureLine name={label}>{statusWords ?? "Status not reported"}</FigureLine>
@@ -70,6 +71,7 @@ function UsageWindowBlock({ window, memberReportedAt, now }: UsageWindowBlockPro
           line={{ used, limit: 100, limitKnown: true }}
           format={(n) => fmtPercent(n / 100)}
           text={`${fmtPercent(used / 100)} used`}
+          isWarning={status === "warning"}
         />
       )}
       {/* The alert sits under the figure it qualifies, so every window's line opens with its reset. */}

@@ -16,6 +16,7 @@ Usage:
 Commands:
   validate                  Validate a workflow file without running it
   stats                     Summarize past runs: outcomes, duration, and cost
+  admin                     Manage sign-in, users, service accounts, and API tokens
   mcp-server                Start the MCP stdio server for agent-to-orchestrator communication
 
 Flags:
@@ -63,7 +64,11 @@ Usage:
   sortie validate [flags] [workflow-path]
 
 Flags:
-  --format FORMAT   Output format: text, json (default: text)
+  --format FORMAT        Output format: text, json (default: text)
+  --render EVENT[:CASE]  Print what each notification template sends for the
+                         event, under full and bare sample values. A case
+                         narrows an event whose facts take variant shapes.
+                         Prints nothing when validation reports an error.
 
 Global flags:
   -h, --help        Print this help message and quit
@@ -71,6 +76,7 @@ Global flags:
 Examples:
   sortie validate WORKFLOW.md
   sortie validate --format json WORKFLOW.md
+  sortie validate --render session.failed WORKFLOW.md
 `)
 }
 
@@ -139,12 +145,87 @@ Global flags:
 `)
 }
 
+func printAdminHelp(w io.Writer) {
+	fmt.Fprint(w, //nolint:errcheck // help output write failure is unrecoverable
+		`Set up sign-in, manage users, service accounts, and API tokens, and let an
+administrator back in.
+
+While Sortie runs, a command reaches it through a socket that only the
+account that runs Sortie, and root, can use. While Sortie is stopped, the
+command works on its database. Windows has no such socket, so stop Sortie
+there first. On a new database every start with an HTTP port makes its own
+setup link, so setup-link works there only with SORTIE_SETUP_TOKEN set or, on
+Linux and macOS, while Sortie runs. Otherwise, use the token in the setup file
+that the start writes.
+
+Usage:
+  sortie admin <command> [flags] [workflow-path]
+
+Commands:
+  setup-link                        Print the link that creates the first
+                                    administrator
+  auth on                           Turn authentication on
+  auth off                          Turn authentication off; needs Sortie
+                                    running, and stopped on Windows
+  user list                         List users with their role and state
+  user create --role ROLE NAME      Add a user
+  user set-role --role ROLE NAME    Change the role of a user
+  user disable NAME                 Disable a user
+  user invite NAME                  Print a link with which a user sets a
+                                    password
+  user reset NAME                   Print a link with which a user sets a
+                                    new password
+  service-account list              List service accounts with their role,
+                                    state, and last use
+  service-account create --role ROLE NAME
+                                    Add a service account
+  service-account set-role --role ROLE NAME
+                                    Change the role of a service account
+  service-account disable NAME      Disable a service account and end its
+                                    API tokens
+  token list NAME                   List the API tokens of a service account
+  token create --name TOKEN-NAME [--role ROLE] [--expires-at TIME] NAME
+                                    Issue an API token for a service account
+                                    and print it once
+  token revoke NAME TOKEN-ID        Revoke an API token
+
+Flags:
+  --role ROLE       viewer, operator, or admin; optional with token create,
+                    where it limits what the token may do
+  --name TOKEN-NAME
+                    With token create, the name of the token
+  --expires-at TIME
+                    With token create, when the token stops working, written
+                    like 2027-06-30T00:00:00Z
+  --base-url URL    With setup-link, the address people use to reach Sortie
+  --env-file PATH   Path to .env file for config overrides; must exist
+
+Flags come before NAME, TOKEN-ID, and the workflow path, which is
+./WORKFLOW.md by default. TOKEN-ID is the ID that token list shows, never the
+token.
+
+Global flags:
+  -h, --help        Print this help message and quit
+
+Exit status:
+  0   Done, or there was nothing to change
+  1   Refused or failed
+
+Examples:
+  sortie admin setup-link
+  sortie admin user create --role operator ana WORKFLOW.md
+  sortie admin user invite ana WORKFLOW.md
+  sortie admin service-account create --role viewer prometheus
+  sortie admin token create --name scrape prometheus
+`)
+}
+
 // interceptShortFlags scans args for short help (-h, -help) and short
 // version (-V) flags before the flag package sees them. Subcommand
 // tokens and the POSIX "--" terminator stop the scan immediately.
 func interceptShortFlags(args []string) string {
 	for _, arg := range args {
-		if arg == "validate" || arg == "stats" || arg == "mcp-server" {
+		if arg == "validate" || arg == "stats" || arg == "admin" || arg == "mcp-server" {
 			return ""
 		}
 		if arg == "--" {

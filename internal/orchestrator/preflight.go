@@ -181,6 +181,7 @@ func ValidateDispatchConfig(params PreflightParams) PreflightResult {
 				InProgressState: cfg.Tracker.InProgressState,
 				QueryFilter:     cfg.Tracker.QueryFilter,
 				APIVersion:      cfg.Tracker.APIVersion,
+				IssueTypes:      cfg.Tracker.IssueTypes,
 			}
 			for _, d := range trackerMeta.ValidateTrackerConfig(fields) {
 				switch d.Severity {

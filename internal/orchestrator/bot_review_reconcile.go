@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -77,7 +78,6 @@ func reconcileBotReviewComments(state *State, params ReconcileParams, log *slog.
 			continue
 		}
 
-		// Poll throttle: respect PendingRetryAt.
 		if reactionWaits(pending, now) {
 			state.PendingReactions[key] = pending
 			continue
@@ -102,8 +102,23 @@ func reconcileBotReviewComments(state *State, params ReconcileParams, log *slog.
 			readPullRequestURL(ctx, params.SCMAdapter, pending, entryLog)
 		}
 
-		// Fetch bot review comments from SCM.
-		comments, err := params.SCMAdapter.FetchBotReviewComments(ctx, botReviewData.PRNumber, botReviewData.Owner, botReviewData.Repo, params.BotReviewConfig.BotUsernames)
+		actionable, _, err := fetchActionableComments(ctx, state, params.SCMAdapter, params.Store, commentRequest{
+			kind:         ReactionKindBotReview,
+			issueID:      pending.IssueID,
+			prNumber:     botReviewData.PRNumber,
+			owner:        botReviewData.Owner,
+			repo:         botReviewData.Repo,
+			botUsernames: params.BotReviewConfig.BotUsernames,
+		}, entryLog)
+		if errors.Is(err, errCommentStateUnread) {
+			entryLog.Warn("failed to read stored comment state, deferring",
+				slog.String("reaction_kind", ReactionKindBotReview),
+				slog.Any("error", err),
+			)
+			pending.PendingRetryAt = now.Add(pollInterval)
+			requeueReaction(state, key, pending, waitBackoff)
+			continue
+		}
 		if err != nil {
 			pending.PendingAttempts++
 			delay := max(computeReactionPendingDelay(pending.PendingAttempts), pollInterval)
@@ -118,9 +133,6 @@ func reconcileBotReviewComments(state *State, params ReconcileParams, log *slog.
 			continue
 		}
 
-		actionable := actionableComments(ReactionKindBotReview, comments, nil)
-
-		// No actionable comments; re-enqueue with poll interval delay.
 		if len(actionable) == 0 {
 			// The episode closes while the entry keeps watching, so the
 			// comment set a run answered for no longer describes
@@ -134,7 +146,6 @@ func reconcileBotReviewComments(state *State, params ReconcileParams, log *slog.
 			continue
 		}
 
-		// Build fingerprint from sorted actionable comment IDs.
 		fingerprint := buildReviewFingerprint(actionable)
 
 		if pending.escalationStands() {
@@ -152,7 +163,6 @@ func reconcileBotReviewComments(state *State, params ReconcileParams, log *slog.
 			}
 		}
 
-		// Dedup check via reaction_fingerprints table.
 		if err := params.Store.UpsertReactionFingerprint(ctx, pending.IssueID, ReactionKindBotReview, fingerprint); err != nil {
 			entryLog.Warn("failed to upsert bot review reaction fingerprint",
 				slog.Any("error", err),
@@ -164,7 +174,6 @@ func reconcileBotReviewComments(state *State, params ReconcileParams, log *slog.
 				slog.Any("error", fpErr),
 			)
 		} else if storedFP == fingerprint && dispatched {
-			// Already dispatched for this exact set of comments.
 			pending.PendingRetryAt = now.Add(pollInterval)
 			pending.LastCheck = commentReactionCheck(now, len(actionable), 0)
 			pending.LastCheck.Comments.Handled = triageHandledFor(ctx, params.Store, pending, fingerprint, entryLog)
@@ -188,7 +197,14 @@ func reconcileBotReviewComments(state *State, params ReconcileParams, log *slog.
 		pending.LastCheck = commentReactionCheck(now, len(actionable),
 			newCommentCount(state, pending.IssueID, ReactionKindBotReview, actionable))
 
-		// Arbitrate the retry slot before dispatching.
+		if parkHoldsReactions(state, pending.IssueID) {
+			logParkDeferral(entryLog, ReactionKindBotReview)
+			pending.PendingRetryAt = now.Add(pollInterval)
+			pending.WatchRestartedAt = pending.PendingRetryAt
+			requeueReaction(state, key, pending, waitParked)
+			continue
+		}
+
 		if incumbent := retrySlotIncumbent(state, pending.IssueID); incumbent != nil {
 			logRetrySlotDeferral(entryLog, ReactionKindBotReview, incumbent)
 			pending.WatchRestartedAt = now
@@ -259,7 +275,6 @@ func reconcileBotReviewComments(state *State, params ReconcileParams, log *slog.
 			continue
 		}
 
-		// Dispatch immediately: bot comments are not debounced.
 		metrics.IncBotReviewChecks("dispatched")
 
 		scheduleReactionContinuation(ctx, state, params.Store, ScheduleRetryParams{

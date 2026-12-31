@@ -19,6 +19,14 @@
     {"name": "event of another session", "capture": "copilot_quota.jsonl", "command": "copilot --acp --stdio", "edits": [{"frame": "sessionEvent", "old": "7a02266e-564a-4c78-ae4b-e3cf394f6ded", "new": "other-session"}]},
     {"name": "launch not named for the runtime sends no opt-in", "capture": "copilot_quota.jsonl", "command": "protocol-agent --acp --stdio"},
     {"name": "credential error code without a verdict", "capture": "gemini_daily_quota.jsonl", "command": "gemini --acp", "edits": [{"frame": "daily quota", "old": "\"code\":429", "new": "\"code\":-32000"}], "wantKind": "credential_unverified"},
-    {"name": "refusal with a cancelled stop reason", "capture": "copilot_quota.jsonl", "command": "copilot --acp --stdio", "edits": [{"frame": "stopReason", "old": "\"end_turn\"", "new": "\"cancelled\""}], "wantKind": "turn_failed"}
+    {"name": "refusal with a cancelled stop reason", "capture": "copilot_quota.jsonl", "command": "copilot --acp --stdio", "edits": [{"frame": "stopReason", "old": "\"end_turn\"", "new": "\"cancelled\""}], "wantKind": "turn_failed"},
+    {"name": "copilot prompt over budget", "capture": "copilot_prompt_over_budget.jsonl", "command": "copilot --acp --stdio", "wantKind": "turn_token_limit"},
+    {"name": "copilot prompt still over budget after a compaction", "capture": "copilot_over_budget_after_compaction.jsonl", "command": "copilot --acp --stdio", "wantKind": "turn_token_limit"},
+    {"name": "copilot over budget while compaction meets an outage", "capture": "copilot_compaction_outage.jsonl", "command": "copilot --acp --stdio"},
+    {"name": "copilot provider rejection after history was dropped", "capture": "copilot_context_limit.jsonl", "command": "copilot --acp --stdio", "wantKind": "turn_token_limit"},
+    {"name": "copilot answer cut at a full window", "capture": "copilot_answer_cut.jsonl", "command": "copilot --acp --stdio", "wantKind": "turn_token_limit"},
+    {"name": "copilot answer cut once and then finished", "capture": "copilot_answer_cut_once.jsonl", "command": "copilot --acp --stdio"},
+    {"name": "copilot refused connection", "capture": "copilot_connection_refused.jsonl", "command": "copilot --acp --stdio"},
+    {"name": "kiro v3 context overflow", "capture": "kiro_v3_context_overflow.jsonl", "command": "kiro-cli acp", "wantKind": "turn_token_limit"}
   ]
 }

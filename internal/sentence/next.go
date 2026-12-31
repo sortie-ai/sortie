@@ -22,6 +22,7 @@ type Situation struct {
 	Retry            *orchestrator.SnapshotRetryEntry
 	BetweenStages    *orchestrator.SnapshotStageHop
 	PendingReactions []orchestrator.SnapshotPendingReaction // the issue's rows
+	ReactionsHeld    bool                                   // a park keeps the reactions from starting fix runs
 	Spend            *Spend                                 // nil when run history was not read
 }
 
@@ -98,6 +99,9 @@ func selectOutcomes(s Situation, c Context) []outcomePair {
 		}
 	}
 	for _, kind := range pairedKinds {
+		if _, fixes := fixVocabulary[kind]; fixes && s.ReactionsHeld {
+			continue
+		}
 		for _, row := range s.PendingReactions {
 			if row.Kind != kind {
 				continue

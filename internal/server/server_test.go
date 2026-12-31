@@ -16,16 +16,16 @@ import (
 	"github.com/sortie-ai/sortie/internal/waittest"
 )
 
-// Compile-time assertion: Server satisfies orchestrator.Observer.
 var _ orchestrator.Observer = (*Server)(nil)
 
 func TestNew(t *testing.T) {
 	t.Parallel()
 
-	t.Run("returns non-nil server with mux", func(t *testing.T) {
+	t.Run("returns non-nil server with handler", func(t *testing.T) {
 		t.Parallel()
 
 		srv := New(Params{
+			Auth:       legacyChain(),
 			SnapshotFn: fixedSnapshot(orchestrator.RuntimeSnapshotResult{}),
 			RefreshFn:  acceptingRefresh(),
 			Logger:     slog.New(slog.DiscardHandler),
@@ -34,8 +34,8 @@ func TestNew(t *testing.T) {
 		if srv == nil {
 			t.Fatal("New() returned nil")
 		}
-		if srv.Mux() == nil {
-			t.Fatal("Mux() returned nil")
+		if srv.Handler() == nil {
+			t.Fatal("Handler() returned nil")
 		}
 	})
 
@@ -43,6 +43,7 @@ func TestNew(t *testing.T) {
 		t.Parallel()
 
 		srv := New(Params{
+			Auth:       legacyChain(),
 			SnapshotFn: fixedSnapshot(orchestrator.RuntimeSnapshotResult{}),
 			RefreshFn:  acceptingRefresh(),
 		})
@@ -56,6 +57,7 @@ func TestServerLifecycle(t *testing.T) {
 	t.Parallel()
 
 	srv := New(Params{
+		Auth: legacyChain(),
 		SnapshotFn: fixedSnapshot(orchestrator.RuntimeSnapshotResult{
 			GeneratedAt: time.Now().UTC(),
 		}),
@@ -64,25 +66,20 @@ func TestServerLifecycle(t *testing.T) {
 		Addr:      "127.0.0.1:0",
 	})
 
-	// Bind a listener first so we know the server is ready
-	// immediately after Serve starts; no sleep needed.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("net.Listen: %v", err)
 	}
 
-	// Start serving on the pre-bound listener.
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- srv.httpServer.Serve(ln)
 	}()
 
-	// Gracefully shut down.
 	if err := srv.Shutdown(waittest.Context(t)); err != nil {
 		t.Fatalf("Shutdown: %v", err)
 	}
 
-	// Serve should return ErrServerClosed.
 	serveErr := <-errCh
 	if serveErr != http.ErrServerClosed {
 		t.Errorf("Serve error = %v, want %v", serveErr, http.ErrServerClosed)
@@ -99,6 +96,7 @@ func TestNewPanicsOnNilSnapshotFn(t *testing.T) {
 	}()
 
 	New(Params{
+		Auth:      legacyChain(),
 		RefreshFn: acceptingRefresh(),
 		Logger:    slog.New(slog.DiscardHandler),
 	})
@@ -114,6 +112,7 @@ func TestNewPanicsOnNilRefreshFn(t *testing.T) {
 	}()
 
 	New(Params{
+		Auth:       legacyChain(),
 		SnapshotFn: fixedSnapshot(orchestrator.RuntimeSnapshotResult{}),
 		Logger:     slog.New(slog.DiscardHandler),
 	})
@@ -123,6 +122,7 @@ func TestServeMethod(t *testing.T) {
 	t.Parallel()
 
 	srv := New(Params{
+		Auth: legacyChain(),
 		SnapshotFn: fixedSnapshot(orchestrator.RuntimeSnapshotResult{
 			GeneratedAt: time.Now().UTC(),
 		}),
@@ -141,7 +141,6 @@ func TestServeMethod(t *testing.T) {
 		errCh <- srv.Serve(ln)
 	}()
 
-	// Verify the server is actually accepting requests.
 	resp, err := http.Get("http://" + ln.Addr().String() + "/api/v1/state")
 	if err != nil {
 		t.Fatalf("GET /api/v1/state: %v", err)
@@ -162,7 +161,7 @@ func TestServeMethod(t *testing.T) {
 }
 
 func TestServedHandlerRejectsCrossOrigin(t *testing.T) {
-	srv := New(Params{SnapshotFn: fixedSnapshot(orchestrator.RuntimeSnapshotResult{}), RefreshFn: acceptingRefresh(), Logger: slog.New(slog.DiscardHandler)})
+	srv := New(Params{Auth: legacyChain(), SnapshotFn: fixedSnapshot(orchestrator.RuntimeSnapshotResult{}), RefreshFn: acceptingRefresh(), Logger: slog.New(slog.DiscardHandler)})
 	for _, tt := range []struct {
 		name, origin, site string
 		want               int
@@ -186,12 +185,13 @@ func TestServedHandlerRejectsCrossOrigin(t *testing.T) {
 func testServerWithRegistry(t *testing.T, reg *prometheus.Registry) *httptest.Server {
 	t.Helper()
 	srv := New(Params{
+		Auth:            legacyChain(),
 		SnapshotFn:      fixedSnapshot(orchestrator.RuntimeSnapshotResult{}),
 		RefreshFn:       acceptingRefresh(),
 		Logger:          slog.New(slog.DiscardHandler),
 		MetricsRegistry: reg,
 	})
-	ts := httptest.NewServer(srv.Mux())
+	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return ts
 }
@@ -202,15 +202,13 @@ func TestMetricsEndpoint(t *testing.T) {
 	pm := NewPromMetrics("1.0.0-test", "go1.26.1")
 	ts := testServerWithRegistry(t, pm.Registry())
 
-	// First request primes the promhttp self-instrumentation counters
-	// (they are incremented after the response is written).
+	// promhttp counts a scrape after writing it, so only a second one shows the counters.
 	resp, err := http.Get(ts.URL + "/metrics")
 	if err != nil {
 		t.Fatalf("GET /metrics (prime): %v", err)
 	}
 	resp.Body.Close() //nolint:errcheck // test code
 
-	// Second request captures the self-instrumentation in the output.
 	resp, err = http.Get(ts.URL + "/metrics")
 	if err != nil {
 		t.Fatalf("GET /metrics: %v", err)
@@ -277,6 +275,7 @@ func TestSetDrainingThenShutdown(t *testing.T) {
 	t.Parallel()
 
 	srv := New(Params{
+		Auth: legacyChain(),
 		SnapshotFn: fixedSnapshot(orchestrator.RuntimeSnapshotResult{
 			GeneratedAt: time.Now().UTC(),
 		}),
@@ -295,7 +294,6 @@ func TestSetDrainingThenShutdown(t *testing.T) {
 		errCh <- srv.Serve(ln)
 	}()
 
-	// Verify /livez is pass before draining.
 	resp, err := http.Get("http://" + ln.Addr().String() + "/livez")
 	if err != nil {
 		t.Fatalf("GET /livez (pre-drain): %v", err)
@@ -305,10 +303,8 @@ func TestSetDrainingThenShutdown(t *testing.T) {
 		t.Errorf("pre-drain livez status = %d, want %d", resp.StatusCode, http.StatusOK)
 	}
 
-	// Set draining.
 	srv.SetDraining()
 
-	// /livez should now return 503.
 	resp, err = http.Get("http://" + ln.Addr().String() + "/livez")
 	if err != nil {
 		t.Fatalf("GET /livez (post-drain): %v", err)
@@ -318,7 +314,6 @@ func TestSetDrainingThenShutdown(t *testing.T) {
 		t.Errorf("post-drain livez status = %d, want %d", resp.StatusCode, http.StatusServiceUnavailable)
 	}
 
-	// Shutdown should succeed even after draining.
 	if err := srv.Shutdown(waittest.Context(t)); err != nil {
 		t.Fatalf("Shutdown: %v", err)
 	}

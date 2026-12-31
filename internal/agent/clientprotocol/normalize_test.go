@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sortie-ai/sortie/internal/agent/agentcore"
+	"github.com/sortie-ai/sortie/internal/agent/clientprotocol/usagesource"
 	"github.com/sortie-ai/sortie/internal/domain"
 )
 
@@ -23,6 +24,24 @@ func loadSessionUpdateFixture(t *testing.T, name string) json.RawMessage {
 	return json.RawMessage(data)
 }
 
+func skillCallHook(t *testing.T) func(string, json.RawMessage) agentcore.ToolCall {
+	t.Helper()
+	for _, name := range usagesource.Declarations.Kinds() {
+		declaration, err := usagesource.Declarations.Get(name)
+		if err != nil {
+			t.Fatalf("Declarations.Get(%q): %v", name, err)
+		}
+		if declaration.OtherToolCall == nil {
+			continue
+		}
+		if declaration.OtherToolCall("Using skill: ce-help", json.RawMessage(`{"skill":"ce-help"}`)).Name != "" {
+			return declaration.OtherToolCall
+		}
+	}
+	t.Fatal("no usagesource declaration names a skill call, want one")
+	return nil
+}
+
 func TestApplySessionUpdate(t *testing.T) {
 	t.Parallel()
 
@@ -32,7 +51,7 @@ func TestApplySessionUpdate(t *testing.T) {
 		if !ok {
 			t.Fatal("parseSessionUpdate() found = false, want true")
 		}
-		got := applySessionUpdate(agentcore.NewToolTracker(), ev)
+		got := applySessionUpdate(agentcore.NewToolTracker(), ev, nil)
 		if !got.hasEvent || got.event.Type != domain.EventNotification {
 			t.Fatalf("applySessionUpdate() = %+v, want a notification event", got)
 		}
@@ -50,7 +69,7 @@ func TestApplySessionUpdate(t *testing.T) {
 		if !ok {
 			t.Fatal("parseSessionUpdate() found = false, want true")
 		}
-		got := applySessionUpdate(agentcore.NewToolTracker(), ev)
+		got := applySessionUpdate(agentcore.NewToolTracker(), ev, nil)
 		if !got.hasEvent || got.event.Type != domain.EventOtherMessage {
 			t.Fatalf("applySessionUpdate() = %+v, want an other_message event", got)
 		}
@@ -65,7 +84,7 @@ func TestApplySessionUpdate(t *testing.T) {
 		if !ok {
 			t.Fatal("parseSessionUpdate() found = false, want true")
 		}
-		got := applySessionUpdate(agentcore.NewToolTracker(), ev)
+		got := applySessionUpdate(agentcore.NewToolTracker(), ev, nil)
 		if !got.hasEvent || got.event.Type != domain.EventMalformed {
 			t.Fatalf("applySessionUpdate() = %+v, want a malformed event", got)
 		}
@@ -80,7 +99,7 @@ func TestApplySessionUpdate(t *testing.T) {
 		if !ok {
 			t.Fatal("parseSessionUpdate() found = false, want true")
 		}
-		got := applySessionUpdate(agentcore.NewToolTracker(), ev)
+		got := applySessionUpdate(agentcore.NewToolTracker(), ev, nil)
 		if !got.hasEvent || got.event.Type != domain.EventOtherMessage || got.event.Message != "" {
 			t.Fatalf("applySessionUpdate() = %+v, want a blank other_message event", got)
 		}
@@ -92,11 +111,15 @@ func TestApplySessionUpdate(t *testing.T) {
 		tests := []struct {
 			name         string
 			beginFixture string
+			hooked       bool
 			want         agentcore.ToolCall
 		}{
-			{"read with a location names the call read and carries the path", "tool_call.json", agentcore.ToolCall{Name: "read", Kind: domain.ToolKindRead, Argument: "src/main.go"}},
-			{"execute carries its title as a shell call", "tool_call_execute.json", agentcore.ToolCall{Name: "execute", Kind: domain.ToolKindShell, Argument: "go test ./..."}},
-			{"other names no tool", "tool_call_other.json", agentcore.ToolCall{}},
+			{"read with a location names the call read and carries the path", "tool_call.json", false, agentcore.ToolCall{Name: "read", Kind: domain.ToolKindRead, Argument: "src/main.go"}},
+			{"execute carries its title as a shell call", "tool_call_execute.json", false, agentcore.ToolCall{Name: "execute", Kind: domain.ToolKindShell, Argument: "go test ./..."}},
+			{"other names no tool", "tool_call_other.json", false, agentcore.ToolCall{}},
+			{"skill title names no tool without a hook", "tool_call_skill.json", false, agentcore.ToolCall{}},
+			{"skill title names a skill call under a runtime hook", "tool_call_skill.json", true, agentcore.ToolCall{Name: "skill", Kind: domain.ToolKindSkill, Argument: "ce-help"}},
+			{"skill input without the title prefix names no tool under a runtime hook", "tool_call_skill_untitled.json", true, agentcore.ToolCall{}},
 		}
 
 		for _, tt := range tests {
@@ -108,7 +131,11 @@ func TestApplySessionUpdate(t *testing.T) {
 				if !ok {
 					t.Fatalf("parseSessionUpdate(%s) found = false, want true", tt.beginFixture)
 				}
-				if got := applySessionUpdate(tracker, begin); got.hasEvent {
+				var hook func(string, json.RawMessage) agentcore.ToolCall
+				if tt.hooked {
+					hook = skillCallHook(t)
+				}
+				if got := applySessionUpdate(tracker, begin, hook); got.hasEvent {
 					t.Fatalf("applySessionUpdate(%s) = %+v, want hasEvent=false", tt.beginFixture, got)
 				}
 
@@ -116,7 +143,7 @@ func TestApplySessionUpdate(t *testing.T) {
 				if !ok {
 					t.Fatal("parseSessionUpdate(tool_call_update) found = false, want true")
 				}
-				got := applySessionUpdate(tracker, end)
+				got := applySessionUpdate(tracker, end, nil)
 				if !got.hasEvent || got.event.Type != domain.EventToolResult {
 					t.Fatalf("applySessionUpdate(tool_call_update completed) = %+v, want a tool_result event", got)
 				}
@@ -137,7 +164,7 @@ func TestApplySessionUpdate(t *testing.T) {
 		if !ok {
 			t.Fatal("parseSessionUpdate() found = false, want true")
 		}
-		got := applySessionUpdate(tracker, ev)
+		got := applySessionUpdate(tracker, ev, nil)
 		if !got.hasEvent || !got.event.ToolError {
 			t.Fatalf("applySessionUpdate(tool_call_update failed) = %+v, want ToolError=true", got)
 		}
@@ -160,7 +187,7 @@ func TestApplySessionUpdate(t *testing.T) {
 		if !ok {
 			t.Fatal("parseSessionUpdate() found = false, want true: an unmodeled key must not fail decoding")
 		}
-		got := applySessionUpdate(agentcore.NewToolTracker(), ev)
+		got := applySessionUpdate(agentcore.NewToolTracker(), ev, nil)
 		if !got.hasEvent || got.event.Message != "" || got.messageText != "Patching the retry loop." {
 			t.Fatalf("applySessionUpdate() = %+v, want the chunk's own text despite the extra key", got)
 		}
@@ -172,7 +199,7 @@ func TestApplySessionUpdate(t *testing.T) {
 		if !ok {
 			t.Fatal("parseSessionUpdate() found = false, want true: the variant itself is recognized")
 		}
-		got := applySessionUpdate(agentcore.NewToolTracker(), ev)
+		got := applySessionUpdate(agentcore.NewToolTracker(), ev, nil)
 		if got.hasEvent {
 			t.Errorf("applySessionUpdate() = %+v, want no event for an unrecognized status value", got)
 		}
@@ -186,7 +213,7 @@ func TestApplySessionUpdate(t *testing.T) {
 		if !ok {
 			t.Fatal("parseSessionUpdate(tool_call) found = false, want true")
 		}
-		applySessionUpdate(tracker, begin)
+		applySessionUpdate(tracker, begin, nil)
 
 		call, _, ok := tracker.End("call_004")
 		if !ok {
@@ -203,7 +230,7 @@ func TestApplySessionUpdate(t *testing.T) {
 		if !ok {
 			t.Fatal("parseSessionUpdate() found = false, want true")
 		}
-		got := applySessionUpdate(agentcore.NewToolTracker(), ev)
+		got := applySessionUpdate(agentcore.NewToolTracker(), ev, nil)
 		if got.hasEvent {
 			t.Errorf("applySessionUpdate(usage_update) = %+v, want no event: this kind reports no token counts", got)
 		}

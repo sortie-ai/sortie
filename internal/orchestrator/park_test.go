@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -341,6 +342,56 @@ func TestParkSurvivesRestart(t *testing.T) {
 	}
 }
 
+func TestTokenLimitParkSurvivesLaggingRead(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name                  string
+		readBefore, readAfter bool
+		workerRefresh         string
+	}{
+		{name: "reconcile read after the report of the written state", readAfter: true},
+		{name: "later reconcile read recorded before that report", readBefore: true},
+		{name: "worker refresh after a completed turn", workerRefresh: "To Do"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := waittest.Context(t)
+			cfg := runConfig(t, map[string]any{"agent": map[string]any{"kind": "mock", "command": "mock-cmd"}})
+			cfg.Tracker.ActiveStates = []string{"To Do", "In Progress"}
+			h := newRunHarness(t, cfg, "mock")
+			h.build()
+			h.tracker.fetchStatesFn = func(context.Context, []string) (map[string]string, error) {
+				return map[string]string{"id-1": "To Do"}, nil
+			}
+			issue := candidate("id-1", "A-1")
+			DispatchIssue(ctx, h.state, issue, nil, "", func(context.Context, domain.Issue, *int) {})
+			report := issueReadMsg{IssueID: issue.ID, DispatchID: h.state.Running[issue.ID].DispatchID, Read: domain.IssueStateAndLabels{State: "In Progress"}, StartedAt: time.Now().Add(-time.Second)}
+
+			if tt.readBefore {
+				h.o.handleTick(ctx)
+			}
+			h.o.applyIssueRead(report)
+			if tt.readAfter {
+				h.o.handleTick(ctx)
+			}
+			h.o.handleWorkerExit(ctx, WorkerResult{IssueID: issue.ID, Identifier: issue.Identifier, ExitKind: WorkerExitError, Error: errTurnTokenLimit, ObservedIssueState: tt.workerRefresh, AgentAdapter: "mock"})
+			h.state.TrackerOpsWg.Wait()
+			issue.State = "In Progress"
+			h.tracker.candidates, h.tracker.issues[issue.ID] = []domain.Issue{issue}, issue
+			h.o.handleTick(ctx)
+			h.state.WorkerWg.Wait()
+
+			if park, running := h.state.Parked[issue.ID], len(h.state.Running); park == nil || park.ParkedState != "In Progress" || running != 0 {
+				t.Errorf("park, running after the poll = %+v, %d, want a park at %q, 0", park, running, "In Progress")
+			}
+		})
+	}
+}
+
 func newParkedOrchestrator(state *State, tracker domain.TrackerAdapter) *Orchestrator {
 	return NewOrchestrator(OrchestratorParams{
 		State:           state,
@@ -361,16 +412,24 @@ func TestRefreshParkedIssuesNonCandidateStateRead(t *testing.T) {
 		return &ParkedEntry{Identifier: "PROJ-MISS-1", Reason: parkReasonAgentBlocked, ParkedState: "In Progress", Label: "needs-human", LabelApplied: true}
 	}
 
+	stale := map[string]domain.IssueStateAndLabels{parkedID: {State: "To Do", Labels: []string{"needs-human"}}}
 	tests := []struct {
 		name       string
 		reads      map[string]domain.IssueStateAndLabels
 		err        error
+		listed     []domain.Issue
+		live       string
+		liveErr    error
 		wantParked bool
 	}{
 		{
 			name:  "state differs from parked_state unparks",
 			reads: map[string]domain.IssueStateAndLabels{parkedID: {State: "Done", Labels: []string{"needs-human"}}},
+			live:  "Done",
 		},
+		{name: "omitted listing lags the direct read", reads: stale, live: "In Progress", wantParked: true},
+		{name: "candidate listing lags the direct read", listed: []domain.Issue{{ID: parkedID, State: "To Do", Labels: []string{"needs-human"}}}, live: "In Progress", wantParked: true},
+		{name: "confirming read fails", reads: stale, liveErr: errors.New("tracker unavailable"), wantParked: true},
 		{
 			name:       "same state and label leaves the park",
 			reads:      map[string]domain.IssueStateAndLabels{parkedID: {State: "In Progress", Labels: []string{"needs-human"}}},
@@ -400,11 +459,14 @@ func TestRefreshParkedIssuesNonCandidateStateRead(t *testing.T) {
 					fetchedIDs = slices.Clone(ids)
 					return tt.reads, tt.err
 				},
+				fetchIssueByIDFn: func(context.Context, string) (domain.Issue, error) {
+					return domain.Issue{State: tt.live}, tt.liveErr
+				},
 			}
 
-			newParkedOrchestrator(state, tracker).refreshParkedIssues(context.Background(), candidates, nil)
+			newParkedOrchestrator(state, tracker).refreshParkedIssues(context.Background(), append(slices.Clone(candidates), tt.listed...), nil)
 
-			if !slices.Equal(fetchedIDs, []string{parkedID}) {
+			if tt.listed == nil && !slices.Equal(fetchedIDs, []string{parkedID}) {
 				t.Errorf("FetchIssueStatesAndLabelsByIDs called with %v, want [%s] only", fetchedIDs, parkedID)
 			}
 			if _, parked := state.Parked[parkedID]; parked != tt.wantParked {
@@ -505,9 +567,10 @@ func TestRefreshParkedIssuesIdentityBackfill(t *testing.T) {
 			wantParked:   true,
 		},
 		{
-			name:         "park released by the state rule is not read and is written only as a release",
+			name:         "park released by the state rule is read once to confirm and is written only as a release",
 			observed:     "Done",
 			wantReleased: true,
+			wantReads:    []string{id},
 			wantRows:     []IssueIdentity{{}},
 		},
 		{
@@ -536,7 +599,9 @@ func TestRefreshParkedIssuesIdentityBackfill(t *testing.T) {
 					return map[string]string{id: tt.observed}, nil
 				},
 				fetchIssueByIDFn: func(context.Context, string) (domain.Issue, error) {
-					return read, tt.readErr
+					direct := read
+					direct.State = tt.observed
+					return direct, tt.readErr
 				},
 			}
 			store := &stubStore{}
@@ -804,6 +869,7 @@ func TestParkReleaseHandOff(t *testing.T) {
 				}},
 				fetchCandidatesFn: func(context.Context) ([]domain.Issue, error) { return []domain.Issue{tt.candidate}, nil },
 			}
+			tracker.fetchIssueByIDFn = func(context.Context, string) (domain.Issue, error) { return tt.candidate, nil }
 			resumes, prompts := make(chan string, 1), make(chan string, 1)
 			agent := &mockAgentAdapter{
 				startSessionFn: func(_ context.Context, params domain.StartSessionParams) (domain.Session, error) {
@@ -871,6 +937,211 @@ func TestParkReleaseHandOff(t *testing.T) {
 			}
 			if rows, err := store.ListParkedIssues(ctx); err != nil || len(rows) != 0 {
 				t.Errorf("parked_issues after the dispatch = %+v, %v, want none", rows, err)
+			}
+		})
+	}
+}
+
+// TestRefreshParkedIssuesRewritesUnconfirmedLabel covers a park whose label
+// write failed. A park releases only on a confirmed label's removal or a
+// state change, so without a label the issue would read as active with
+// nothing to say why it is never dispatched. Each refresh that reads the
+// label absent writes it again, one write at a time, until a read
+// confirms it.
+func TestRefreshParkedIssuesRewritesUnconfirmedLabel(t *testing.T) {
+	t.Parallel()
+
+	const parkedID = "UNLABELED-1"
+	issue := domain.Issue{ID: parkedID, Identifier: "PROJ-UNLABELED-1", Title: "T", State: "In Progress"}
+	labeled := issue
+	labeled.Labels = []string{"Needs-Human"}
+
+	tests := []struct {
+		name string
+		// refresh runs one refresh in which a read shows the issue with
+		// labels, either as a candidate or by the batched read of the
+		// issues the candidates omit.
+		refresh func(o *Orchestrator, reads map[string]domain.IssueStateAndLabels, labels []string)
+	}{
+		{name: "parked issue among the candidates", refresh: func(o *Orchestrator, _ map[string]domain.IssueStateAndLabels, labels []string) {
+			candidate := issue
+			candidate.Labels = labels
+			o.refreshParkedIssues(context.Background(), []domain.Issue{candidate}, nil)
+		}},
+		{name: "parked issue the candidates omit", refresh: func(o *Orchestrator, reads map[string]domain.IssueStateAndLabels, labels []string) {
+			reads[parkedID] = domain.IssueStateAndLabels{State: issue.State, Labels: labels}
+			o.refreshParkedIssues(context.Background(), nil, nil)
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			state := NewState(1000, 1, 0, nil, AgentTotals{})
+			entry := &ParkedEntry{
+				Identifier:    issue.Identifier,
+				IssueIdentity: IssueIdentity{Title: issue.Title},
+				Reason:        parkReasonAgentBlocked,
+				ParkedState:   issue.State,
+				Label:         "needs-human",
+			}
+			state.Parked[parkedID] = entry
+			reads := map[string]domain.IssueStateAndLabels{}
+			tracker := newRecordingHandoffTracker()
+			tracker.addLabelErr = errors.New("label service unavailable")
+			tracker.fetchStatesAndLabelsFn = func(context.Context, []string) (map[string]domain.IssueStateAndLabels, error) {
+				return maps.Clone(reads), nil
+			}
+			o := newParkedOrchestrator(state, tracker)
+
+			// A park loaded at startup has started no write in this
+			// process, so the first refresh that reads no label writes it.
+			tt.refresh(o, reads, nil)
+			state.TrackerOpsWg.Wait()
+			if calls := tracker.labels(); len(calls) != 1 || calls[0] != (handoffLabelCall{issueID: parkedID, label: "needs-human"}) {
+				t.Fatalf("AddLabel calls after the first refresh = %+v, want one write of needs-human", calls)
+			}
+
+			// The write still within its timeout: no second write.
+			tt.refresh(o, reads, nil)
+			state.TrackerOpsWg.Wait()
+			if calls := tracker.labels(); len(calls) != 1 {
+				t.Fatalf("AddLabel calls while a write may still be in flight = %d, want 1", len(calls))
+			}
+
+			// That write failed; once its timeout has passed, the next
+			// refresh writes again.
+			entry.labelWriteStartedAt = time.Now().Add(-parkLabelWriteTimeout)
+			tracker.addLabelErr = nil
+			tt.refresh(o, reads, nil)
+			state.TrackerOpsWg.Wait()
+			if calls := tracker.labels(); len(calls) != 2 {
+				t.Fatalf("AddLabel calls after the timeout = %d, want 2", len(calls))
+			}
+
+			// A read that observes the label confirms it, and no write follows.
+			entry.labelWriteStartedAt = time.Time{}
+			tt.refresh(o, reads, labeled.Labels)
+			state.TrackerOpsWg.Wait()
+			if !entry.LabelApplied {
+				t.Error("LabelApplied = false after a read observed the label, want true")
+			}
+			if calls := tracker.labels(); len(calls) != 2 {
+				t.Errorf("AddLabel calls after the label was observed = %d, want 2", len(calls))
+			}
+			if _, parked := state.Parked[parkedID]; !parked {
+				t.Error("park released, want held")
+			}
+		})
+	}
+}
+
+func TestRefreshParkedIssuesLeavesConfirmedOrUnlabeledParks(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name  string
+		entry ParkedEntry
+	}{
+		{name: "confirmed label", entry: ParkedEntry{Label: "needs-human", LabelApplied: true}},
+		{name: "no parking label configured", entry: ParkedEntry{}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			const parkedID = "LEAVE-1"
+			state := NewState(1000, 1, 0, nil, AgentTotals{})
+			entry := tt.entry
+			entry.Identifier = "PROJ-LEAVE-1"
+			entry.IssueIdentity = IssueIdentity{Title: "T"}
+			entry.Reason = parkReasonAgentBlocked
+			entry.ParkedState = "In Progress"
+			state.Parked[parkedID] = &entry
+			tracker := newRecordingHandoffTracker()
+			candidates := []domain.Issue{{ID: parkedID, Identifier: entry.Identifier, Title: "T", State: "In Progress", Labels: []string{"needs-human"}}}
+			if !entry.LabelApplied {
+				candidates[0].Labels = nil
+			}
+
+			newParkedOrchestrator(state, tracker).refreshParkedIssues(context.Background(), candidates, nil)
+			state.TrackerOpsWg.Wait()
+
+			if calls := tracker.labels(); len(calls) != 0 {
+				t.Errorf("AddLabel calls = %+v, want none", calls)
+			}
+		})
+	}
+}
+
+func TestParkLabelRetryDelay(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		writes int
+		want   time.Duration
+	}{
+		{writes: 0, want: 0},
+		{writes: 1, want: 30 * time.Second},
+		{writes: 2, want: time.Minute},
+		{writes: 3, want: 2 * time.Minute},
+		{writes: 7, want: 32 * time.Minute},
+		{writes: 8, want: time.Hour},
+		{writes: 40, want: time.Hour},
+	}
+	for _, tt := range tests {
+		if got := parkLabelRetryDelay(tt.writes); got != tt.want {
+			t.Errorf("parkLabelRetryDelay(%d) = %v, want %v", tt.writes, got, tt.want)
+		}
+	}
+}
+
+// TestRewriteUnconfirmedParkLabel_Gates covers the reads that start no write
+// (an empty or terminal state, a write still inside its backoff) and the
+// single warning once the label has gone unobserved for several writes.
+func TestRewriteUnconfirmedParkLabel_Gates(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		observed  string
+		writes    int
+		startedAt time.Duration // before now; zero means never
+		wantWrite bool
+		wantWarn  bool
+	}{
+		{name: "empty state", observed: "", wantWrite: false},
+		{name: "terminal state", observed: "Done", wantWrite: false},
+		{name: "inside the backoff", observed: "In Progress", writes: 3, startedAt: time.Minute, wantWrite: false},
+		{name: "past the backoff", observed: "In Progress", writes: 3, startedAt: 3 * time.Minute, wantWrite: true},
+		{name: "warns at the fifth write", observed: "In Progress", writes: parkLabelWarnAfter, startedAt: 2 * time.Hour, wantWrite: true, wantWarn: true},
+		{name: "debug after the warning", observed: "In Progress", writes: parkLabelWarnAfter + 1, startedAt: 2 * time.Hour, wantWrite: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			const id = "GATE-1"
+			state := NewState(1000, 1, 0, nil, AgentTotals{})
+			entry := &ParkedEntry{Identifier: "PROJ-GATE-1", Label: "needs-human", labelWrites: tt.writes}
+			if tt.startedAt != 0 {
+				entry.labelWriteStartedAt = time.Now().Add(-tt.startedAt)
+			}
+			state.Parked[id] = entry
+			tracker := newRecordingHandoffTracker()
+			var logs bytes.Buffer
+
+			rewriteUnconfirmedParkLabel(context.Background(), state, tracker, id, entry, tt.observed, nil, []string{"Done"}, debugLogger(t, &logs))
+			state.TrackerOpsWg.Wait()
+
+			if wrote := len(tracker.labels()) == 1; wrote != tt.wantWrite {
+				t.Errorf("label written = %v, want %v", wrote, tt.wantWrite)
+			}
+			if warned := strings.Contains(logs.String(), "park label still not observed"); warned != tt.wantWarn {
+				t.Errorf("warning logged = %v, want %v\nlogs: %s", warned, tt.wantWarn, logs.String())
 			}
 		})
 	}

@@ -2,7 +2,7 @@
   "openapi": "3.2.1",
   "info": {
     "title": "Sortie JSON API",
-    "description": "Read and control a running Sortie orchestrator. The API serves its current state, run history, usage statistics and prices, accepts a few operator actions, and streams changes and agent events as they happen.\n\n## Errors\n\nA failed request returns an `error` object with a machine-readable `code` and a human-readable `message`, unless the route documents its own response body. Treat a code you do not know by its HTTP status.\n\n## Compatibility\n\nWithin `v1`, a release only adds to the API.\n\n- Ignore response members, enumerated values and event names you do not know.\n- Anything to be removed is first marked `deprecated` and stays, unchanged, for at least 60 days.\n- A fix for a security or correctness defect in the contract is the only change made without that notice, and the changelog announces it.\n- A route marked `x-stability-level` is not yet stable and may change in any release.\n- Message and display text may be reworded in any release, so branch on codes and enumerated values.",
+    "description": "Read and control a running Sortie orchestrator. The API serves its current state, run history, usage statistics and prices, accepts a few operator actions, and streams changes and agent events as they happen.\n\n## Authentication\n\nThe health probes, sign-in, and the link exchange are served to every caller without a credential. Every other route of this API identifies its caller first.\n\n- A caller with a credential sends an API token as `Authorization: Bearer \u003ctoken\u003e`, or the session cookie that sign-in and the link exchange set.\n- While authentication is off, a caller without a credential is served as an `operator` when `server.trust_network` is `true`, or when the database comes from an earlier release that had no authentication.\n- Such a caller must name an IP address, `localhost`, or a name from `server.allowed_hosts` or `server.public_url` in the `Host` header. A database from an earlier release is exempt until `server.allowed_hosts` is set.\n- A `GET` request needs the `viewer` role, and every other request needs the `operator` role. The exceptions are the routes under `/api/v1/users` and `/api/v1/service-accounts`, which need the `admin` role, and sign-out, which needs a credential with any role or none.\n- `401` means that the request needs a credential, that its API token is not valid, or that a sign-in or a link was refused.\n- While setup is incomplete, the `401` with the code `authentication_required` of a caller that has to complete it carries `setup`: `command` when `sortie admin` reaches this Sortie, and `file` when setup uses the token in the setup file.\n- `403` means that the caller may not make the request: its role is too low, the host name is not allowed without a credential, a page on another origin sent the request, a state-changing request with the session cookie had neither a `Sec-Fetch-Site` nor an `Origin` header, or the request carried a credential and Sortie could not tell that it was sent over HTTPS. The error `code` says which.\n\n## Errors\n\nA failed request returns an `error` object with a machine-readable `code` and a human-readable `message`, unless the route documents its own response body. Treat a code you do not know by its HTTP status.\n\n## Compatibility\n\nWithin `v1`, a release only adds to the API.\n\n- Ignore response members, enumerated values and event names you do not know.\n- Anything to be removed is first marked `deprecated` and stays, unchanged, for at least 60 days.\n- A fix for a security or correctness defect in the contract is the only change made without that notice, and the changelog announces it.\n- A route marked `x-stability-level` is not yet stable and may change in any release.\n- Message and display text may be reworded in any release, so branch on codes and enumerated values.",
     "license": {
       "name": "Apache-2.0",
       "url": "https://www.apache.org/licenses/LICENSE-2.0"
@@ -13,6 +13,20 @@
     {
       "url": "http://{host}:{port}",
       "description": "Your Sortie instance",
+      "variables": {
+        "host": {
+          "default": "127.0.0.1",
+          "description": "Address the instance listens on"
+        },
+        "port": {
+          "default": "7678",
+          "description": "Port the instance listens on"
+        }
+      }
+    },
+    {
+      "url": "https://{host}:{port}",
+      "description": "Your Sortie instance over HTTPS",
       "variables": {
         "host": {
           "default": "127.0.0.1",
@@ -54,6 +68,16 @@
             },
             "description": "OK"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
           "403": {
             "content": {
               "application/json": {
@@ -62,7 +86,7 @@
                 }
               }
             },
-            "description": "Forbidden"
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
           },
           "404": {
             "content": {
@@ -104,7 +128,256 @@
             },
             "description": "Service Unavailable"
           }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {}
+        ]
+      }
+    },
+    "/api/v1/auth/exchange": {
+      "post": {
+        "tags": [
+          "Sign-in"
+        ],
+        "summary": "Set a password with a link",
+        "description": "Spends a setup, invite, or reset link, sets the password of its user, ends that user's earlier sessions, and starts a new one. A setup link creates the first administrator and turns authentication on, so it needs `name`, the name of that administrator. An invite or a reset link refuses `name` with `400`. `token` is the part of the link after `#`. A password has 15 to 256 characters. `401` means that the link was used, was replaced, or has expired. `409` means that the name is taken. The `400` with the code `invalid_password_length` of an unused invite or reset link carries `user_name`, the user of the link, so a request with an empty `password` names that user and spends nothing. After `400`, `409`, or `503` with the code `sign_in_busy` the link still works. `503` with the code `authentication_unavailable` means that Sortie could not use its store, and the password may or may not have been set. After `500` with the code `session_not_started` the password is set, so sign in with it.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExchangeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
         }
+      }
+    },
+    "/api/v1/auth/sign-in": {
+      "post": {
+        "tags": [
+          "Sign-in"
+        ],
+        "summary": "Sign in",
+        "description": "Starts a session and sets the session cookie. A successful sign-in ends the session the browser already holds. Every refused try gets `401` with one code, `sign_in_refused`, whatever the reason. After several failures in a row, every try for that user is refused for up to 5 minutes. `503` with the code `sign_in_busy` means that too many sign-ins run at once, and `Retry-After` says when to try again.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignInRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/auth/sign-out": {
+      "post": {
+        "tags": [
+          "Sign-in"
+        ],
+        "summary": "Sign out",
+        "description": "Ends the session of the cookie sent with the request and clears the cookie. Any caller with a credential may sign out, with or without a role.",
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
       }
     },
     "/api/v1/events": {
@@ -113,7 +386,7 @@
           "State"
         ],
         "summary": "Change signals and agent events",
-        "description": "Streams a signal each time something the API serves changes, so a client can refetch what it shows instead of polling, and streams the agent events of each run named with `run`. The server-sent events stream stays open until the client disconnects or the server shuts down. A change signal carries no data.",
+        "description": "Streams a signal each time something the API serves changes, so a client can refetch what it shows instead of polling, and streams the agent events of each run named with `run`. The server-sent events stream stays open until the client disconnects, the server shuts down, the caller loses access, or Sortie cannot check that access. The stream does not say why it ended. When access has ended, the next request gets `401` or `403`, and when Sortie could not check, it gets `503`. A change signal carries no data.",
         "parameters": [
           {
             "in": "query",
@@ -152,7 +425,8 @@
                         "event": {
                           "const": "change"
                         }
-                      }
+                      },
+                      "title": "change"
                     },
                     {
                       "properties": {
@@ -165,7 +439,8 @@
                         "event": {
                           "const": "heartbeat"
                         }
-                      }
+                      },
+                      "title": "heartbeat"
                     },
                     {
                       "properties": {
@@ -178,7 +453,8 @@
                         "event": {
                           "const": "agent_event"
                         }
-                      }
+                      },
+                      "title": "agent_event"
                     },
                     {
                       "properties": {
@@ -191,7 +467,8 @@
                         "event": {
                           "const": "run_ended"
                         }
-                      }
+                      },
+                      "title": "run_ended"
                     },
                     {
                       "properties": {
@@ -204,7 +481,8 @@
                         "event": {
                           "const": "reset"
                         }
-                      }
+                      },
+                      "title": "reset"
                     }
                   ],
                   "properties": {
@@ -238,8 +516,47 @@
               }
             },
             "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/prices": {
@@ -260,6 +577,26 @@
             },
             "description": "OK"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+          },
           "503": {
             "content": {
               "application/json": {
@@ -270,7 +607,16 @@
             },
             "description": "Service Unavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/reactions/{identifier}/{kind}/check": {
@@ -309,6 +655,16 @@
             },
             "description": "Accepted"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
           "403": {
             "content": {
               "application/json": {
@@ -317,7 +673,7 @@
                 }
               }
             },
-            "description": "Forbidden"
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
           },
           "404": {
             "content": {
@@ -339,6 +695,16 @@
             },
             "description": "Conflict"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
           "503": {
             "content": {
               "application/json": {
@@ -349,7 +715,16 @@
             },
             "description": "Service Unavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/refresh": {
@@ -370,6 +745,16 @@
             },
             "description": "Accepted"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
           "403": {
             "content": {
               "application/json": {
@@ -378,7 +763,7 @@
                 }
               }
             },
-            "description": "Forbidden"
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
           },
           "409": {
             "content": {
@@ -389,8 +774,27 @@
               }
             },
             "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/retries/{identifier}/run": {
@@ -421,6 +825,16 @@
             },
             "description": "Accepted"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
           "403": {
             "content": {
               "application/json": {
@@ -429,7 +843,7 @@
                 }
               }
             },
-            "description": "Forbidden"
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
           },
           "404": {
             "content": {
@@ -451,6 +865,16 @@
             },
             "description": "Conflict"
           },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
           "503": {
             "content": {
               "application/json": {
@@ -461,7 +885,16 @@
             },
             "description": "Service Unavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/runs": {
@@ -577,6 +1010,26 @@
             },
             "description": "Bad Request"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+          },
           "503": {
             "content": {
               "application/json": {
@@ -587,7 +1040,16 @@
             },
             "description": "Service Unavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/runs/issues": {
@@ -671,6 +1133,26 @@
             },
             "description": "Bad Request"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+          },
           "503": {
             "content": {
               "application/json": {
@@ -681,7 +1163,16 @@
             },
             "description": "Service Unavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/runs/{dispatch_id}/events": {
@@ -712,6 +1203,26 @@
             },
             "description": "OK"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+          },
           "404": {
             "content": {
               "application/json": {
@@ -732,7 +1243,672 @@
             },
             "description": "Service Unavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {}
+        ]
+      }
+    },
+    "/api/v1/service-accounts": {
+      "get": {
+        "tags": [
+          "Service accounts"
+        ],
+        "summary": "List service accounts",
+        "description": "Returns every service account, disabled ones included, ordered by name without regard to letter case. `role` is `null` for an account that holds none. `last_used_at` is the latest use of any of its tokens, and `null` until the first use.",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceAccountsResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Service accounts"
+        ],
+        "summary": "Create a service account",
+        "description": "Creates an account with a role for a script, a CI job, or a tool. Issue a token to let it use the API. A name has 1 to 254 characters from `A-Z`, `a-z`, `0-9`, and `._@+-`, starts with a letter or a digit, and is not `host`, `network`, `sortie`, or `system`. `409` means that the name is taken: letter case does not distinguish names, and a disabled service account keeps its name. It also means that `role` is `admin` while no administrator exists yet, which only a setup link changes.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateServiceAccountRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceAccountResponse"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/service-accounts/{id}/disable": {
+      "post": {
+        "tags": [
+          "Service accounts"
+        ],
+        "summary": "Disable a service account",
+        "description": "Disables the account for good, so none of its tokens works anymore. Disabling a disabled account changes nothing. `409` means that the account is the only administrator. `{id}` is the `id` of an account from `GET /api/v1/service-accounts`.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/service-accounts/{id}/role": {
+      "post": {
+        "tags": [
+          "Service accounts"
+        ],
+        "summary": "Change a service account's role",
+        "description": "Gives the account the role named in `role`, which applies to its tokens from their next request. `409` means that the account is disabled, that the change would leave no administrator, or that `role` is `admin` while no administrator exists yet. `{id}` is the `id` of an account from `GET /api/v1/service-accounts`.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeRoleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/service-accounts/{id}/tokens": {
+      "get": {
+        "tags": [
+          "Service accounts"
+        ],
+        "summary": "List API tokens",
+        "description": "Returns every token of the account, revoked and expired ones included, ordered by name without regard to letter case. It never returns a token itself. `role` is the most the token may do, `null` without such a limit. `{id}` is the `id` of an account from `GET /api/v1/service-accounts`.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiTokensResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Service accounts"
+        ],
+        "summary": "Issue an API token",
+        "description": "Issues a token for the account. `token` in the answer is served only this once, so store it now. `name` is required and follows the rule for account names, and two tokens may share one. With `role`, the token gets the lower of that role and the role of the account. Without `role`, it gets the role of the account. `expires_at` is an RFC 3339 time in the future, such as `2027-06-30T00:00:00Z`. Without it, the token does not expire. An empty string is refused, so leave out a member you do not need. `409` means that the account is disabled. `{id}` is the `id` of an account from `GET /api/v1/service-accounts`.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IssueAPITokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssuedAPITokenResponse"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/service-accounts/{id}/tokens/{token_id}/revoke": {
+      "post": {
+        "tags": [
+          "Service accounts"
+        ],
+        "summary": "Revoke an API token",
+        "description": "Revokes the token, which is refused from its next request on. Revoking a revoked token changes nothing. `{id}` is the `id` of an account from `GET /api/v1/service-accounts`. `{token_id}` is the `id` of a token from `GET /api/v1/service-accounts/{id}/tokens`, never the token itself, because a proxy in front of Sortie may keep the path of a request.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "token_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
       }
     },
     "/api/v1/state": {
@@ -741,7 +1917,7 @@
           "State"
         ],
         "summary": "System state",
-        "description": "Returns a snapshot of the orchestrator. It lists running sessions, the retry queue, issues that are parked, out of budget, waiting on a pull request reaction or between stages, and what needs a person, along with totals, rate limits, the workflow configuration in effect and the health of Sortie's own checks.",
+        "description": "Returns a snapshot of the orchestrator. It lists running sessions, the retry queue, issues that are parked, out of budget, waiting on a pull request reaction or between stages, and what needs a person, along with totals, rate limits, the workflow configuration in effect and the health of Sortie's own checks.\n\n`caller` says who asks: `role` is the role this request holds, and `user_name` is `null` unless the caller is a signed-in user. While authentication is off, `sign_in_remedy` says how the host turns it on, and it is `null` otherwise. With `setup_link`, run `sortie admin setup-link`. With `auth_on`, run `sortie admin auth on`. With `setup_file`, complete setup with the token in the setup file. With `stopped_setup_link` and `stopped_auth_on`, stop Sortie first and then run `sortie admin setup-link` or `sortie admin auth on`. `exposure` is `null` unless Sortie serves callers without a credential and listens beyond loopback, has a configured host name, or has served a host name that is not listed. `unlisted_hosts` holds those unlisted names. `503` with the code `authentication_unavailable` also means that Sortie could not read the name of the caller.",
         "responses": {
           "200": {
             "content": {
@@ -752,8 +1928,47 @@
               }
             },
             "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/stats": {
@@ -816,6 +2031,26 @@
             },
             "description": "Bad Request"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+          },
           "503": {
             "content": {
               "application/json": {
@@ -826,7 +2061,16 @@
             },
             "description": "Service Unavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {}
+        ]
       }
     },
     "/api/v1/stats/span": {
@@ -876,6 +2120,26 @@
             },
             "description": "Bad Request"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+          },
           "503": {
             "content": {
               "application/json": {
@@ -886,7 +2150,564 @@
             },
             "description": "Service Unavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {}
+        ]
+      }
+    },
+    "/api/v1/users": {
+      "get": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "List users",
+        "description": "Returns every user, disabled ones included, ordered by name without regard to letter case. `role` is `null` for a user who holds none.",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsersResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Create a user",
+        "description": "Creates a user with a role and no password. Issue an invite link to let the person set one. A name has 1 to 254 characters from `A-Z`, `a-z`, `0-9`, and `._@+-`, starts with a letter or a digit, and is not `host`, `network`, `sortie`, or `system`. `409` means that the name is taken: letter case does not distinguish names, and a disabled user keeps its name. It also means that `role` is `admin` while no administrator exists yet, which only a setup link changes.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateUserRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserResponse"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users/{id}/disable": {
+      "post": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Disable a user",
+        "description": "Disables the user for good and ends the user's sessions and links. Disabling a disabled user changes nothing. `409` means that the user is the only administrator. `{id}` is the `id` of a user from `GET /api/v1/users`.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users/{id}/invite": {
+      "post": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Issue an invite link",
+        "description": "Returns a link with which the user sets a password. The link works once, expires after 24 hours, and replaces the unused link of that user. Sortie does not send it. `409` means that the user is disabled. `link` starts with the scheme and host of `server.public_url`. Without that setting it is a path on the address people use to reach Sortie. `{id}` is the `id` of a user from `GET /api/v1/users`.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkResponse"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users/{id}/reset": {
+      "post": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Issue a password reset link",
+        "description": "Returns a link with which the user sets a new password, even while failed sign-ins make the user wait. The old password and the open sessions last until the link is used. The link works once, expires after 24 hours, and replaces the unused link of that user. Sortie does not send it. `409` means that the user is disabled. `link` starts with the scheme and host of `server.public_url`. Without that setting it is a path on the address people use to reach Sortie. `{id}` is the `id` of a user from `GET /api/v1/users`.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkResponse"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/users/{id}/role": {
+      "post": {
+        "tags": [
+          "Users"
+        ],
+        "summary": "Change a user's role",
+        "description": "Gives the user the role named in `role`, which applies from the user's next request. `409` means that the user is disabled, that the change would leave no administrator, or that `role` is `admin` while no administrator exists yet. `{id}` is the `id` of a user from `GET /api/v1/users`.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeRoleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ]
       }
     },
     "/api/v1/{identifier}": {
@@ -917,6 +2738,26 @@
             },
             "description": "OK"
           },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it."
+          },
           "404": {
             "content": {
               "application/json": {
@@ -937,7 +2778,16 @@
             },
             "description": "Service Unavailable"
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {}
+        ]
       }
     },
     "/livez": {
@@ -1219,6 +3069,87 @@
         "required": [
           "reported_at",
           "windows"
+        ],
+        "type": "object"
+      },
+      "ApiTokenResponse": {
+        "properties": {
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "role": {
+            "anyOf": [
+              {
+                "enum": [
+                  "viewer",
+                  "operator",
+                  "admin"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "role",
+          "expires_at",
+          "last_used_at",
+          "revoked_at"
+        ],
+        "type": "object"
+      },
+      "ApiTokensResponse": {
+        "properties": {
+          "tokens": {
+            "items": {
+              "$ref": "#/components/schemas/ApiTokenResponse"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "tokens"
         ],
         "type": "object"
       },
@@ -1584,6 +3515,33 @@
         ],
         "type": "object"
       },
+      "CallerResponse": {
+        "properties": {
+          "role": {
+            "enum": [
+              "viewer",
+              "operator",
+              "admin"
+            ],
+            "type": "string"
+          },
+          "user_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "user_name",
+          "role"
+        ],
+        "type": "object"
+      },
       "ChainGroup": {
         "properties": {
           "agent_priced_usd": {
@@ -1741,6 +3699,22 @@
         ],
         "type": "object"
       },
+      "ChangeRoleRequest": {
+        "properties": {
+          "role": {
+            "enum": [
+              "viewer",
+              "operator",
+              "admin"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "role"
+        ],
+        "type": "object"
+      },
       "CheckNowResponse": {
         "properties": {
           "display_identifier": {
@@ -1854,6 +3828,46 @@
         ],
         "type": "object"
       },
+      "CreateServiceAccountRequest": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "viewer",
+              "operator",
+              "admin"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "role"
+        ],
+        "type": "object"
+      },
+      "CreateUserRequest": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "viewer",
+              "operator",
+              "admin"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "role"
+        ],
+        "type": "object"
+      },
       "Duration": {
         "properties": {
           "mean": {
@@ -1905,6 +3919,16 @@
           },
           "message": {
             "type": "string"
+          },
+          "setup": {
+            "enum": [
+              "command",
+              "file"
+            ],
+            "type": "string"
+          },
+          "user_name": {
+            "type": "string"
           }
         },
         "required": [
@@ -1921,6 +3945,38 @@
         },
         "required": [
           "error"
+        ],
+        "type": "object"
+      },
+      "ExchangeRequest": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "password"
+        ],
+        "type": "object"
+      },
+      "ExposureResponse": {
+        "properties": {
+          "unlisted_hosts": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "unlisted_hosts"
         ],
         "type": "object"
       },
@@ -2573,6 +4629,28 @@
         ],
         "type": "object"
       },
+      "IssueAPITokenRequest": {
+        "properties": {
+          "expires_at": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "viewer",
+              "operator",
+              "admin"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "IssueDetailResponse": {
         "properties": {
           "attempts": {
@@ -3007,6 +5085,77 @@
         "required": [],
         "type": "object"
       },
+      "IssuedAPITokenResponse": {
+        "properties": {
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "role": {
+            "anyOf": [
+              {
+                "enum": [
+                  "viewer",
+                  "operator",
+                  "admin"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "token": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "role",
+          "expires_at",
+          "last_used_at",
+          "revoked_at",
+          "token"
+        ],
+        "type": "object"
+      },
       "KindCosts": {
         "properties": {
           "cache_read_usd": {
@@ -3052,6 +5201,22 @@
         "required": [
           "chain",
           "rule"
+        ],
+        "type": "object"
+      },
+      "LinkResponse": {
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "link": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "link",
+          "expires_at"
         ],
         "type": "object"
       },
@@ -5223,6 +7388,67 @@
         ],
         "type": "object"
       },
+      "ServiceAccountResponse": {
+        "properties": {
+          "disabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "enum": [
+                  "viewer",
+                  "operator",
+                  "admin"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "role",
+          "disabled",
+          "last_used_at"
+        ],
+        "type": "object"
+      },
+      "ServiceAccountsResponse": {
+        "properties": {
+          "service_accounts": {
+            "items": {
+              "$ref": "#/components/schemas/ServiceAccountResponse"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "service_accounts"
+        ],
+        "type": "object"
+      },
       "ShapeAgent": {
         "properties": {
           "kind": {
@@ -5800,6 +8026,21 @@
         "required": [
           "ssh_hosts",
           "max_concurrent_agents_per_host"
+        ],
+        "type": "object"
+      },
+      "SignInRequest": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "password"
         ],
         "type": "object"
       },
@@ -6558,6 +8799,9 @@
               }
             ]
           },
+          "caller": {
+            "$ref": "#/components/schemas/CallerResponse"
+          },
           "config": {
             "$ref": "#/components/schemas/ConfigResponse"
           },
@@ -6566,6 +8810,16 @@
           },
           "counts": {
             "$ref": "#/components/schemas/StateCounts"
+          },
+          "exposure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExposureResponse"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "generated_at": {
             "format": "date-time",
@@ -6645,6 +8899,23 @@
               }
             ]
           },
+          "sign_in_remedy": {
+            "anyOf": [
+              {
+                "enum": [
+                  "setup_link",
+                  "auth_on",
+                  "setup_file",
+                  "stopped_setup_link",
+                  "stopped_auth_on"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "spend_ceiling": {
             "$ref": "#/components/schemas/SpendCeilingResponse"
           },
@@ -6678,7 +8949,10 @@
           "held",
           "attention",
           "agent_totals",
-          "rate_limits"
+          "rate_limits",
+          "caller",
+          "exposure",
+          "sign_in_remedy"
         ],
         "type": "object"
       },
@@ -7271,6 +9545,55 @@
         ],
         "type": "object"
       },
+      "UserResponse": {
+        "properties": {
+          "disabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "enum": [
+                  "viewer",
+                  "operator",
+                  "admin"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "role",
+          "disabled"
+        ],
+        "type": "object"
+      },
+      "UsersResponse": {
+        "properties": {
+          "users": {
+            "items": {
+              "$ref": "#/components/schemas/UserResponse"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "users"
+        ],
+        "type": "object"
+      },
       "VendorAmountResponse": {
         "properties": {
           "amount": {
@@ -7377,6 +9700,19 @@
         ],
         "type": "object"
       }
+    },
+    "securitySchemes": {
+      "bearerAuth": {
+        "description": "An API token.",
+        "scheme": "bearer",
+        "type": "http"
+      },
+      "sessionCookie": {
+        "description": "The cookie that sign-in and the link exchange set. The number in its name is the port of the address you open, so the name shown here fits the default address. An address without a port counts as port 80, or 443 when the cookie is `Secure`. Over HTTPS the name starts with `__Host-` and the cookie is `Secure`. Over plain HTTP the name has no prefix and the cookie is not `Secure`, which Sortie accepts only for `localhost`, a loopback IP address, or with `server.allow_insecure_transport: true`. HTTPS means TLS to Sortie, but what a proxy listed in `server.trusted_proxies` reports about the scheme of its client counts first.\n\nA state-changing request with the cookie needs a `Sec-Fetch-Site` or an `Origin` header, except sign-in and the link exchange. Without both, Sortie refuses it with the `code` `origin_required`.\n\nA session ends 12 hours after the last request that extended it (up to 5 minutes sooner), 7 days after it starts, on sign-out, or when its user is disabled or sets a new password. A request with the header `Sortie-Automatic` does not extend it, and neither does `GET /api/v1/events`.",
+        "in": "cookie",
+        "name": "sortie_session_7678",
+        "type": "apiKey"
+      }
     }
   },
   "tags": [
@@ -7391,6 +9727,15 @@
     },
     {
       "name": "Operator actions"
+    },
+    {
+      "name": "Sign-in"
+    },
+    {
+      "name": "Users"
+    },
+    {
+      "name": "Service accounts"
     },
     {
       "name": "Health probes"

@@ -7,7 +7,6 @@ import (
 	"io"
 	"log/slog"
 	"net/url"
-	"strings"
 
 	"github.com/sortie-ai/sortie/internal/domain"
 	"github.com/sortie-ai/sortie/internal/httpkit"
@@ -48,16 +47,15 @@ type checkRunApp struct {
 // Checks API. Safe for concurrent use.
 type GitHubCIProvider struct {
 	client      *httpkit.Client
-	owner       string
-	repo        string
 	maxLogLines int
 }
 
 // NewGitHubCIProvider creates a [GitHubCIProvider] from primitives and
 // the GitHub adapter pass-through config. maxLogLines controls the
 // maximum number of log lines in the excerpt returned for failing checks
-// (0 disables log fetching). Required adapter config keys: "api_key",
-// "project" (owner/repo format). Optional: "endpoint" (defaults to
+// (0 disables log fetching). Required adapter config key: "api_key".
+// Any "project" key is ignored, because every read names its repository.
+// Optional: "endpoint" (defaults to
 // https://api.github.com; a value that does not parse as an absolute
 // http or https URL with a host returns a [*domain.CIError] of kind
 // [domain.ErrCIPayload]), "user_agent".
@@ -70,25 +68,6 @@ func NewGitHubCIProvider(maxLogLines int, adapterConfig map[string]any) (domain.
 		return nil, &domain.CIError{
 			Kind:    domain.ErrCIAuth,
 			Message: "missing required config key: api_key",
-		}
-	}
-
-	project, fault := typeutil.StringField(adapterConfig, "project")
-	if fault != nil {
-		return nil, &domain.CIError{Kind: domain.ErrCIPayload, Message: fault.Error()}
-	}
-	if project == "" {
-		return nil, &domain.CIError{
-			Kind:    domain.ErrCIPayload,
-			Message: "missing required config key: project",
-		}
-	}
-
-	owner, repo, ok := strings.Cut(project, "/")
-	if !ok || owner == "" || repo == "" || strings.Contains(repo, "/") {
-		return nil, &domain.CIError{
-			Kind:    domain.ErrCIPayload,
-			Message: "project must be in owner/repo format",
 		}
 	}
 
@@ -114,8 +93,6 @@ func NewGitHubCIProvider(maxLogLines int, adapterConfig map[string]any) (domain.
 
 	return &GitHubCIProvider{
 		client:      newGitHubClient(endpoint, apiKey, userAgent),
-		owner:       owner,
-		repo:        repo,
 		maxLogLines: maxLogLines,
 	}, nil
 }
@@ -127,8 +104,8 @@ func NewGitHubCIProvider(maxLogLines int, adapterConfig map[string]any) (domain.
 // positive. The excerpt holds the output of the step that failed, or the
 // end of the job log when that step cannot be located, and opens with a
 // note line saying which.
-func (p *GitHubCIProvider) FetchCIStatus(ctx context.Context, ref string) (domain.CIResult, error) {
-	raw, err := p.fetchAllCheckRuns(ctx, ref)
+func (p *GitHubCIProvider) FetchCIStatus(ctx context.Context, owner, repo, ref string) (domain.CIResult, error) {
+	raw, err := p.fetchAllCheckRuns(ctx, owner, repo, ref)
 	if err != nil {
 		return domain.CIResult{}, scmcore.ToCIError(fmt.Errorf("fetching checks for ref %q: %w", ref, err))
 	}
@@ -151,7 +128,7 @@ func (p *GitHubCIProvider) FetchCIStatus(ctx context.Context, ref string) (domai
 		for _, gh := range raw {
 			if scmcore.IsFailingConclusion(mapCheckConclusion(gh.Conclusion)) {
 				if gh.App != nil && gh.App.Slug == "github-actions" {
-					logExcerpt = p.fetchLogExcerpt(ctx, gh)
+					logExcerpt = p.fetchLogExcerpt(ctx, owner, repo, gh)
 					break
 				}
 			}
@@ -167,8 +144,8 @@ func (p *GitHubCIProvider) FetchCIStatus(ctx context.Context, ref string) (domai
 	}, nil
 }
 
-func (p *GitHubCIProvider) fetchAllCheckRuns(ctx context.Context, ref string) ([]githubCheckRun, error) {
-	path := fmt.Sprintf("/repos/%s/%s/commits/%s/check-runs", p.owner, p.repo, url.PathEscape(ref))
+func (p *GitHubCIProvider) fetchAllCheckRuns(ctx context.Context, owner, repo, ref string) ([]githubCheckRun, error) {
+	path := fmt.Sprintf("/repos/%s/%s/commits/%s/check-runs", url.PathEscape(owner), url.PathEscape(repo), url.PathEscape(ref))
 	params := url.Values{"per_page": {"100"}}
 
 	paginator := httpkit.NewLinkPaginator(p.client, path, params, func(body []byte) ([]githubCheckRun, error) {
@@ -193,7 +170,7 @@ func (p *GitHubCIProvider) fetchAllCheckRuns(ctx context.Context, ref string) ([
 	return paginator.All(ctx)
 }
 
-func (p *GitHubCIProvider) fetchLogExcerpt(ctx context.Context, failing githubCheckRun) string {
+func (p *GitHubCIProvider) fetchLogExcerpt(ctx context.Context, owner, repo string, failing githubCheckRun) string {
 	if p.maxLogLines <= 0 {
 		return ""
 	}
@@ -204,7 +181,7 @@ func (p *GitHubCIProvider) fetchLogExcerpt(ctx context.Context, failing githubCh
 
 	// GitHub Actions creates check runs 1:1 with workflow jobs, so the
 	// check run ID doubles as the job ID for the Actions endpoints.
-	selected, reason := p.locateFailingStep(ctx, failing.ID)
+	selected, reason := p.locateFailingStep(ctx, owner, repo, failing.ID)
 
 	builder := cilog.NewBuilder(p.maxLogLines)
 	scanner := newStepLogScanner(selected, builder)
@@ -213,7 +190,7 @@ func (p *GitHubCIProvider) fetchLogExcerpt(ctx context.Context, failing githubCh
 		complete bool
 		scanErr  error
 	)
-	path := fmt.Sprintf("/repos/%s/%s/actions/jobs/%d/logs", p.owner, p.repo, failing.ID)
+	path := fmt.Sprintf("/repos/%s/%s/actions/jobs/%d/logs", url.PathEscape(owner), url.PathEscape(repo), failing.ID)
 	err := p.client.GetStream(ctx, path, func(body io.Reader) error {
 		complete, scanErr = cilog.Scan(body, scanner.line)
 		return nil
@@ -252,8 +229,8 @@ func (p *GitHubCIProvider) fetchLogExcerpt(ctx context.Context, failing githubCh
 // anchored on. It returns nil and the reason when there is none; a failure to
 // read the job object degrades the excerpt to the job tail rather than
 // failing the check.
-func (p *GitHubCIProvider) locateFailingStep(ctx context.Context, jobID int64) (*failingStep, string) {
-	steps, err := p.fetchJobSteps(ctx, jobID)
+func (p *GitHubCIProvider) locateFailingStep(ctx context.Context, owner, repo string, jobID int64) (*failingStep, string) {
+	steps, err := p.fetchJobSteps(ctx, owner, repo, jobID)
 	if err != nil {
 		slog.WarnContext(ctx, "failed to fetch job steps for log excerpt",
 			slog.Int64("job_id", jobID),

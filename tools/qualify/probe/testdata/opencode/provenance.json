@@ -1,64 +1,64 @@
 {
   "schema_version": 1,
-  "observed_at": "2026-11-03T12:45:28Z",
-  "profile_digest": "3ede34acc4acd008dbcf4ca2ce80354155e4c5be8d23fcada0c476da793ad607",
-  "collector_digest": "cd6d25465670bf74bd68ecbf39bed3d250c8bda67d6214e3a0d63dc6b23ce4d5",
+  "observed_at": "2026-12-28T19:38:08Z",
+  "profile_digest": "39743adc216c71b659ac444d557b576444244f5a2b839ad04e1bd7b77574168a",
+  "collector_digest": "c01a209d78d21a1c836c85feadc0f9d573c20e7a2cc7be210c745319d458c8d6",
   "evidence_file": "evidence.jsonl",
-  "evidence_digest": "6b780f33691d7feeb2f60aa6dc06cf8d13b3550a85377d6d143347889d0400a1",
-  "requested_model": "google/gemini-3.5-flash",
+  "evidence_digest": "25aa594c89ad9ada02a5a4a0fb94ccd52e2fd852dc050f0497713d68aa8387e2",
+  "requested_model": "google/gemini-3.6-flash",
   "protocol_version": 1,
   "session_agents": {
-    "ses_e5e8b873fffeDlCbrYuHtcK2mj": {
+    "ses_d41d4b23bffeE0ozEgJg5WrLEY": {
       "name": "OpenCode",
-      "version": "2.2.5"
+      "version": "2.6.7"
     },
-    "ses_e5e8baf87ffeFkyhVT4pTb5B8d": {
+    "ses_d41d4d519ffe10a7xLNbrMjSfz": {
       "name": "OpenCode",
-      "version": "2.2.5"
+      "version": "2.6.7"
     },
-    "ses_e5e8bbd69ffeCzrl91bgxI6TEP": {
+    "ses_d41d4e20cffe5uGvcQE1YN7d8o": {
       "name": "OpenCode",
-      "version": "2.2.5"
+      "version": "2.6.7"
     },
-    "ses_e5e8d26d1ffeQedq5fqw049zB0": {
+    "ses_d41d5f02bffemLo5MSxml5FcNg": {
       "name": "OpenCode",
-      "version": "2.2.5"
+      "version": "2.6.7"
     },
-    "ses_e5e8d4e98ffeYjT60j4AL560MW": {
+    "ses_d41d604afffeaLoYfmXAEjCerW": {
       "name": "OpenCode",
-      "version": "2.2.5"
+      "version": "2.6.7"
     },
-    "ses_e5e8d7b08ffe78Vl4a566vKzY2": {
+    "ses_d41d6330cffeMMvJH1SDADeLe7": {
       "name": "OpenCode",
-      "version": "2.2.5"
+      "version": "2.6.7"
     },
-    "ses_e5e8d8941ffef4HSqFRKAmsE4d": {
+    "ses_d41d63b57ffeUmq31iyUtW5veb": {
       "name": "OpenCode",
-      "version": "2.2.5"
+      "version": "2.6.7"
     },
-    "ses_e5e8d9ccbffezbZPdURZ8il3LP": {
+    "ses_d41d64aa1ffe39kK1lwhAqyhFT": {
       "name": "OpenCode",
-      "version": "2.2.5"
+      "version": "2.6.7"
     },
-    "ses_e5e8dadafffeXPTMj3H7v6Ei7y": {
+    "ses_d41d658eaffeI6RUDazC5x1f2n": {
       "name": "OpenCode",
-      "version": "2.2.5"
+      "version": "2.6.7"
     },
-    "ses_e5e8de4a9ffeFmI3Jaq3kCmWfe": {
+    "ses_d41d66ccfffeSjEQB5ifLKuqEw": {
       "name": "OpenCode",
-      "version": "2.2.5"
+      "version": "2.6.7"
     },
-    "ses_e5e8dfab6ffeCUpyQOkJAu4o9I": {
+    "ses_d41d674cfffeZZU7XQvYR7jt2h": {
       "name": "OpenCode",
-      "version": "2.2.5"
+      "version": "2.6.7"
     },
-    "ses_e5e8e0c04ffeoTNB30G0edBL8p": {
+    "ses_d41d6832effeogAaU6r3GIhCSJ": {
       "name": "OpenCode",
-      "version": "2.2.5"
+      "version": "2.6.7"
     },
-    "ses_e5e8e899bffeVfwJvmZ0pgfvpd": {
+    "ses_d41d6f820ffedznareLKViVtUx": {
       "name": "OpenCode",
-      "version": "2.2.5"
+      "version": "2.6.7"
     }
   },
   "credential_mode": {}

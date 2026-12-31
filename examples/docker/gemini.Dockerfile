@@ -17,6 +17,9 @@ COPY --from=sortie /usr/bin/sortie /usr/bin/sortie
 USER sortie
 WORKDIR /home/sortie
 
+# A new named volume takes the owner of the directory it is mounted on, else root.
+RUN mkdir /home/sortie/data
+
 # Resuming a session fails unless the settings record an auth type;
 # GEMINI_API_KEY alone records none.
 RUN mkdir .gemini && \

@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/sortie-ai/sortie/internal/agent/mcpconfig"
-	"github.com/sortie-ai/sortie/internal/agent/sshutil"
 	"github.com/sortie-ai/sortie/internal/domain"
 	"github.com/sortie-ai/sortie/internal/registry"
 )
@@ -79,13 +78,6 @@ func TestAssertMCPInjection_ServerRules(t *testing.T) {
 		{name: "toml, header and env by reference", dialect: registry.MCPDialectMCPServersTOML, surface: codexSurface()},
 		{name: "acp, header literal on the wire", dialect: registry.MCPDialectACPSession, surface: MCPLaunchSurface{Wire: []string{acpBody}}},
 		{name: "always-load json, derived file", dialect: registry.MCPDialectMCPServersJSONAlwaysLoad, surface: derivedArgs(derived)},
-		{
-			name:    "member json, header by reference",
-			dialect: registry.MCPDialectMCPMemberJSON,
-			surface: MCPLaunchSurface{
-				Env: []string{headerCarrier, envCarrier, `OPENCODE_CONFIG_CONTENT={"mcp":{"sortie-tools":{"command":["/usr/bin/sortie","mcp-server"]},"operator-http":{"url":"https://ops.example/mcp","headers":{"Authorization":"{env:SORTIE_MCP_HEADER_1}"}},"operator-stdio":{"command":["/usr/bin/ops"],"environment":{"OPS_TOKEN":"seeded-env-value"}}}}`},
-			},
-		},
 		{
 			name:       "none, the surface carries the path",
 			dialect:    registry.MCPDialectNone,
@@ -290,48 +282,6 @@ func TestAssertRemoteMCPSurface(t *testing.T) {
 			}
 			if !slices.ContainsFunc(reporter.messages, func(msg string) bool { return strings.Contains(msg, tt.wantSubstr) }) {
 				t.Errorf("assertRemoteMCPSurface(%s) errors = %v, want one containing %q", tt.name, reporter.messages, tt.wantSubstr)
-			}
-		})
-	}
-}
-
-func TestAssertForwardRenderingsFit(t *testing.T) {
-	t.Parallel()
-
-	renderBy := func(extra func(sshutil.ForwardOutcome) []string) func(sshutil.ForwardOutcome) sshutil.LatePreamble {
-		return func(outcome sshutil.ForwardOutcome) sshutil.LatePreamble {
-			late := sshutil.LatePreamble{Args: []string{"--mcp-config", "{}"}}
-			if outcome.Status == sshutil.ForwardAllocated {
-				late.Args = append(late.Args, fmt.Sprintf("http://127.0.0.1:%d/mcp", outcome.RemotePort))
-			}
-			late.Args = append(late.Args, extra(outcome)...)
-			return late
-		}
-	}
-	none := func(sshutil.ForwardOutcome) []string { return nil }
-
-	tests := []struct {
-		name    string
-		render  func(sshutil.ForwardOutcome) sshutil.LatePreamble
-		wantErr bool
-	}{
-		{"every class fits", renderBy(none), false},
-		{"refused is wider than allocated", renderBy(func(outcome sshutil.ForwardOutcome) []string {
-			if outcome.Status == sshutil.ForwardRefused {
-				return []string{"a note that only a refused outcome renders"}
-			}
-			return nil
-		}), true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			reporter := &mcpFakeReporter{}
-			assertForwardRenderingsFit(reporter, &sshutil.ReverseForward{HostPort: 41001, Render: tt.render})
-
-			if got := len(reporter.errors) != 0; got != tt.wantErr {
-				t.Errorf("assertForwardRenderingsFit(%s) failed = %t (%v), want %t", tt.name, got, reporter.messages, tt.wantErr)
 			}
 		})
 	}

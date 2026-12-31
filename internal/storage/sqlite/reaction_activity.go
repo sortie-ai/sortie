@@ -137,16 +137,9 @@ func (s *Store) PassActivities(ctx context.Context, passes []storage.PassRef) (m
 // reactionActivityTrackedSince returns the time the migration creating
 // reaction_activity was applied, in whole seconds.
 func (s *Store) reactionActivityTrackedSince(ctx context.Context) (time.Time, error) {
-	var appliedAt string
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT applied_at FROM schema_migrations WHERE version = ?`,
-		reactionActivityMigration,
-	).Scan(&appliedAt); err != nil {
-		return time.Time{}, fmt.Errorf("read reaction activity start: %w", err)
-	}
-	t, err := time.Parse(time.RFC3339, appliedAt)
+	t, err := s.migrationAppliedAt(ctx, reactionActivityMigration)
 	if err != nil {
-		return time.Time{}, fmt.Errorf("parse reaction activity start %q: %w", appliedAt, err)
+		return time.Time{}, fmt.Errorf("read reaction activity start: %w", err)
 	}
 	return t, nil
 }

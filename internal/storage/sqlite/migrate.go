@@ -1,8 +1,10 @@
 package sqlite
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -10,8 +12,9 @@ import (
 )
 
 // Migrate applies all pending schema migrations in order. It creates the
-// schema_migrations tracking table if it does not exist. Each migration runs
-// inside its own transaction for atomicity. Already-applied migrations are
+// schema_migrations tracking table if it does not exist. A store with no
+// applied migration takes all of them in one transaction, and any other store
+// runs each pending migration in its own. Already-applied migrations are
 // skipped, making Migrate safe to call on every startup. Migrate must be
 // called before any other [Store] operations.
 func (s *Store) Migrate(ctx context.Context) error {
@@ -43,13 +46,44 @@ func (s *Store) Migrate(ctx context.Context) error {
 		}
 	}
 
+	if len(applied) == 0 {
+		return s.applyMigrations(ctx, migrations...)
+	}
 	for _, m := range migrations {
 		if _, ok := applied[m.Version]; ok {
 			continue
 		}
-		if err := s.applyMigration(ctx, m); err != nil {
+		if err := s.applyMigrations(ctx, m); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// ErrNewerSchema reports a store with a migration that this binary does not
+// know.
+var ErrNewerSchema = errors.New("the database was written by a newer release")
+
+// CheckSchema returns nil only when the store has applied exactly the
+// migrations this binary carries, and [ErrNewerSchema] when it has others. It
+// writes nothing.
+func (s *Store) CheckSchema(ctx context.Context) error {
+	applied, err := s.appliedVersions(ctx)
+	if err != nil {
+		return fmt.Errorf("check schema: %w", err)
+	}
+	missing := 0
+	for _, m := range migrations {
+		if _, ok := applied[m.Version]; !ok {
+			missing = cmp.Or(missing, m.Version)
+		}
+		delete(applied, m.Version)
+	}
+	if len(applied) > 0 {
+		return fmt.Errorf("check schema: %w", ErrNewerSchema)
+	}
+	if missing != 0 {
+		return fmt.Errorf("check schema: database lacks migration %d", missing)
 	}
 	return nil
 }
@@ -75,29 +109,55 @@ func (s *Store) appliedVersions(ctx context.Context) (map[int]struct{}, error) {
 	return applied, nil
 }
 
-func (s *Store) applyMigration(ctx context.Context, m Migration) error {
+// applyMigrations runs the statements of every migration in list and then
+// records their versions, all in one transaction. The versions come last
+// because the identity migration reads a recorded version as proof that an
+// earlier release created the store.
+func (s *Store) applyMigrations(ctx context.Context, list ...Migration) error {
+	first, last := list[0].Version, list[len(list)-1].Version
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("begin migration %d (%s): %w", m.Version, m.Description, err)
+		return fmt.Errorf("begin migrations %d to %d: %w", first, last, err)
 	}
-	// Rollback is a no-op after successful Commit.
 	defer tx.Rollback() //nolint:errcheck // rollback on error path; no-op after commit
 
-	if err := execStatements(ctx, tx, m.SQL); err != nil {
-		return fmt.Errorf("execute migration %d (%s): %w", m.Version, m.Description, err)
+	for _, m := range list {
+		if err := execStatements(ctx, tx, m.SQL); err != nil {
+			return fmt.Errorf("execute migration %d (%s): %w", m.Version, m.Description, err)
+		}
 	}
 
-	if _, err := tx.ExecContext(ctx,
-		"INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
-		m.Version, time.Now().UTC().Format(time.RFC3339),
-	); err != nil {
-		return fmt.Errorf("record migration %d (%s): %w", m.Version, m.Description, err)
+	for _, m := range list {
+		if _, err := tx.ExecContext(ctx,
+			"INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
+			m.Version, time.Now().UTC().Format(time.RFC3339),
+		); err != nil {
+			return fmt.Errorf("record migration %d (%s): %w", m.Version, m.Description, err)
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit migration %d (%s): %w", m.Version, m.Description, err)
+		return fmt.Errorf("commit migrations %d to %d: %w", first, last, err)
 	}
 	return nil
+}
+
+// migrationAppliedAt returns when the migration of the given version was
+// applied, in whole seconds. A version that was never applied is an error.
+func (s *Store) migrationAppliedAt(ctx context.Context, version int) (time.Time, error) {
+	var appliedAt string
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT applied_at FROM schema_migrations WHERE version = ?`,
+		version,
+	).Scan(&appliedAt); err != nil {
+		return time.Time{}, fmt.Errorf("query applied_at of migration %d: %w", version, err)
+	}
+	t, err := time.Parse(time.RFC3339, appliedAt)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("parse applied_at %q of migration %d: %w", appliedAt, version, err)
+	}
+	return t, nil
 }
 
 // execStatements splits a multi-statement SQL string on semicolons and

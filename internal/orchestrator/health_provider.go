@@ -30,8 +30,8 @@ func observeRead(ctx context.Context, rec *healthRecord, err error) {
 // a method added to [domain.SCMAdapter] fails to compile until it is
 // classified here. An optional interface the orchestrator asserts on its
 // adapter MUST be forwarded by the wrapper as well; otherwise the assertion
-// fails silently and the auto-merge preflight retry passes without
-// checking the token.
+// fails silently: the auto-merge preflight retry passes without checking
+// the token, and no outdated review comment reaches a run.
 func observeSCM(inner domain.SCMAdapter, rec *healthRecord) domain.SCMAdapter {
 	base := observedSCM{inner: inner, rec: rec}
 	if verifier, ok := inner.(AutoMergeScopeVerifier); ok {
@@ -50,6 +50,8 @@ type observedSCM struct {
 	rec   *healthRecord
 }
 
+var _ domain.OutdatedCommentFactsReader = observedSCM{}
+
 func (a observedSCM) FetchPendingReviews(ctx context.Context, prNumber int, owner, repo string) ([]domain.ReviewComment, error) {
 	comments, err := a.inner.FetchPendingReviews(ctx, prNumber, owner, repo)
 	observeRead(ctx, a.rec, err)
@@ -60,6 +62,16 @@ func (a observedSCM) FetchBotReviewComments(ctx context.Context, prNumber int, o
 	comments, err := a.inner.FetchBotReviewComments(ctx, prNumber, owner, repo, botUsernames)
 	observeRead(ctx, a.rec, err)
 	return comments, err
+}
+
+func (a observedSCM) FetchOutdatedCommentFacts(ctx context.Context, prNumber int, owner, repo string, commentIDs []string) (map[string]domain.OutdatedCommentFacts, error) {
+	reader, ok := a.inner.(domain.OutdatedCommentFactsReader)
+	if !ok {
+		return map[string]domain.OutdatedCommentFacts{}, nil
+	}
+	facts, err := reader.FetchOutdatedCommentFacts(ctx, prNumber, owner, repo, commentIDs)
+	observeRead(ctx, a.rec, err)
+	return facts, err
 }
 
 func (a observedSCM) GetReviewDecision(ctx context.Context, prNumber int, owner, repo string) (domain.ReviewDecision, error) {
@@ -114,8 +126,8 @@ type observedCI struct {
 	rec   *healthRecord
 }
 
-func (p observedCI) FetchCIStatus(ctx context.Context, ref string) (domain.CIResult, error) {
-	result, err := p.inner.FetchCIStatus(ctx, ref)
+func (p observedCI) FetchCIStatus(ctx context.Context, owner, repo, ref string) (domain.CIResult, error) {
+	result, err := p.inner.FetchCIStatus(ctx, owner, repo, ref)
 	observeRead(ctx, p.rec, err)
 	return result, err
 }

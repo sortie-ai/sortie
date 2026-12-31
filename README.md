@@ -14,7 +14,7 @@ Run the coding agents you already use on tasks from your issue tracker - in para
 [![codecov](https://codecov.io/gh/sortie-ai/sortie/graph/badge.svg?token=K2TPXBCbvb)](https://codecov.io/gh/sortie-ai/sortie)
 [![Go Reference](https://pkg.go.dev/badge/github.com/sortie-ai/sortie.svg)](https://pkg.go.dev/github.com/sortie-ai/sortie)
 
-[Website](https://sortie-ai.com) · [Documentation](https://docs.sortie-ai.com) · [GitHub Action](https://github.com/marketplace/actions/sortie-action) · [Discord](https://discord.gg/MCNrc8Wf9M) · [Contributing](CONTRIBUTING.md)
+[Website](https://sortie-ai.com) · [Documentation](https://docs.sortie-ai.com) · [GitHub Action](https://github.com/marketplace/actions/sortie-action) · [Discord](https://discord.gg/KZJHXmZ5YA) · [Contributing](CONTRIBUTING.md)
 
 **English | [简体中文](README.zh-CN.md)**
 
@@ -58,16 +58,16 @@ tracker:
   active_states: [todo, in-progress]
   handoff_state: review
   terminal_states: [done]
-  
+
 agent:
   kind: claude-code
   max_concurrent_agents: 4
 ---
-  
+
 You are a senior engineer.
-  
+
 ## {{ .issue.identifier }}: {{ .issue.title }}
-  
+
 {{ .issue.description }}
 ```
 

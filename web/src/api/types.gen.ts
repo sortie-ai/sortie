@@ -53,6 +53,19 @@ export interface AgentUsageWindowsResponse {
   windows: UsageWindowResponse[] | null;
 }
 
+export interface ApiTokenResponse {
+  id: string;
+  name: string;
+  role: "viewer" | "operator" | "admin" | null;
+  expires_at: string | null;
+  last_used_at: string | null;
+  revoked_at: string | null;
+}
+
+export interface ApiTokensResponse {
+  tokens: ApiTokenResponse[];
+}
+
 export interface AttemptsInfo {
   restart_count: number;
   current_retry_attempt: number;
@@ -134,6 +147,11 @@ export interface BudgetExhaustedResponse {
   status_text_full: string;
 }
 
+export interface CallerResponse {
+  user_name: string | null;
+  role: "viewer" | "operator" | "admin";
+}
+
 export interface ChainGroup {
   name: string;
   runs: number;
@@ -157,6 +175,10 @@ export interface ChainGroup {
   issue: string;
   stages: string[] | null;
   last_hop: string;
+}
+
+export interface ChangeRoleRequest {
+  role: "viewer" | "operator" | "admin";
 }
 
 export interface CheckNowResponse {
@@ -186,6 +208,16 @@ export interface ConfigResponse {
   token_rates: Record<string, TokenRateResponse> | null;
 }
 
+export interface CreateServiceAccountRequest {
+  name: string;
+  role: "viewer" | "operator" | "admin";
+}
+
+export interface CreateUserRequest {
+  name: string;
+  role: "viewer" | "operator" | "admin";
+}
+
 export interface Duration {
   p50: number | null;
   p95: number | null;
@@ -196,10 +228,22 @@ export interface Duration {
 export interface ErrorDetail {
   code: string;
   message: string;
+  setup?: "command" | "file";
+  user_name?: string;
 }
 
 export interface ErrorResponse {
   error: ErrorDetail;
+}
+
+export interface ExchangeRequest {
+  token: string;
+  name?: string;
+  password: string;
+}
+
+export interface ExposureResponse {
+  unlisted_hosts: string[];
 }
 
 export interface Funnel {
@@ -333,6 +377,12 @@ export interface HopDecisionResponse {
   completed_at: string;
 }
 
+export interface IssueAPITokenRequest {
+  name: string;
+  role?: "viewer" | "operator" | "admin";
+  expires_at?: string;
+}
+
 export interface IssueDetailResponse {
   issue_identifier: string;
   issue_id: string;
@@ -403,6 +453,16 @@ export interface IssueResponse {
   state?: string;
 }
 
+export interface IssuedAPITokenResponse {
+  id: string;
+  name: string;
+  role: "viewer" | "operator" | "admin" | null;
+  expires_at: string | null;
+  last_used_at: string | null;
+  revoked_at: string | null;
+  token: string;
+}
+
 export interface KindCosts {
   fresh_input_usd: number;
   output_usd: number;
@@ -413,6 +473,11 @@ export interface KindCosts {
 export interface LastStageResponse {
   chain: string[] | null;
   rule: string;
+}
+
+export interface LinkResponse {
+  link: string;
+  expires_at: string;
 }
 
 export interface ModelPriceResponse {
@@ -809,6 +874,18 @@ export interface SelfReviewResponse {
   cap_reached: boolean;
 }
 
+export interface ServiceAccountResponse {
+  id: string;
+  name: string;
+  role: "viewer" | "operator" | "admin" | null;
+  disabled: boolean;
+  last_used_at: string | null;
+}
+
+export interface ServiceAccountsResponse {
+  service_accounts: ServiceAccountResponse[];
+}
+
 export interface ShapeAgent {
   kind: string;
   usage_arrival: string;
@@ -945,6 +1022,11 @@ export interface ShapeTracker {
 export interface ShapeWorker {
   ssh_hosts: string[] | null;
   max_concurrent_agents_per_host: number | null;
+}
+
+export interface SignInRequest {
+  name: string;
+  password: string;
 }
 
 export interface SkillCall {
@@ -1116,6 +1198,9 @@ export interface StateResponse {
   spend_ceiling?: SpendCeilingResponse;
   config?: ConfigResponse;
   health?: StateHealthResponse;
+  caller: CallerResponse;
+  exposure: ExposureResponse | null;
+  sign_in_remedy: "setup_link" | "auth_on" | "setup_file" | "stopped_setup_link" | "stopped_auth_on" | null;
 }
 
 export interface Summary {
@@ -1222,6 +1307,17 @@ export interface UsageWindowResponse {
   resets_at: string | null;
   reported_at: string;
   amount: UsageWindowAmountResponse | null;
+}
+
+export interface UserResponse {
+  id: string;
+  name: string;
+  role: "viewer" | "operator" | "admin" | null;
+  disabled: boolean;
+}
+
+export interface UsersResponse {
+  users: UserResponse[];
 }
 
 export interface VendorAmountResponse {

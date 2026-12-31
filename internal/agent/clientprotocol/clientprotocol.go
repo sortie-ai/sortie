@@ -21,7 +21,6 @@ const (
 	// own literal, which the kind-completeness scan reads syntactically.
 	kindName     = "agent-client-protocol"
 	mcpConfigKey = "mcp_config"
-	variantKey   = "variant"
 )
 
 func init() {
@@ -29,7 +28,7 @@ func init() {
 		RequiresCommand:       true,
 		ValidateAgentConfig:   validateConfig,
 		MCPDialect:            registry.MCPDialectACPSession,
-		LiteralSettings:       []string{envKey},
+		LiteralSettings:       []string{envKey, argsKey},
 		UsageSources:          usage.Sources{Live: usagesource.Default.Live},
 		CredentialEnv:         registry.DeclareCredentialEnv(),
 		EffortForwarding:      registry.EffortForwarded,
@@ -66,9 +65,9 @@ type ClientProtocolAdapter struct {
 }
 
 // NewClientProtocolAdapter constructs a [ClientProtocolAdapter]; the kind's
-// settings arrive per session, config_options among them. The env values load
-// as written, because a runtime's own configuration document carries "$"
-// characters that variable resolution would corrupt.
+// settings arrive per session, config_options among them. The env values and
+// the args elements load as written, because a runtime's own configuration
+// document carries "$" characters that variable resolution would corrupt.
 func NewClientProtocolAdapter() (domain.AgentAdapter, error) {
 	return &ClientProtocolAdapter{}, nil
 }

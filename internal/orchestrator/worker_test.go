@@ -2988,7 +2988,7 @@ func TestRunWorkerAttempt_DispatchTransition(t *testing.T) {
 		var reads []domain.IssueStateAndLabels
 		tracker := &mockTrackerAdapter{fetchStatesAndLabelsFn: func(_ context.Context, ids []string) (map[string]domain.IssueStateAndLabels, error) {
 			fetched = append(fetched, ids...)
-			return map[string]domain.IssueStateAndLabels{ids[0]: {Labels: []string{"ai:in-progress"}}}, nil
+			return map[string]domain.IssueStateAndLabels{ids[0]: {State: "To Do", Labels: []string{"ai:in-progress"}}}, nil
 		}}
 		ec := newExitCapture()
 
@@ -3019,8 +3019,8 @@ func TestRunWorkerAttempt_DispatchTransition(t *testing.T) {
 			t.Errorf("TransitionIssue TargetState = %q, want %q", got, "In Progress")
 		}
 
-		if !slices.Equal(fetched, []string{issue.ID}) || len(reads) != 1 || !slices.Equal(reads[0].Labels, []string{"ai:in-progress"}) {
-			t.Errorf("FetchIssueStatesAndLabelsByIDs ids, OnIssueRead reads = %v, %v, want [%q] and one read with the fake's labels", fetched, reads, issue.ID)
+		if !slices.Equal(fetched, []string{issue.ID}) || len(reads) != 1 || reads[0].State != "In Progress" || !slices.Equal(reads[0].Labels, []string{"ai:in-progress"}) {
+			t.Errorf("FetchIssueStatesAndLabelsByIDs ids, OnIssueRead reads = %v, %v, want [%q] and one read with the written state and the fake's labels", fetched, reads, issue.ID)
 		}
 
 		spy.mu.Lock()
@@ -3029,6 +3029,20 @@ func TestRunWorkerAttempt_DispatchTransition(t *testing.T) {
 
 		if len(transitions) != 1 || transitions[0] != outcomeSuccess {
 			t.Errorf("dispatchTransitions = %v, want [%q]", transitions, outcomeSuccess)
+		}
+
+		issue.Labels = []string{"ai:todo"}
+		for _, readErr := range []error{errors.New("tracker unavailable"), nil} {
+			tracker.fetchStatesAndLabelsFn = func(context.Context, []string) (map[string]domain.IssueStateAndLabels, error) { return nil, readErr }
+			ec, reads = newExitCapture(), nil
+			deps.OnExit = ec.onExit
+			RunWorkerAttempt(context.Background(), issue, nil, deps)
+			ec.waitResult(t)
+
+			want := []domain.IssueStateAndLabels{{State: "In Progress", Labels: []string{"ai:todo"}}}
+			if !reflect.DeepEqual(reads, want) {
+				t.Errorf("OnIssueRead reads after a read with error %v that omits the issue = %+v, want %+v", readErr, reads, want)
+			}
 		}
 	})
 

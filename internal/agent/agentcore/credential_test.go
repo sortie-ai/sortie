@@ -227,6 +227,13 @@ func TestVerifyCredential_Verdict(t *testing.T) {
 			wantCause:   cause,
 		},
 		{
+			name: "turn_token_limit ends as unverified",
+			run: func(context.Context, context.CancelFunc) (domain.TurnResult, error) {
+				return domain.TurnResult{}, &domain.AgentError{Kind: domain.ErrTurnTokenLimit, Message: "prompt too long"}
+			},
+			wantMessage: "the agent runtime did not complete a credential verification request: prompt too long",
+		},
+		{
 			name: "nil RunTurn with a non-completed exit",
 			run: func(context.Context, context.CancelFunc) (domain.TurnResult, error) {
 				return domain.TurnResult{ExitReason: domain.EventTurnCancelled}, nil

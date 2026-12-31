@@ -91,8 +91,17 @@ type RunningEntry struct {
 	Identifier string
 
 	// Issue is the last-known normalized issue snapshot. After dispatch,
-	// State and Labels change only through [recordIssueRead].
+	// State and Labels change only through [recordIssueRead] and
+	// [recordOwnTransition].
 	Issue domain.Issue
+
+	// dispatchState is the dispatch read's state, set by [DispatchIssue] and
+	// never reassigned. It is what the run's in-progress transition replaces.
+	dispatchState string
+
+	// awaitedState is the state the in-progress transition wrote while no
+	// read has shown it; empty otherwise.
+	awaitedState string
 
 	// DispatchLabels is the dispatch read's labels, set by [DispatchIssue]
 	// and never reassigned. A stage hop takes its stage labels from here
@@ -472,6 +481,15 @@ type RetryEntry struct {
 	// shortage keeps Attempt. Runtime-only.
 	holdRearmed bool
 
+	// waitsForCapacity is true when HandleRetryTimer re-armed this entry
+	// because no orchestrator slot or SSH host was free, so a worker exit
+	// that frees one makes it due at once. Runtime-only.
+	waitsForCapacity bool
+
+	// capacityState is the issue state the fire that set waitsForCapacity
+	// read, whose per-state slots the retry needs. Runtime-only.
+	capacityState string
+
 	// dueBeforeRequestMS is the DueAtMS the entry had before the first request
 	// that made it due now; zero when no request did. Runtime-only.
 	dueBeforeRequestMS int64
@@ -606,16 +624,45 @@ func readKeepsRun(entry *RunningEntry, state string, activeStates []string, hand
 }
 
 // recordIssueRead stores read as the entry's state and labels unless an
-// equal or newer read is already recorded. Both instants must be unconverted
-// [time.Now] values: .UTC() strips the monotonic reading that makes the
-// comparison immune to wall-clock steps.
+// equal or newer read is already recorded. A state that trails the run's own
+// transition is not stored. Both instants must be unconverted [time.Now]
+// values: .UTC() strips the monotonic reading that makes the comparison
+// immune to wall-clock steps.
 func recordIssueRead(entry *RunningEntry, read domain.IssueStateAndLabels, startedAt time.Time) {
 	if !startedAt.After(entry.IssueReadAt) {
 		return
 	}
-	entry.Issue.State = read.State
+	if !entry.trailsOwnTransition(read.State) {
+		entry.Issue.State = read.State
+	}
+	if strings.EqualFold(read.State, entry.awaitedState) {
+		entry.awaitedState = ""
+	}
 	entry.Issue.Labels = read.Labels
 	entry.IssueReadAt = startedAt
+}
+
+// recordOwnTransition records the state the run's in-progress transition
+// wrote, with the labels read after it. It does not count as a read showing
+// that state. A newer read can be recorded ahead of it, because the report
+// reaches the event loop late: that read keeps its labels and instant, and
+// its state too unless it is the one the transition replaced.
+func recordOwnTransition(entry *RunningEntry, written domain.IssueStateAndLabels, startedAt time.Time) {
+	shown := strings.EqualFold(entry.Issue.State, written.State)
+	if strings.EqualFold(entry.Issue.State, entry.dispatchState) {
+		entry.Issue.State = written.State
+	}
+	recordIssueRead(entry, written, startedAt)
+	if !shown {
+		entry.awaitedState = written.State
+	}
+}
+
+// trailsOwnTransition reports whether state is taken to come from a read
+// that lags the run's in-progress transition: it is the state the transition
+// replaced, and no read has shown the written one.
+func (e *RunningEntry) trailsOwnTransition(state string) bool {
+	return e.awaitedState != "" && strings.EqualFold(state, e.dispatchState)
 }
 
 func isKnownReactionKind(kind string) bool {
@@ -730,8 +777,10 @@ type PendingReaction struct {
 	// be saved; each later due pass of the entry saves it again.
 	escalationUnsaved bool
 
-	// WatchRestartedAt is when a retry-slot deferral last restarted the
-	// entry's watch window; zero when none has.
+	// WatchRestartedAt is where the entry's watch window last restarted from;
+	// zero when it never did. Outside CI, a retry-slot deferral sets the
+	// current time, and a wait under a park sets the next check, so that an
+	// interval longer than the window cannot expire the watch before it.
 	WatchRestartedAt time.Time
 
 	// PullRequestURL is the pull request's web page as the latest read of
@@ -1096,7 +1145,7 @@ type ParkedEntry struct {
 	// read for the park; the zero value holds no read. Its State is never
 	// served: ParkedState is.
 	IssueIdentity IssueIdentity
-	Reason        string // "agent_blocked" or "handoff_absence"
+	Reason        string // "agent_blocked", "handoff_absence", or "turn_token_limit"
 	ParkedState   string // tracker state observed at park time; empty when unobserved
 	Label         string // parking label the orchestrator applied
 	LabelApplied  bool
@@ -1124,6 +1173,13 @@ type ParkedEntry struct {
 	// zero while the park holds.
 	ReleasedAt     time.Time
 	ReleaseGesture string // "label_removed" or "state_changed"
+
+	// labelWriteStartedAt is when this process last started a write of
+	// Label; zero when it started none, as for a park loaded at startup.
+	// labelWrites counts the writes this process started.
+	// Runtime-only, read and written on the event loop.
+	labelWriteStartedAt time.Time
+	labelWrites         int
 }
 
 // IssueIdentity names an issue to a person beside its key: the tracker's
@@ -1673,6 +1729,7 @@ func RunningCountByState(running map[string]*RunningEntry, state string) int {
 // sessions were priced at when they finished.
 type SnapshotIssueUsage struct {
 	Sessions           int     `json:"sessions"`
+	Runs               int     `json:"runs"`
 	TotalTokens        int64   `json:"total_tokens"`
 	UncachedTokens     int64   `json:"uncached_tokens"`
 	UnmeasuredSessions int     `json:"unmeasured_sessions"`
@@ -1901,6 +1958,10 @@ type SnapshotParkedEntry struct {
 	ParkedAt     time.Time `json:"parked_at"`
 	ChainID      string    `json:"-"`
 
+	// HoldsReactions reports that the park keeps the issue's reactions from
+	// starting fix runs.
+	HoldsReactions bool `json:"-"`
+
 	RuleName        string                 `json:"rule_name,omitempty"`
 	StagePosition   *SnapshotStagePosition `json:"stage_position"`
 	AgentKind       string                 `json:"agent_kind,omitempty"`
@@ -2128,6 +2189,7 @@ func SnapshotIssueUsageOf(usage *storage.IssueTokenUsage) *SnapshotIssueUsage {
 	}
 	return &SnapshotIssueUsage{
 		Sessions:           usage.Sessions,
+		Runs:               usage.Runs,
 		TotalTokens:        usage.TotalTokens,
 		UncachedTokens:     usage.UncachedTokens,
 		UnmeasuredSessions: usage.UnmeasuredSessions,
@@ -2476,6 +2538,8 @@ func captureSnapshot(state *State) *snapshotCapture {
 			ParkedAt:     entry.ParkedAt,
 			ChainID:      entry.StageLineage.ChainID,
 
+			HoldsReactions: parkHoldsReactions(state, id),
+
 			RuleName:        entry.RuleName,
 			StagePosition:   stagePosition(state, id, entry.RuleName, entry.StageLineage.PreviousRule),
 			AgentKind:       entry.AgentKind,
@@ -2624,7 +2688,11 @@ func snapshotPendingReactions(state *State) []SnapshotPendingReaction {
 func watchBasis(entry *PendingReaction) time.Time {
 	switch entry.Kind {
 	case ReactionKindCI:
-		return cmp.Or(entry.HeadRecordedAt, entry.CreatedAt)
+		basis := cmp.Or(entry.HeadRecordedAt, entry.CreatedAt)
+		if entry.WatchRestartedAt.After(basis) {
+			return entry.WatchRestartedAt
+		}
+		return basis
 	case ReactionKindAutoMerge:
 		return entry.CreatedAt
 	default:

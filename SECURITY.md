@@ -14,11 +14,11 @@ Sortie follows [Semantic Versioning](https://semver.org/). Security fixes are ap
 
 | Version | Supported |
 |---------|-----------|
-| 1.32.x | Yes (1.32.0 recommended) |
-| 1.31.x | Security patches until 9 Feb 2027 |
-| < 1.31 | No |
+| 1.33.x | Yes (1.33.0 recommended) |
+| 1.32.x | Security patches until 17 Mar 2027 |
+| < 1.32 | No |
 
-When a new minor version ships (e.g., 1.32.0), the immediately preceding minor (e.g., 1.31.x) enters a 3-month security-maintenance window. During that window, only critical and high severity patches are backported; all other fixes ship only on the current minor. After the window ends, only the current minor release of the latest major version is supported; all older versions are unsupported.
+When a new minor version ships (e.g., 1.33.0), the immediately preceding minor (e.g., 1.32.x) enters a 3-month security-maintenance window. During that window, only critical and high severity patches are backported; all other fixes ship only on the current minor. After the window ends, only the current minor release of the latest major version is supported; all older versions are unsupported.
 
 ## Reporting a Vulnerability
 
@@ -55,7 +55,7 @@ We will keep you informed at each stage. If you have not received an acknowledgm
 
 ### Severity Classification
 
-We use a four-level severity model to prioritize response:
+We use the severity model below to prioritize response:
 
 | Severity | Description | Target Fix |
 |----------|-------------|------------|
@@ -94,6 +94,7 @@ We may request an extension beyond 90 days for issues requiring coordinated fixe
 - Denial of service against the orchestrator (crash, resource exhaustion, deadlock).
 - Cross-site request forgery against the HTTP API.
 - Vulnerabilities in direct dependencies of code that ships in the binary: Go modules (see [go.mod](go.mod)) and any third-party code bundled into the embedded dashboard.
+- Known vulnerabilities that a scanner finds in a released binary or container image, including those in the Go standard library it was built with. The scanner output is enough, and you do not need to show that the vulnerability is exploitable.
 
 ### Out of Scope
 
@@ -103,7 +104,7 @@ The following are **not** security vulnerabilities in Sortie. Please report them
 - Vulnerabilities in the underlying OS, container runtime, or hosting environment.
 - Issues that require the attacker to already have write access to `WORKFLOW.md` (workflow configuration is a trusted input - see [architecture Section 15.4](docs/architecture/20-security-and-operational-safety.md#154-hook-script-safety)).
 - Misconfiguration of deployment-specific hardening (sandbox settings, network policies, credential scoping).
-- Automated scanner output without analysis demonstrating actual exploitability.
+- Any other automated scanner output without analysis demonstrating actual exploitability.
 - Issues in pre-release branches or unreleased code not present in any tagged version.
 
 If you are unsure whether an issue is in scope, report it. We would rather
@@ -115,9 +116,12 @@ Sortie's security model is documented in the [architecture specification](docs/a
 
 - **Path containment**: all workspace paths are validated to remain under the configured workspace root using symlink resolution and relative-path checks.
 - **Input sanitization**: workspace directory names are restricted to `[A-Za-z0-9._-]`; all other characters are replaced. Filesystem special names (`.`, `..`) are explicitly rejected.
-- **Cross-origin requests**: the HTTP server refuses a state-changing request that a page served from another origin sends. DNS rebinding is outside this protection.
+- **Cross-origin requests**: the HTTP server refuses a state-changing request that a page served from another origin sends. A state-changing request that relies on a session cookie must also carry a `Sec-Fetch-Site` or an `Origin` header, except sign-in and the use of a setup, invite, or reset link. Against DNS rebinding, a request for the API or the metrics that is served without a credential must carry a `Host` that is an IP address, `localhost`, or a configured host name. A request without a `Host` is served, because every browser sends one. A store created before authentication shipped serves any `Host` this way only while authentication is off and `server.allowed_hosts` is not set.
+- **Credentials in transit**: the HTTP server refuses a password, an API token, a session cookie, or the token of a setup, invite, or reset link that arrives over plain HTTP, unless the request's `Host` is `localhost` or a loopback address. A request counts as HTTPS when Sortie serves TLS itself or a proxy listed in `server.trusted_proxies` reports `https`, and a listed proxy that reports another scheme gets the credential refused. An operator can turn the refusal off with `server.allow_insecure_transport: true`. Where `server.metrics_anonymous: true` serves a scrape of `/metrics`, its credential is not read, so it is not refused. Such a scrape needs no token, and a token sent over plain HTTP can be read on the network.
+- **Credential storage**: passwords are stored as argon2id hashes, and session identifiers, API tokens, setup tokens, and the tokens of invite and reset links as SHA-256 hashes. Until setup is complete, the plaintext of a setup token can also lie in a file with mode `0600` in the `.sortie/` directory beside the database; on Windows, the access list of that directory takes the place of the mode. The session cookie is `HttpOnly` and `SameSite=Strict`.
+- **Host access**: `sortie admin` acts with the rights of whoever controls the host and needs no password. While Sortie runs on Linux or macOS, the command reaches it through a Unix socket that admits only the account that runs Sortie and root. While Sortie is stopped, the command changes the database directly. Hooks and agents on that host run as Sortie's own account, so neither the socket nor the setup file is a boundary against them.
 - **Agent execution boundary**: the coding agent subprocess `cwd` is validated to equal the workspace path before every launch.
-- **Secret handling**: API tokens and secret values support `$VAR` indirection and are never logged or expanded beyond a single level.
+- **Secret handling**: tracker credentials, agent credentials, and other secret values support `$VAR` indirection and are never logged or expanded beyond a single level.
 - **Minimal dependency surface**: the binary is statically linked with zero runtime dependencies. No CGo. The Go code uses a small set of direct dependencies, with Prometheus metrics support remaining optional. Tooling used only to develop or build Sortie never ships in the binary.
 
 ## Security Announcements

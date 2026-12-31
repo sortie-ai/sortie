@@ -64,7 +64,7 @@ func AssertDispositionContract(
 		return
 	}
 	if agentErr == nil {
-		t.Errorf("err = %v, want a non-nil *domain.AgentError", err)
+		t.Errorf("err holds a nil *domain.AgentError, want a non-nil one")
 		return
 	}
 	if agentErr.Kind != want.ErrorKind {

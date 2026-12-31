@@ -599,7 +599,7 @@ func TestHandleRetryTimer(t *testing.T) {
 			},
 		},
 		{
-			name:    "no available slots reschedules with backoff",
+			name:    "no available slots rechecks at the poll interval",
 			issueID: "ISS-1",
 			state: func(t *testing.T, id string) *State {
 				t.Helper()
@@ -624,8 +624,8 @@ func TestHandleRetryTimer(t *testing.T) {
 				if !ok {
 					t.Fatalf("RetryAttempts[%s] missing after no-slots", id)
 				}
-				if entry.Attempt != 2 {
-					t.Errorf("RetryAttempts[%s].Attempt = %d, want 2", id, entry.Attempt)
+				if entry.Attempt != 1 {
+					t.Errorf("RetryAttempts[%s].Attempt = %d, want 1 (a full slot is no failed attempt)", id, entry.Attempt)
 				}
 				if entry.Error != "no available orchestrator slots" {
 					t.Errorf("RetryAttempts[%s].Error = %q, want %q", id, entry.Error, "no available orchestrator slots")
@@ -2032,8 +2032,8 @@ func TestHandleRetryTimer_SSHHostAcquisition(t *testing.T) {
 		if !ok {
 			t.Fatal("RetryAttempts[ISS-FULL] missing, want rescheduled")
 		}
-		if entry.Attempt != 2 {
-			t.Errorf("rescheduled Attempt = %d, want 2", entry.Attempt)
+		if entry.Attempt != 1 {
+			t.Errorf("rescheduled Attempt = %d, want 1 (no free host is no failed attempt)", entry.Attempt)
 		}
 		if entry.Error != "no available SSH hosts" {
 			t.Errorf("rescheduled Error = %q, want %q", entry.Error, "no available SSH hosts")
@@ -2050,49 +2050,63 @@ func TestHandleRetryTimer_SSHHostAcquisition(t *testing.T) {
 func TestIsStaleRetryTimer(t *testing.T) {
 	t.Parallel()
 
+	// Each entry is built when its subtest runs: the timestamps are read
+	// from the real clock, and a parallel subtest starved between the
+	// table's construction and its run would age a freshly scheduled
+	// entry past its own delay.
 	tests := []struct {
 		name  string
-		entry *RetryEntry
+		entry func() *RetryEntry
 		want  bool
 	}{
 		{
 			name: "monotonic: freshly scheduled with long delay is stale",
-			entry: &RetryEntry{
-				scheduledAt:      time.Now(),
-				scheduledDelayMS: 60_000,
+			entry: func() *RetryEntry {
+				return &RetryEntry{
+					scheduledAt:      time.Now(),
+					scheduledDelayMS: 60_000,
+				}
 			},
 			want: true,
 		},
 		{
 			name: "monotonic: delay already elapsed is not stale",
-			entry: &RetryEntry{
-				scheduledAt:      time.Now().Add(-2 * time.Second),
-				scheduledDelayMS: 1000,
+			entry: func() *RetryEntry {
+				return &RetryEntry{
+					scheduledAt:      time.Now().Add(-2 * time.Second),
+					scheduledDelayMS: 1000,
+				}
 			},
 			want: false,
 		},
 		{
 			name: "monotonic: zero delay just scheduled is not stale",
-			entry: &RetryEntry{
-				scheduledAt:      time.Now().Add(-time.Millisecond),
-				scheduledDelayMS: 0,
+			entry: func() *RetryEntry {
+				return &RetryEntry{
+					scheduledAt:      time.Now().Add(-time.Millisecond),
+					scheduledDelayMS: 0,
+				}
 			},
 			want: false,
 		},
 		{
 			name: "startup-reconstructed: always non-stale regardless of DueAtMS",
-			entry: &RetryEntry{
-				// scheduledAt left zero, as startup reconstruction leaves it.
-				DueAtMS: time.Now().UnixMilli() + 3_600_000,
+			entry: func() *RetryEntry {
+				return &RetryEntry{
+					// scheduledAt left zero, as startup reconstruction leaves it.
+					DueAtMS: time.Now().UnixMilli() + 3_600_000,
+				}
 			},
 			want: false,
 		},
 		{
 			name: "startup-reconstructed: past DueAtMS also non-stale",
-			entry: &RetryEntry{
-				// Zero scheduledAt with a past DueAtMS: DueAtMS is
-				// irrelevant to the decision, still non-stale.
-				DueAtMS: time.Now().UnixMilli() - 10_000,
+			entry: func() *RetryEntry {
+				return &RetryEntry{
+					// Zero scheduledAt with a past DueAtMS: DueAtMS is
+					// irrelevant to the decision, still non-stale.
+					DueAtMS: time.Now().UnixMilli() - 10_000,
+				}
 			},
 			want: false,
 		},
@@ -2102,9 +2116,10 @@ func TestIsStaleRetryTimer(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := isStaleRetryTimer(tt.entry)
+			entry := tt.entry()
+			got := isStaleRetryTimer(entry)
 			if got != tt.want {
-				t.Errorf("isStaleRetryTimer(%+v) = %v, want %v", tt.entry, got, tt.want)
+				t.Errorf("isStaleRetryTimer(%+v) = %v, want %v", entry, got, tt.want)
 			}
 		})
 	}
@@ -3104,8 +3119,8 @@ func TestHandleRetryTimer_ReactionHandoffNoSlotsPreservesContext(t *testing.T) {
 	if !ok {
 		t.Fatalf("RetryAttempts[%s] missing after no-slots reschedule", id)
 	}
-	if entry.Attempt != 2 {
-		t.Errorf("RetryAttempts[%s].Attempt = %d, want 2", id, entry.Attempt)
+	if entry.Attempt != 1 {
+		t.Errorf("RetryAttempts[%s].Attempt = %d, want 1 (a full slot is no failed attempt)", id, entry.Attempt)
 	}
 	if entry.Error != "no available orchestrator slots" {
 		t.Errorf("RetryAttempts[%s].Error = %q, want %q", id, entry.Error, "no available orchestrator slots")
@@ -3174,8 +3189,8 @@ func TestHandleRetryTimer_ReactionHandoffPerStateCapExhaustedPreservesContext(t 
 	if !ok {
 		t.Fatalf("RetryAttempts[%s] missing after per-state cap reschedule", id)
 	}
-	if entry.Attempt != 2 {
-		t.Errorf("RetryAttempts[%s].Attempt = %d, want 2", id, entry.Attempt)
+	if entry.Attempt != 1 {
+		t.Errorf("RetryAttempts[%s].Attempt = %d, want 1 (a full slot is no failed attempt)", id, entry.Attempt)
 	}
 	if entry.ReactionKind != ReactionKindCI {
 		t.Errorf("RetryAttempts[%s].ReactionKind = %q, want %q", id, entry.ReactionKind, ReactionKindCI)

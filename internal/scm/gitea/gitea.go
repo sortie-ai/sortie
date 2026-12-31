@@ -18,8 +18,10 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
@@ -256,18 +258,42 @@ func (a *GiteaAdapter) fetchLabelNames(ctx context.Context) (map[string]struct{}
 // repository can carry: the repository's own and its owner's organization
 // labels. The organization read is a 404 when the owner is a user, which reads
 // as no organization labels.
-func (a *GiteaAdapter) readCatalogLabelNames(ctx context.Context) ([]string, error) {
+//
+// A token scoped without read:organization gets a 403 instead, for a user and
+// an organization alike, because the server checks the scope before it
+// resolves the owner. That 403 also reads as no organization labels. It is a
+// warning only when an active label is then missing, because on an
+// organization repository that label may be an organization label the check
+// could not see. A 401 and every other failure return, so a rejected token is
+// not hidden.
+func (a *GiteaAdapter) readCatalogLabelNames(ctx context.Context, states issuekit.LabelStates) ([]string, error) {
 	repoLabels, err := a.paginateLabels(ctx, "/repos/"+a.owner+"/"+a.repo+"/labels")
 	if err != nil {
 		return nil, err
 	}
 
 	orgLabels, err := a.paginateLabels(ctx, "/orgs/"+url.PathEscape(a.owner)+"/labels")
-	if err != nil && !domain.IsNotFound(err) {
+	switch {
+	case err == nil, domain.IsNotFound(err):
+	case isForbidden(err):
+		level := slog.LevelDebug
+		if len(states.MissingActiveLabels(giteaLabelNames(repoLabels))) > 0 {
+			level = slog.LevelWarn
+		}
+		a.log.Log(ctx, level, "organization labels not readable, checking active labels against repository labels only",
+			slog.String("owner", a.owner), slog.Any("error", err))
+	default:
 		return nil, err
 	}
 
 	return giteaLabelNames(append(repoLabels, orgLabels...)), nil
+}
+
+// isForbidden reports whether err is a 403, which Gitea answers a token
+// lacking a scope, as opposed to the 401 that rejects the token itself.
+func isForbidden(err error) bool {
+	var te *domain.TrackerError
+	return errors.As(err, &te) && te.Status == http.StatusForbidden
 }
 
 // paginateLabels pages a label-array route to exhaustion through the Link
@@ -391,7 +417,9 @@ func (a *GiteaAdapter) FetchCandidateIssues(ctx context.Context) ([]domain.Issue
 
 	issues := make([]domain.Issue, 0)
 	err := trackermetrics.Track(a.metrics, "fetch_candidates", func() error {
-		a.model.CheckActiveLabels(ctx, states, a.readCatalogLabelNames)
+		a.model.CheckActiveLabels(ctx, states, func(ctx context.Context) ([]string, error) {
+			return a.readCatalogLabelNames(ctx, states)
+		})
 
 		open, fetchErr := a.listIssues(ctx, "open", states, true)
 		if fetchErr != nil {

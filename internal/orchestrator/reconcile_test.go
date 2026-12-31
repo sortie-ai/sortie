@@ -375,7 +375,7 @@ type panicOnAnyCIProvider struct{}
 
 var _ domain.CIStatusProvider = panicOnAnyCIProvider{}
 
-func (panicOnAnyCIProvider) FetchCIStatus(context.Context, string) (domain.CIResult, error) {
+func (panicOnAnyCIProvider) FetchCIStatus(context.Context, string, string, string) (domain.CIResult, error) {
 	panic("FetchCIStatus must not be called after a terminal release")
 }
 

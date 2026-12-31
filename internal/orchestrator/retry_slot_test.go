@@ -20,7 +20,7 @@ type retrySlotCI struct {
 
 var _ domain.CIStatusProvider = (*retrySlotCI)(nil)
 
-func (c *retrySlotCI) FetchCIStatus(_ context.Context, _ string) (domain.CIResult, error) {
+func (c *retrySlotCI) FetchCIStatus(_ context.Context, _, _, _ string) (domain.CIResult, error) {
 	return c.result, c.err
 }
 
@@ -36,6 +36,7 @@ type retrySlotSCM struct {
 	labelEvents    []domain.LabelEvent
 	labelErr       error
 
+	reads            int
 	removeLabelCalls int
 	removedLabels    []string
 }
@@ -43,10 +44,12 @@ type retrySlotSCM struct {
 var _ domain.SCMAdapter = (*retrySlotSCM)(nil)
 
 func (s *retrySlotSCM) FetchPendingReviews(_ context.Context, _ int, _, _ string) ([]domain.ReviewComment, error) {
+	s.reads++
 	return s.reviewComments, s.reviewErr
 }
 
 func (s *retrySlotSCM) FetchBotReviewComments(_ context.Context, _ int, _, _ string, _ []string) ([]domain.ReviewComment, error) {
+	s.reads++
 	return s.botComments, nil
 }
 
@@ -59,6 +62,7 @@ func (s *retrySlotSCM) GetCIStatus(_ context.Context, _ int, _, _ string) (strin
 }
 
 func (s *retrySlotSCM) GetMergeability(_ context.Context, _ int, _, _ string) (domain.PRMergeStatus, error) {
+	s.reads++
 	return s.mergeStatus, s.mergeErr
 }
 
@@ -765,6 +769,88 @@ func TestRetrySlot_TTLRefreshOnArbitrationDeferral(t *testing.T) {
 			}
 		}
 	})
+}
+
+var parkPassPendings = map[string]func(string, time.Time) *PendingReaction{
+	ReactionKindCI:            retrySlotCIPending,
+	ReactionKindReview:        retrySlotReviewPending,
+	ReactionKindMergeConflict: retrySlotMergeConflictPending,
+	ReactionKindBotReview: func(issueID string, createdAt time.Time) *PendingReaction {
+		pending := retrySlotReviewPending(issueID, createdAt)
+		pending.Kind = ReactionKindBotReview
+		pending.KindData = &BotReviewReactionData{PRNumber: 21, Owner: "acme", Repo: "widgets", Branch: "feature/y"}
+		return pending
+	},
+}
+
+func parkPassParams(store ReconcileStore, now func() time.Time) ReconcileParams {
+	submitted := retrySlotBaseTime().Add(-5 * time.Minute)
+	scm := &retrySlotSCM{
+		reviewComments: []domain.ReviewComment{{ID: "900", Body: "needs fix", SubmittedAt: submitted}},
+		botComments:    []domain.ReviewComment{{ID: "901", FilePath: "a.go", Body: "finding", SubmittedAt: submitted}},
+		mergeStatus:    domain.PRMergeStatus{Mergeability: domain.MergeabilityDirty, HeadSHA: "head-1", BaseBranch: "main"},
+	}
+	ci := &retrySlotCI{result: domain.CIResult{Status: domain.CIStatusFailing, FailingCount: 1}}
+	params := retrySlotParams(store, ci, scm, &reviewTrackerStub{}, now)
+	params.MergeConflictConfig.MaxRetries = 3
+	params.BotReviewConfigured = true
+	params.BotReviewConfig = BotReviewReactionConfig{Escalation: "label", EscalationLabel: "needs-human", PollIntervalMS: 60_000, MaxContinuationTurns: 3}
+	params.BotReviewPendingTTL = 30 * time.Minute
+	return params
+}
+
+func TestRetrySlot_ParkHoldsReactionPasses(t *testing.T) {
+	t.Parallel()
+
+	const issueID, spentBudget = "RS-PARK", 3
+	start := retrySlotBaseTime()
+	for kind, newPending := range parkPassPendings {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+
+			state := NewState(5000, 4, 0, nil, AgentTotals{})
+			t.Cleanup(state.TrackerOpsWg.Wait)
+			state.Parked[issueID] = &ParkedEntry{Identifier: issueID + "-ident", Reason: "turn_token_limit", ParkedState: "In Progress"}
+			rkey := ReactionKey(issueID, kind)
+			state.PendingReactions[rkey] = newPending(issueID, start.Add(-29*time.Minute))
+			state.ReactionAttempts[rkey] = spentBudget
+			store := newRetrySlotStore()
+			store.marks[issueID+":"+ReactionKindCI] = "head-1"
+			now := start
+			params := parkPassParams(store, func() time.Time { return now })
+			scm := params.SCMAdapter.(*retrySlotSCM)
+
+			const withinInterval = 30 * time.Second
+			for _, sinceStart := range []time.Duration{0, withinInterval, 20 * time.Minute} {
+				now = start.Add(sinceStart)
+				readsBefore := scm.reads
+				ReconcileRunningIssues(state, params)
+
+				if read := scm.reads > readsBefore; kind != ReactionKindCI && read == (sinceStart == withinInterval) {
+					t.Errorf("pass %v into the park read the code host = %v, want %v", sinceStart, read, !read)
+				}
+
+				if retry := state.RetryAttempts[issueID]; retry != nil {
+					t.Fatalf("retry after %v under the park = %q, want none", sinceStart, retry.ReactionKind)
+				}
+				if got := pendingRow(t, state, issueID, kind).Wait; got != "parked" {
+					t.Fatalf("Wait after %v under the park = %q, want %q", sinceStart, got, "parked")
+				}
+			}
+			if got := state.ReactionAttempts[rkey]; got != spentBudget || len(store.runHistories) != 0 {
+				t.Errorf("ReactionAttempts, run history rows = %d, %d, want %d, 0", got, len(store.runHistories), spentBudget)
+			}
+
+			state.Parked[issueID].Reason = parkReasonAgentBlocked
+			delete(state.ReactionAttempts, rkey)
+			now = start.Add(40 * time.Minute)
+			ReconcileRunningIssues(state, params)
+
+			if retry := state.RetryAttempts[issueID]; retry == nil || retry.ReactionKind != kind {
+				t.Errorf("retry under an %q park = %+v, want a %q run", parkReasonAgentBlocked, retry, kind)
+			}
+		})
+	}
 }
 
 func (s *retrySlotStore) AddReactionHandedOffComments(_ context.Context, _, _ string, _ []string) error {

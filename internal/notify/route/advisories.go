@@ -8,6 +8,8 @@ import (
 
 	"github.com/sortie-ai/sortie/internal/config"
 	"github.com/sortie-ai/sortie/internal/domain"
+	"github.com/sortie-ai/sortie/internal/notify/render"
+	"github.com/sortie-ai/sortie/internal/registry"
 )
 
 const deprecatedAdvisoryMessage = "deprecated configuration in use"
@@ -17,18 +19,26 @@ const deprecatedAdvisoryMessage = "deprecated configuration in use"
 func AgentMessageEntries(entries []config.NotificationBackend) []config.NotificationBackend {
 	var selected []config.NotificationBackend
 	for _, entry := range entries {
-		if entry.Kind != domain.TrackerCommentKind && slices.Contains(entry.Events, domain.EventAgentMessage) {
+		if ReceivesAgentMessage(entry) {
 			selected = append(selected, entry)
 		}
 	}
 	return selected
 }
 
+// ReceivesAgentMessage reports whether entry receives agent.message; the
+// tracker_comment entry never does.
+func ReceivesAgentMessage(entry config.NotificationBackend) bool {
+	return entry.Kind != domain.TrackerCommentKind && slices.Contains(entry.Events, domain.EventAgentMessage)
+}
+
 // CheckDestinations constructs every main-process destination with
-// lookup and discards it, returning the first failure as a
+// notifiers and compiles the templates of every entry, tracker_comment and
+// agent.message-only entries included, and discards both. It returns the
+// first failure, in entry order and destination before templates, as a
 // [*config.ConfigError]. It performs no I/O.
-func CheckDestinations(entries []config.NotificationBackend, lookup NotifierLookup) error {
-	_, err := buildDestinations(entries, lookup)
+func CheckDestinations(entries []config.NotificationBackend, notifiers NotifierRegistry) error {
+	_, _, err := buildDestinations(entries, notifiers)
 	return err
 }
 
@@ -42,35 +52,53 @@ func isMainProcessDestination(entry config.NotificationBackend) bool {
 	return slices.ContainsFunc(entry.Events, domain.EventType.FromOrchestrator)
 }
 
-func buildDestinations(entries []config.NotificationBackend, lookup NotifierLookup) ([]domain.Notifier, error) {
+// buildDestinations returns the notifiers and compiled templates, each
+// aligned with entries.
+func buildDestinations(entries []config.NotificationBackend, notifiers NotifierRegistry) ([]domain.Notifier, []*render.Templates, error) {
 	destinations := make([]domain.Notifier, len(entries))
+	templates := make([]*render.Templates, len(entries))
 	for i, entry := range entries {
-		if !isMainProcessDestination(entry) {
-			continue
-		}
-		if lookup == nil {
-			return nil, &config.ConfigError{
-				Field:   fmt.Sprintf("notifications[%d].kind", i),
-				Message: "no notifier lookup is available",
+		if isMainProcessDestination(entry) {
+			notifier, err := constructDestination(i, entry, notifiers)
+			if err != nil {
+				return nil, nil, err
 			}
+			destinations[i] = notifier
 		}
-		constructor, err := lookup(entry.Kind)
+		compiled, err := CompileTemplates(i, entry, notifiers)
 		if err != nil {
-			return nil, &config.ConfigError{
-				Field:   fmt.Sprintf("notifications[%d].kind", i),
-				Message: err.Error(),
-			}
+			return nil, nil, err
 		}
-		notifier, err := constructor(entry.Config)
-		if err != nil {
-			return nil, &config.ConfigError{
-				Field:   fmt.Sprintf("notifications[%d]", i),
-				Message: err.Error(),
-			}
-		}
-		destinations[i] = notifier
+		templates[i] = compiled
 	}
-	return destinations, nil
+	return destinations, templates, nil
+}
+
+func constructDestination(index int, entry config.NotificationBackend, notifiers NotifierRegistry) (domain.Notifier, error) {
+	constructor, err := lookupConstructor(index, entry.Kind, notifiers)
+	if err != nil {
+		return nil, err
+	}
+	notifier, err := constructor(entry.Config)
+	if err != nil {
+		return nil, &config.ConfigError{
+			Field:   fmt.Sprintf("notifications[%d]", index),
+			Message: err.Error(),
+		}
+	}
+	return notifier, nil
+}
+
+func lookupConstructor(index int, kind string, notifiers NotifierRegistry) (registry.NotifierConstructor, error) {
+	field := fmt.Sprintf("notifications[%d].kind", index)
+	if notifiers == nil {
+		return nil, &config.ConfigError{Field: field, Message: "no notifier registry is available"}
+	}
+	constructor, err := notifiers.Get(kind)
+	if err != nil {
+		return nil, &config.ConfigError{Field: field, Message: err.Error()}
+	}
+	return constructor, nil
 }
 
 // commentEscalationReactions lists the reaction keys whose escalation

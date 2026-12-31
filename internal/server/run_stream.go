@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/sortie-ai/sortie/internal/orchestrator"
 )
@@ -157,14 +158,54 @@ func parseSeq(s string) (int64, bool) {
 }
 
 // interrupted returns the reason the stream must end before its next frame,
-// or "".
+// or "". It checks the caller again when that is due.
 func (st *eventStream) interrupted() string {
+	if reason := st.stopped(); reason != "" || !st.due() {
+		return reason
+	}
+	return st.check()
+}
+
+// stopped returns the reason the stream ends whatever its caller may do, or "".
+func (st *eventStream) stopped() string {
 	if st.s.changes.isClosed() {
 		return streamEndShutdown
 	}
 	if st.r.Context().Err() != nil {
 		return streamEndClientGone
 	}
+	return ""
+}
+
+func (st *eventStream) due() bool {
+	return time.Since(st.askedAt) >= st.s.timing.heartbeat ||
+		st.s.changes.accessRevision.Load() != st.askedRevision
+}
+
+// check asks what the gate asked when the stream opened, and returns "" or the
+// reason the stream ends.
+func (st *eventStream) check() string {
+	// A frame that stays buffered leaves when the handler returns, which
+	// would be after a no.
+	if st.out.flush() != nil {
+		return streamEndWriteFailed
+	}
+	// Both are read before the question, so that a change committed while it
+	// is asked leads to one more check.
+	revision, askedAt := st.s.changes.accessRevision.Load(), time.Now()
+	access := st.s.access[eventsPattern]
+	principal, _, err := st.s.chain.Resolve(st.r, access, true)
+	if reason := st.stopped(); reason != "" {
+		return reason
+	}
+	if _, refused := refusalOf(err); refused || err == nil && !access.Admits(principal) {
+		return streamEndAccessEnded
+	}
+	if err != nil {
+		st.s.logUnreadableState(st.r, err)
+		return streamEndAccessUnverified
+	}
+	st.askedRevision, st.askedAt = revision, askedAt
 	return ""
 }
 
@@ -182,7 +223,7 @@ func (st *eventStream) deliver() string {
 		}
 		page, running, err := st.readRun(sub)
 		if err != nil {
-			st.s.logger.Warn("run events read failed",
+			st.s.requestLogger(st.r).Warn("run events read failed",
 				slog.String("dispatch_id", sub.dispatchID),
 				slog.Any("error", err),
 			)
@@ -264,8 +305,8 @@ func (st *eventStream) emit(eventName string, data any) string {
 	if err != nil || st.out.put(frame) != nil {
 		return streamEndWriteFailed
 	}
-	if st.changeDue() && st.writeChange() != nil {
-		return streamEndWriteFailed
+	if st.changeDue() {
+		return st.writeChange()
 	}
 	return ""
 }

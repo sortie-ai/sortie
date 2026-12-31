@@ -1,6 +1,7 @@
 import { useLocation, useMatch } from "react-router";
 
 import { useStateQuery } from "@/api/queries";
+import { AccountMenu } from "@/app/AccountMenu";
 import { Kbd } from "@/app/Kbd";
 import { keyTip } from "@/app/key-tips";
 import { modifierLabel } from "@/app/keys";
@@ -190,6 +191,7 @@ export function TopBar({
               <CircleHelpIcon />
             </Button>
             <ThemeMenu />
+            <AccountMenu />
           </div>
         </div>
       </div>

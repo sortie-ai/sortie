@@ -5,15 +5,18 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"github.com/sortie-ai/sortie/internal/auth"
 	"github.com/sortie-ai/sortie/internal/domain"
 	"github.com/sortie-ai/sortie/internal/orchestrator"
 	"github.com/sortie-ai/sortie/internal/pricing"
@@ -32,16 +35,17 @@ type SnapshotFunc func() orchestrator.RuntimeSnapshotResult
 type RefreshFunc func() bool
 
 // RetryNowFunc makes the scheduled retry of the issue with the given
-// identifier due now; ctx is the request's context.
-type RetryNowFunc func(ctx context.Context, identifier string) orchestrator.RetryNowResult
+// identifier due now; ctx is the request's context and by is its caller.
+type RetryNowFunc func(ctx context.Context, identifier string, by orchestrator.Caller) orchestrator.RetryNowResult
 
 // AcknowledgeFunc records that a person has seen the attention item with the
-// given ID; ctx is the request's context.
-type AcknowledgeFunc func(ctx context.Context, itemID string) orchestrator.AcknowledgeResult
+// given ID; ctx is the request's context and by is its caller.
+type AcknowledgeFunc func(ctx context.Context, itemID string, by orchestrator.Caller) orchestrator.AcknowledgeResult
 
 // CheckNowFunc makes the next check of an issue's pending pull request
-// reaction of the given kind due now; ctx is the request's context.
-type CheckNowFunc func(ctx context.Context, identifier, kind string) orchestrator.CheckNowResult
+// reaction of the given kind due now; ctx is the request's context and by is
+// its caller.
+type CheckNowFunc func(ctx context.Context, identifier, kind string, by orchestrator.Caller) orchestrator.CheckNowResult
 
 // RunEventsFunc returns a copy of a running run's retained events, oldest
 // first, and false when no running run carries dispatchID.
@@ -351,6 +355,15 @@ type DBPingFunc func(ctx context.Context) error
 
 // Params holds construction-time dependencies for [New].
 type Params struct {
+	// Auth resolves the caller of every request. Required.
+	Auth *auth.Chain
+
+	// Accounts carries out sign-in, the administration of users, service
+	// accounts, and API tokens, and setup. When nil, the routes under
+	// /api/v1/auth/, /api/v1/users, /api/v1/service-accounts, and /host/ are
+	// not registered.
+	Accounts *auth.Accounts
+
 	// SnapshotFn returns the current runtime state. Called on each
 	// GET /api/v1/state, GET /api/v1/runs/issues, and
 	// GET /api/v1/{identifier}.
@@ -386,6 +399,10 @@ type Params struct {
 
 	// Addr is the TCP address to listen on (e.g. "127.0.0.1:8080").
 	Addr string
+
+	// GetCertificate answers each TLS handshake. When set, Serve speaks TLS
+	// alone. ServeHost never does.
+	GetCertificate func(*tls.ClientHelloInfo) (*tls.Certificate, error)
 
 	// Version is the build version string that the JSON API reports.
 	Version string
@@ -466,11 +483,16 @@ type Params struct {
 }
 
 // Server is the embedded HTTP server for the JSON API, the dashboard
-// application's assets, and metrics endpoints. Construct via [New]. Safe for concurrent use
+// application's assets, and metrics endpoints. Every route states the access
+// it requires of its caller. Construct via [New]. Safe for concurrent use
 // after construction.
 type Server struct {
 	httpServer      *http.Server
 	mux             *http.ServeMux
+	access          map[string]auth.Access // keyed by mux pattern; written only by [Server.handle]
+	chain           *auth.Chain
+	accounts        *auth.Accounts
+	handler         http.Handler
 	logger          *slog.Logger
 	snapshotFn      SnapshotFunc
 	refreshFn       RefreshFunc
@@ -501,6 +523,10 @@ type Server struct {
 
 	changes *changeFeed
 	timing  streamTiming
+
+	// [http.Server.TLSConfig] cannot answer this, because net/http fills it in
+	// when either listener starts to serve.
+	servesTLS bool
 }
 
 // Compile-time assertion: Server satisfies orchestrator.Observer.
@@ -508,8 +534,9 @@ var _ orchestrator.Observer = (*Server)(nil)
 
 // New creates a [Server] with all API routes registered on an internal
 // [http.ServeMux]. The server refuses a state-changing request that a page on
-// another origin sent. Does not start listening; call
-// [Server.ListenAndServe].
+// another origin sent, then a caller that [Params.Auth] does not admit to the
+// route. It panics when SnapshotFn, RefreshFn, or Auth is nil. Does not start
+// listening; call [Server.ListenAndServe].
 func New(params Params) *Server {
 	if params.SnapshotFn == nil {
 		panic("server.New: SnapshotFn must not be nil")
@@ -517,16 +544,20 @@ func New(params Params) *Server {
 	if params.RefreshFn == nil {
 		panic("server.New: RefreshFn must not be nil")
 	}
+	if params.Auth == nil {
+		panic("server.New: Auth must not be nil")
+	}
 
 	logger := params.Logger
 	if logger == nil {
 		logger = slog.Default()
 	}
 
-	mux := http.NewServeMux()
-
 	s := &Server{
-		mux:              mux,
+		mux:              http.NewServeMux(),
+		access:           make(map[string]auth.Access),
+		chain:            params.Auth,
+		accounts:         params.Accounts,
 		logger:           logger,
 		snapshotFn:       params.SnapshotFn,
 		refreshFn:        params.RefreshFn,
@@ -562,76 +593,163 @@ func New(params Params) *Server {
 
 	// Method-specific pattern so non-GET methods receive the default
 	// 405 response from Go's ServeMux.
-	mux.HandleFunc("GET /{$}", handleRoot)
-	mux.HandleFunc("GET /favicon.ico", handleFavicon)
-	mux.Handle("GET /ui/", ui.Handler())
+	s.handle("GET /{$}", auth.AllowAnyone, handleRoot)
+	s.handle("GET /favicon.ico", auth.AllowAnyone, handleFavicon)
+	s.handle("GET /ui/", auth.AllowAnyone, ui.Handler().ServeHTTP)
 
 	// Method-specific patterns ensure non-GET methods receive the
 	// default 405 response from Go's ServeMux.
-	mux.HandleFunc("GET /livez", s.handleLivez)
-	mux.HandleFunc("GET /readyz", s.handleReadyz)
+	s.handle("GET /livez", auth.AllowAnyone, s.handleLivez)
+	s.handle("GET /readyz", auth.AllowAnyone, s.handleReadyz)
 
 	// Method-agnostic patterns with internal method checking ensure
 	// 405 responses use JSON error envelopes instead of the default
 	// plain-text body from Go's ServeMux.
-	mux.HandleFunc("/api/v1/state", s.routeState)
-	mux.HandleFunc("/api/v1/runs", s.routeRuns)
-	mux.HandleFunc("/api/v1/runs/issues", s.routeIssueGroups)
-	mux.HandleFunc("/api/v1/runs/{dispatch_id}/events", s.routeRunEvents)
-	mux.HandleFunc("/api/v1/stats", s.routeStats)
-	mux.HandleFunc("/api/v1/stats/span", s.routeStatsSpan)
-	mux.HandleFunc("/api/v1/prices", s.routePrices)
-	mux.HandleFunc("/api/v1/refresh", s.routeRefresh)
-	mux.HandleFunc("/api/v1/retries/{identifier}/run", s.routeRetryNow)
-	mux.HandleFunc("/api/v1/attention/{id}/acknowledge", s.routeAcknowledge)
-	mux.HandleFunc("/api/v1/reactions/{identifier}/{kind}/check", s.routeCheckNow)
-	mux.HandleFunc("/api/v1/events", s.routeEvents)
-	mux.HandleFunc("/api/v1/{identifier}", s.routeIssueDetail)
+	s.handle("/api/v1/state", auth.RequireViewer, s.routeState)
+	s.handle("/api/v1/runs", auth.RequireViewer, s.routeRuns)
+	s.handle("/api/v1/runs/issues", auth.RequireViewer, s.routeIssueGroups)
+	s.handle("/api/v1/runs/{dispatch_id}/events", auth.RequireViewer, s.routeRunEvents)
+	s.handle("/api/v1/stats", auth.RequireViewer, s.routeStats)
+	s.handle("/api/v1/stats/span", auth.RequireViewer, s.routeStatsSpan)
+	s.handle("/api/v1/prices", auth.RequireViewer, s.routePrices)
+	s.handle("/api/v1/refresh", auth.RequireOperator, s.routeRefresh)
+	s.handle("/api/v1/retries/{identifier}/run", auth.RequireOperator, s.routeRetryNow)
+	s.handle("/api/v1/attention/{id}/acknowledge", auth.RequireOperator, s.routeAcknowledge)
+	s.handle("/api/v1/reactions/{identifier}/{kind}/check", auth.RequireOperator, s.routeCheckNow)
+	s.handle(eventsPattern, auth.RequireViewer, s.routeEvents)
+	s.handle("/api/v1/{identifier}", auth.RequireViewer, s.routeIssueDetail)
 
-	if params.MetricsRegistry != nil {
-		mux.Handle("GET /metrics", promhttp.InstrumentMetricHandler(
-			params.MetricsRegistry,
-			promhttp.HandlerFor(params.MetricsRegistry, promhttp.HandlerOpts{}),
-		))
+	if params.Accounts != nil {
+		s.handleIdentityRoutes()
 	}
 
-	protection := http.NewCrossOriginProtection()
-	protection.SetDenyHandler(http.HandlerFunc(s.crossOriginForbidden))
+	if params.MetricsRegistry != nil {
+		s.handle("GET /metrics", auth.AllowAnyoneWhileOff, promhttp.InstrumentMetricHandler(
+			params.MetricsRegistry,
+			promhttp.HandlerFor(params.MetricsRegistry, promhttp.HandlerOpts{}),
+		).ServeHTTP)
+	}
+
+	s.handler = s.guarded()
 
 	s.httpServer = &http.Server{
 		Addr:              params.Addr,
-		Handler:           protection.Handler(mux),
+		Handler:           s.handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
 		IdleTimeout:       60 * time.Second,
+		BaseContext:       baseContext,
+		ErrorLog:          slog.NewLogLogger(serverErrorHandler{logger.Handler()}, slog.LevelInfo),
+	}
+	if params.GetCertificate != nil {
+		s.servesTLS = true
+		// Certificates stays empty, or a client that names no server gets its
+		// first entry forever. The host socket may serve first, and without h2
+		// net/http would then set up no HTTP/2 for either listener.
+		s.httpServer.TLSConfig = &tls.Config{
+			GetCertificate: params.GetCertificate,
+			NextProtos:     []string{"h2", "http/1.1"},
+		}
 	}
 	s.httpServer.RegisterOnShutdown(s.changes.close)
 
 	return s
 }
 
-// Mux returns the underlying [*http.ServeMux] so callers can register
-// additional routes beyond those registered by [New]. When
-// [Params.MetricsRegistry] is non-nil, New registers GET /metrics
-// internally; Mux remains available for any further external routes. A
-// handler built from the returned mux alone skips the cross-origin check.
-func (s *Server) Mux() *http.ServeMux {
-	return s.mux
+// handleIdentityRoutes registers what [New] and [HostHandler] both serve, so a
+// command meets the same rules with and without a running server.
+func (s *Server) handleIdentityRoutes() {
+	s.handle(signInPattern, auth.AllowAnyone, s.routeSignIn)
+	s.handle(exchangePattern, auth.AllowAnyone, s.routeExchange)
+	s.handle("/api/v1/auth/sign-out", auth.RequireCredential, s.routeSignOut)
+	s.handle("/api/v1/users", auth.RequireAdmin, s.routeUsers)
+	s.handle("/api/v1/users/{id}/role", auth.RequireAdmin, s.routeUserRole)
+	s.handle("/api/v1/users/{id}/invite", auth.RequireAdmin, s.routeUserInvite)
+	s.handle("/api/v1/users/{id}/reset", auth.RequireAdmin, s.routeUserReset)
+	s.handle("/api/v1/users/{id}/disable", auth.RequireAdmin, s.routeUserDisable)
+	s.handle("/api/v1/service-accounts", auth.RequireAdmin, s.routeServiceAccounts)
+	s.handle("/api/v1/service-accounts/{id}/role", auth.RequireAdmin, s.routeServiceAccountRole)
+	s.handle("/api/v1/service-accounts/{id}/disable", auth.RequireAdmin, s.routeServiceAccountDisable)
+	s.handle("/api/v1/service-accounts/{id}/tokens", auth.RequireAdmin, s.routeAPITokens)
+	s.handle("/api/v1/service-accounts/{id}/tokens/{token_id}/revoke", auth.RequireAdmin, s.routeAPITokenRevoke)
+	s.handle("/host/setup-link", auth.RequireHost, s.routeSetupLink)
+	s.handle("/host/authentication/on", auth.RequireHost, s.routeAuthenticationOn)
+	s.handle("/host/authentication/off", auth.RequireHost, s.routeAuthenticationOff)
+}
+
+func (s *Server) guarded() http.Handler {
+	protection := http.NewCrossOriginProtection()
+	protection.SetDenyHandler(http.HandlerFunc(s.crossOriginForbidden))
+	return protection.Handler(http.HandlerFunc(s.gate))
+}
+
+// HostHandler returns a handler that serves the identity and host routes alone
+// and resolves every request as the host. It is only for a caller that already
+// controls the host, and must never be given a network listener. A nil logger
+// means [slog.Default].
+func HostHandler(chain *auth.Chain, accounts *auth.Accounts, logger *slog.Logger) http.Handler {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	s := &Server{
+		mux:      http.NewServeMux(),
+		access:   make(map[string]auth.Access),
+		chain:    chain,
+		accounts: accounts,
+		logger:   logger,
+		changes:  newChangeFeed(),
+	}
+	s.handleIdentityRoutes()
+	handler := s.guarded()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r.WithContext(auth.WithHostPeer(r.Context())))
+	})
+}
+
+// Private, so that only [Server.ServeHost] can mark a connection as the host's.
+type hostListener struct{ net.Listener }
+
+func baseContext(ln net.Listener) context.Context {
+	if _, isHost := ln.(hostListener); isHost {
+		return auth.WithHostPeer(context.Background())
+	}
+	return context.Background()
+}
+
+// Handler returns what the server serves, the cross-origin and access checks
+// included.
+func (s *Server) Handler() http.Handler {
+	return s.handler
 }
 
 // ListenAndServe starts the HTTP listener. Blocks until the server is
 // shut down or an unrecoverable error occurs. Returns
-// [http.ErrServerClosed] on graceful shutdown.
+// [http.ErrServerClosed] on graceful shutdown. It speaks TLS alone when
+// [Params.GetCertificate] is set.
 func (s *Server) ListenAndServe() error {
+	if s.servesTLS {
+		return s.httpServer.ListenAndServeTLS("", "")
+	}
 	return s.httpServer.ListenAndServe()
 }
 
 // Serve accepts connections on the provided [net.Listener]. Use this
 // instead of [Server.ListenAndServe] when the listener is pre-bound
-// (e.g. to discover the actual port for ephemeral port 0).
+// (e.g. to discover the actual port for ephemeral port 0). It speaks TLS alone
+// when [Params.GetCertificate] is set.
 func (s *Server) Serve(ln net.Listener) error {
+	if s.servesTLS {
+		return s.httpServer.ServeTLS(ln, "", "")
+	}
 	return s.httpServer.Serve(ln)
+}
+
+// ServeHost accepts connections on ln and serves every one of them as the host,
+// so ln must admit no caller but one who controls the host. It blocks as
+// [Server.Serve] does, and [Server.Shutdown] closes both listeners.
+func (s *Server) ServeHost(ln net.Listener) error {
+	return s.httpServer.Serve(hostListener{ln})
 }
 
 // Shutdown gracefully shuts down the server without interrupting
@@ -658,6 +776,30 @@ func (s *Server) SetDraining() {
 // any goroutine, before [Server.Serve] and after [Server.Shutdown].
 func (s *Server) OnStateChange() {
 	s.changes.publish()
+}
+
+// serverErrorHandler gives each line of [http.Server.ErrorLog] its level, which
+// [slog.NewLogLogger] fixes for all of them.
+type serverErrorHandler struct{ slog.Handler }
+
+func (h serverErrorHandler) Handle(ctx context.Context, record slog.Record) error {
+	// A TCP health check ends one handshake each time it connects.
+	if strings.HasPrefix(record.Message, "http: TLS handshake error") {
+		record.Level = slog.LevelDebug
+		// The logger asked Enabled about its fixed level alone.
+		if !h.Enabled(ctx, record.Level) {
+			return nil
+		}
+	}
+	return h.Handler.Handle(ctx, record)
+}
+
+func (h serverErrorHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return serverErrorHandler{h.Handler.WithAttrs(attrs)}
+}
+
+func (h serverErrorHandler) WithGroup(name string) slog.Handler {
+	return serverErrorHandler{h.Handler.WithGroup(name)}
 }
 
 // handleRoot redirects to the dashboard application. The header is written

@@ -2276,3 +2276,76 @@ func TestNewGiteaAdapter_ProjectURL(t *testing.T) {
 		})
 	}
 }
+
+// A scoped token without read:organization gets a 403 on the organization
+// labels for a user-owned repository too. The active label check must still run
+// against the repository labels, warning about the unread organization labels
+// only when an active label is missing, while a 401 still fails the read.
+func TestFetchCandidateIssues_ActiveLabelCheckOrganizationLabelsDenied(t *testing.T) {
+	tests := []struct {
+		name       string
+		status     int
+		repoLabels string
+		wantLogs   []string
+		denyLogs   []string
+	}{
+		{
+			name:       "403 with an active label missing warns with the cause",
+			status:     http.StatusForbidden,
+			repoLabels: `[{"id":1,"name":"backlog"},{"id":3,"name":"review"}]`,
+			wantLogs:   []string{"level=WARN msg=\"organization labels not readable", "read:organization", `missing from tracker labels" label=in-progress`},
+			denyLogs:   []string{"failed to read tracker labels"},
+		},
+		{
+			name:       "403 with every active label present stays below WARN",
+			status:     http.StatusForbidden,
+			repoLabels: `[{"id":1,"name":"backlog"},{"id":2,"name":"in-progress"},{"id":3,"name":"review"}]`,
+			denyLogs:   []string{"level=WARN"},
+		},
+		{
+			name:       "401 fails the read",
+			status:     http.StatusUnauthorized,
+			repoLabels: `[{"id":1,"name":"backlog"},{"id":3,"name":"review"}]`,
+			wantLogs:   []string{"failed to read tracker labels"},
+			denyLogs:   []string{"configured active label missing"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			old := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+			t.Cleanup(func() { slog.SetDefault(old) })
+
+			mux := newPreflightMux(t)
+			mux.HandleFunc("GET /api/v1/repos/"+testOwner+"/"+testRepo+"/labels", func(w http.ResponseWriter, r *http.Request) {
+				w.Write([]byte(tt.repoLabels)) //nolint:errcheck // test helper
+			})
+			mux.HandleFunc("GET /api/v1/orgs/"+testOwner+"/labels", func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tt.status)
+				w.Write([]byte(`{"message":"token does not have at least one of required scope(s), required=[read:organization]"}`)) //nolint:errcheck // test helper
+			})
+			mux.HandleFunc("GET /api/v1/repos/"+testOwner+"/"+testRepo+"/issues", func(w http.ResponseWriter, r *http.Request) {
+				w.Write([]byte(`[]`)) //nolint:errcheck // test helper
+			})
+			a := mustAdapter(t, mux)
+
+			if _, err := a.FetchCandidateIssues(context.Background()); err != nil {
+				t.Fatalf("FetchCandidateIssues: %v", err)
+			}
+
+			out := buf.String()
+			for _, want := range tt.wantLogs {
+				if !strings.Contains(out, want) {
+					t.Errorf("log lacks %q\noutput: %s", want, out)
+				}
+			}
+			for _, deny := range tt.denyLogs {
+				if strings.Contains(out, deny) {
+					t.Errorf("log has %q\noutput: %s", deny, out)
+				}
+			}
+		})
+	}
+}

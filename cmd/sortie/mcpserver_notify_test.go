@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -12,7 +13,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -26,6 +29,7 @@ import (
 	"github.com/sortie-ai/sortie/internal/prompt"
 	"github.com/sortie-ai/sortie/internal/registry"
 	"github.com/sortie-ai/sortie/internal/storage/sqlite"
+	"github.com/sortie-ai/sortie/internal/tool/notify"
 	"github.com/sortie-ai/sortie/internal/waittest"
 	"github.com/sortie-ai/sortie/internal/workflow"
 	"github.com/sortie-ai/sortie/internal/workspacekit"
@@ -262,6 +266,8 @@ func (m *notifyE2EWorkflowManager) Reload() error           { return nil }
 func (m *notifyE2EWorkflowManager) WorkflowAbsPath() string { return m.absPath }
 
 func (m *notifyE2EWorkflowManager) LoadStatus() workflow.LoadStatus { return workflow.LoadStatus{} }
+
+func (m *notifyE2EWorkflowManager) LoadGeneration() uint64 { return 0 }
 
 func notifyE2EBaseConfig(root string) config.ServiceConfig {
 	return config.ServiceConfig{
@@ -1245,4 +1251,106 @@ func TestMCPServerNotify_KilledClaimant(t *testing.T) {
 		t.Errorf("webhook recorded %d requests after the recovered call, want exactly 1", n)
 	}
 	assertRateLimited(t, execNotify(t, tool), "after the recovered call counted")
+}
+
+func warnedDestinations(t *testing.T, logs *bytes.Buffer) []string {
+	t.Helper()
+	var destinations []string
+	for line := range strings.SplitSeq(strings.TrimSpace(logs.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var record struct {
+			Level       string `json:"level"`
+			Destination string `json:"destination"`
+		}
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			t.Fatalf("unmarshal log line %q: %v", line, err)
+		}
+		if record.Level == slog.LevelWarn.String() {
+			destinations = append(destinations, record.Destination)
+		}
+	}
+	return destinations
+}
+
+func sendAgentMessage(t *testing.T, templates map[string]any) (text string, warned []string) {
+	t.Helper()
+	srv, bodies := newCapturingServer(t)
+	entry := config.NotificationBackend{
+		Kind:   "slack",
+		Events: []domain.EventType{domain.EventAgentMessage, domain.EventSessionFailed},
+		Config: map[string]any{"webhook_url": srv.URL},
+	}
+	if templates != nil {
+		entry.Templates = templates
+	}
+	backends := []config.NotificationBackend{
+		{Kind: "webhook", Events: []domain.EventType{domain.EventSessionFailed}},
+		entry,
+	}
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+
+	tool, err := buildNotifyTool(backends, notify.NotificationEnvelopeContext{}, testNotifySessionIDFunc, testAlwaysReserveSlot, logger)
+	if err != nil {
+		t.Fatalf("buildNotifyTool: %v", err)
+	}
+	if tool == nil || tool.Name() != "notify_operator" {
+		t.Fatalf("buildNotifyTool = %v, want the notify_operator tool", tool)
+	}
+	if res := execNotify(t, tool); !res.Success {
+		t.Fatalf("notify_operator call failed: %+v", res)
+	}
+	text, _ = bodies.latest(t)["text"].(string)
+	return text, warnedDestinations(t, &logs)
+}
+
+func TestMCPServerNotify_AgentMessageTemplate(t *testing.T) {
+	t.Parallel()
+
+	builtIn, _ := sendAgentMessage(t, nil)
+	if builtIn == "" {
+		t.Fatal("built-in agent.message text = \"\", want the slack text field")
+	}
+	const unknownName = "{{ .no_such_name }}"
+
+	tests := []struct {
+		name      string
+		templates map[string]any
+		wantText  string
+		wantWarn  []string
+	}{
+		{
+			name:      "valid template text reaches the destination",
+			templates: map[string]any{"agent.message": "ops: {{ .title }}"},
+			wantText:  "ops: T",
+		},
+		{
+			name:      "broken template sends the built-in text and warns once with the destination",
+			templates: map[string]any{"agent.message": unknownName},
+			wantText:  builtIn,
+			wantWarn:  []string{"notifications[1]"},
+		},
+		{
+			name:      "broken template on another event is neither checked nor reported",
+			templates: map[string]any{"agent.message": "ops: {{ .title }}", "session.failed": unknownName},
+			wantText:  "ops: T",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			gotText, gotWarn := sendAgentMessage(t, tt.templates)
+
+			if gotText != tt.wantText {
+				t.Errorf("notify_operator text with templates %v = %q, want %q", tt.templates, gotText, tt.wantText)
+			}
+			if !slices.Equal(gotWarn, tt.wantWarn) {
+				t.Errorf("warned destinations with templates %v = %v, want %v", tt.templates, gotWarn, tt.wantWarn)
+			}
+		})
+	}
 }

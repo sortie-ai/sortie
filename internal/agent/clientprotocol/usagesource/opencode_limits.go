@@ -24,17 +24,25 @@ const (
 	OpenCodeQuotaError            = "provider.quota"
 	OpenCodeBudgetLimitError      = "provider.budget-limit"
 	OpenCodeModelBudgetLimitError = "provider.model-budget-limit"
+	OpenCodeGoLimitError          = "provider.go-limit"
 )
+
+// OpenCodeOutputLimitError is the runtime's name for a session error that
+// reports the turn ended because the answer reached the output token limit
+// after the runtime's own continuations were exhausted. It is a token
+// limit, not a usage-limit refusal.
+const OpenCodeOutputLimitError = "output-limit"
 
 // OpenCodeRefusal reports whether name, matched exactly, is a usage-limit refusal and
 // returns the limit it ends a turn with. Every refusal is model-only: one
 // configuration reaches models of several providers, and the refusal comes
-// from the provider serving the run's model. A throttle such as
+// from the provider serving the run's model. The limit also says that the
+// runtime shows every model request it makes in a turn. A throttle such as
 // provider.rate-limit is not a refusal.
 func OpenCodeRefusal(name string) (domain.UsageLimit, bool) {
 	switch name {
-	case OpenCodeFreeLimitError, OpenCodeQuotaError, OpenCodeBudgetLimitError, OpenCodeModelBudgetLimitError:
-		return domain.UsageLimit{ModelOnly: true}, true
+	case OpenCodeFreeLimitError, OpenCodeQuotaError, OpenCodeBudgetLimitError, OpenCodeModelBudgetLimitError, OpenCodeGoLimitError:
+		return domain.UsageLimit{ModelOnly: true, ShowsRequests: true}, true
 	}
 	return domain.UsageLimit{}, false
 }
@@ -44,7 +52,7 @@ func OpenCodeRefusal(name string) (domain.UsageLimit, bool) {
 // metered: any provider can send it.
 func OpenCodeConsoleMetered(name string) bool {
 	switch name {
-	case OpenCodeFreeLimitError, OpenCodeBudgetLimitError, OpenCodeModelBudgetLimitError:
+	case OpenCodeFreeLimitError, OpenCodeBudgetLimitError, OpenCodeModelBudgetLimitError, OpenCodeGoLimitError:
 		return true
 	}
 	return false

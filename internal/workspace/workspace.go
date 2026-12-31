@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/sortie-ai/sortie/internal/workspacekit"
 )
 
 // unsafeChars matches any character not in the allowed set for
@@ -46,7 +48,8 @@ type EnsureResult struct {
 // SanitizeKey derives a safe directory name from an issue identifier
 // by replacing every character not in [A-Za-z0-9._-] with underscore.
 // Returns a [*PathError] if the input is empty or the sanitized result
-// is "." or ".." (filesystem special names).
+// is "." or ".." (filesystem special names) or the reserved
+// [workspacekit.SortieDir] in any letter case.
 func SanitizeKey(identifier string) (string, error) {
 	if identifier == "" {
 		return "", &PathError{
@@ -63,6 +66,17 @@ func SanitizeKey(identifier string) (string, error) {
 			Op:         "sanitize",
 			Identifier: identifier,
 			Err:        errors.New("sanitized key is a filesystem special name"),
+		}
+	}
+
+	// Beside a database kept in the workspace root, this directory holds the
+	// lock of the store, and a workspace is removed with everything in it. Some
+	// file systems ignore letter case.
+	if strings.EqualFold(key, workspacekit.SortieDir) {
+		return "", &PathError{
+			Op:         "sanitize",
+			Identifier: identifier,
+			Err:        errors.New("sanitized key is reserved for the files of Sortie"),
 		}
 	}
 
@@ -220,9 +234,10 @@ func Ensure(root, identifier string) (EnsureResult, error) {
 }
 
 // ListWorkspaceKeys returns the names of direct child directories
-// under root. Non-directory entries and symlinks are skipped. Returns
-// an empty slice (not nil) if root does not exist or contains no
-// directories.
+// under root. Non-directory entries, symlinks, and the reserved
+// [workspacekit.SortieDir] directory, which sits beside a database kept in
+// root, are skipped. Returns an empty slice (not nil) if root does not exist
+// or contains no directories.
 //
 // This function does not validate or reverse-map keys to identifiers;
 // callers are responsible for matching keys against known issue
@@ -265,7 +280,7 @@ func ListWorkspaceKeys(root string) ([]string, error) {
 			}
 			return nil, statErr
 		}
-		if fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 {
+		if fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 && entry.Name() != workspacekit.SortieDir {
 			keys = append(keys, entry.Name())
 		}
 	}

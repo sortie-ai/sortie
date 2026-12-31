@@ -81,3 +81,11 @@ export function useDocumentStatus(
     iconLink().href = next.icon;
   }, [condition, attention, project, frozen]);
 }
+
+/** Titles a screen outside the shell, whose icon carries no dot. */
+export function useScreenDocument(title: string): void {
+  useEffect(() => {
+    document.title = title;
+    iconLink().href = faviconUrl(undefined);
+  }, [title]);
+}

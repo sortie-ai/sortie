@@ -50,10 +50,11 @@ func computeCIPendingDelay(base time.Duration, attempts int) time.Duration {
 // Entries that are not yet due (PendingRetryAt in the future) are
 // re-enqueued without making an API call, applying exponential backoff.
 // An entry's age is measured from the last head this process recorded,
-// falling back to the entry's creation time before any head is recorded;
-// past params.CIWatchWindow the entry and its attempt counter are dropped
-// and a warning is logged, unless an escalation stands, which the window
-// never ages out. A zero or negative CIWatchWindow disables the bound.
+// falling back to the entry's creation time before any head is recorded, or
+// from the next check its last wait under a park set when that is later; past
+// params.CIWatchWindow the entry and its attempt counter are dropped and a
+// warning is logged, unless an escalation stands, which the window never ages
+// out. A zero or negative CIWatchWindow disables the bound.
 func reconcileCIStatus(state *State, params ReconcileParams, log *slog.Logger, ctx context.Context, metrics domain.Metrics) {
 	if params.CIProvider == nil || params.SCMAdapter == nil {
 		return
@@ -85,10 +86,7 @@ func reconcileCIStatus(state *State, params ReconcileParams, log *slog.Logger, c
 		entryLog := logging.WithIssue(log, pending.IssueID, pending.Identifier)
 		rkey := ReactionKey(pending.IssueID, ReactionKindCI)
 
-		ageBasis := pending.CreatedAt
-		if !pending.HeadRecordedAt.IsZero() {
-			ageBasis = pending.HeadRecordedAt
-		}
+		ageBasis := watchBasis(pending)
 		if params.CIWatchWindow > 0 && !pending.escalationStands() && now.Sub(ageBasis) > params.CIWatchWindow {
 			cancelReactionTriage(pending)
 			delete(state.ReactionAttempts, rkey)
@@ -235,7 +233,7 @@ func reconcileCIStatus(state *State, params ReconcileParams, log *slog.Logger, c
 			continue
 		}
 
-		result, err := params.CIProvider.FetchCIStatus(ctx, status.HeadSHA)
+		result, err := params.CIProvider.FetchCIStatus(ctx, ciData.Owner, ciData.Repo, status.HeadSHA)
 		if err != nil {
 			pending.PendingAttempts++
 			delay := computeCIPendingDelay(base, pending.PendingAttempts)
@@ -267,7 +265,7 @@ func reconcileCIStatus(state *State, params ReconcileParams, log *slog.Logger, c
 			// head.
 			cancelReactionTriage(pending)
 			if pending.EscalationTrigger == EscalationTriggerTriage {
-				clearCIDispatchedMark(ctx, params.Store, pending.IssueID, status.HeadSHA, entryLog)
+				clearDispatchedMark(ctx, params.Store, pending.IssueID, ReactionKindCI, status.HeadSHA, entryLog)
 			}
 			endEscalation(ctx, params.Store, pending, entryLog)
 			delete(state.ReactionAttempts, rkey)
@@ -297,6 +295,16 @@ func reconcileCIStatus(state *State, params ReconcileParams, log *slog.Logger, c
 				delay := computeCIPendingDelay(base, pending.PendingAttempts)
 				pending.PendingRetryAt = now.Add(delay)
 				requeueReaction(state, key, pending, waitPollInterval)
+				continue
+			}
+
+			if parkHoldsReactions(state, pending.IssueID) {
+				logParkDeferral(entryLog, ReactionKindCI)
+				pending.PendingAttempts++
+				delay := computeCIPendingDelay(base, pending.PendingAttempts)
+				pending.PendingRetryAt = now.Add(delay)
+				pending.WatchRestartedAt = pending.PendingRetryAt
+				requeueReaction(state, key, pending, waitParked)
 				continue
 			}
 
@@ -427,24 +435,24 @@ func applyCIEpochTransition(
 	)
 }
 
-// clearCIDispatchedMark lifts the dispatched mark of a head whose triage
-// escalation a passing verdict just ended, so a later failing verdict on
-// the same head reaches the triage gate again instead of being skipped as
-// dispatched. The store has no operation that clears the flag alone, so
-// the row is deleted and written back for the same head; a failure
-// between the two leaves no row, which the next pass reads as a head
-// change.
-func clearCIDispatchedMark(ctx context.Context, store ReconcileStore, issueID, head string, log *slog.Logger) {
-	if err := store.DeleteReactionFingerprint(ctx, issueID, ReactionKindCI); err != nil {
-		log.Warn("failed to clear the dispatched mark of a triage-escalated head",
-			slog.String("head_sha", head),
+// clearDispatchedMark lifts the dispatched mark of a reaction's fingerprint,
+// so that a later pass acts on the same subject instead of skipping it as
+// dispatched. The store has no operation that clears the flag alone, so the
+// row is deleted and written back; a failure between the two leaves no row,
+// which the next pass reads as a new fingerprint.
+func clearDispatchedMark(ctx context.Context, store storage.ReactionFingerprintStore, issueID, kind, fingerprint string, log *slog.Logger) {
+	if err := store.DeleteReactionFingerprint(ctx, issueID, kind); err != nil {
+		log.Warn("failed to clear the dispatched mark of a reaction",
+			slog.String("reaction_kind", kind),
+			slog.String("fingerprint", fingerprint),
 			slog.Any("error", err),
 		)
 		return
 	}
-	if err := store.UpsertReactionFingerprint(ctx, issueID, ReactionKindCI, head); err != nil {
+	if err := store.UpsertReactionFingerprint(ctx, issueID, kind, fingerprint); err != nil {
 		log.Warn("failed to restore the reaction fingerprint after clearing the dispatched mark",
-			slog.String("head_sha", head),
+			slog.String("reaction_kind", kind),
+			slog.String("fingerprint", fingerprint),
 			slog.Any("error", err),
 		)
 	}

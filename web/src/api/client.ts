@@ -1,6 +1,12 @@
+import { reportRefusal } from "@/api/access";
+import { actedRecently } from "@/lib/activity";
+import { isProtectedOrigin } from "@/lib/setup-address";
+
 import type {
   AcknowledgeResponse,
   CheckNowResponse,
+  ErrorDetail,
+  ExchangeRequest,
   IssueDetailResponse,
   IssueGroupsResponse,
   PricesResponse,
@@ -8,6 +14,7 @@ import type {
   Report,
   RetryNowResponse,
   RunsResponse,
+  SignInRequest,
   SpanReport,
   StateResponse,
 } from "@/api/types.gen";
@@ -20,32 +27,56 @@ export class ApiError extends Error {
   readonly code: string | null;
   readonly serverMessage: string | null;
 
-  constructor(status: number, code: string | null, serverMessage: string | null) {
+  readonly setup: "command" | "file" | null;
+  readonly userName: string | null;
+
+  constructor(
+    status: number,
+    code: string | null,
+    serverMessage: string | null,
+    setup: "command" | "file" | null = null,
+    userName: string | null = null,
+  ) {
     super(serverMessage ?? (status === 0 ? "No response" : `HTTP ${status}`));
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.serverMessage = serverMessage;
+    this.setup = setup;
+    this.userName = userName;
   }
 }
 
-async function errorFrom(response: Response): Promise<ApiError> {
+async function readError(response: Response): Promise<ApiError> {
   try {
     const body: unknown = await response.json();
-    const envelope = (body as { error?: { code?: unknown; message?: unknown } } | null)?.error;
+    const envelope = (body as { error?: Partial<Record<keyof ErrorDetail, unknown>> } | null)
+      ?.error;
     return new ApiError(
       response.status,
       typeof envelope?.code === "string" ? envelope.code : null,
       typeof envelope?.message === "string" ? envelope.message : null,
+      envelope?.setup === "command" || envelope?.setup === "file" ? envelope.setup : null,
+      typeof envelope?.user_name === "string" ? envelope.user_name : null,
     );
   } catch {
     return new ApiError(response.status, null, null);
   }
 }
 
+async function errorFrom(response: Response, isStateRead = false): Promise<ApiError> {
+  const error = await readError(response);
+  reportRefusal(error, isStateRead);
+  return error;
+}
+
 async function send(path: string, init: RequestInit): Promise<Response> {
+  const headers = new Headers(init.headers);
+  if (!actedRecently()) {
+    headers.set("Sortie-Automatic", "1");
+  }
   try {
-    return await fetch(`${API_ROOT}${path}`, init);
+    return await fetch(`${API_ROOT}${path}`, { ...init, headers });
   } catch (error) {
     if (init.signal?.aborted) {
       throw error;
@@ -74,6 +105,32 @@ async function postJson<T, S extends number>(
   return { status, body: (await response.json()) as T };
 }
 
+// Over plain HTTP a secret has crossed the network by the time Sortie refuses it. The transport rule
+// comes before the token is looked up, so only the refusal of an empty token shows that it passed.
+async function requireAcceptedTransport(): Promise<void> {
+  if (isProtectedOrigin()) {
+    return;
+  }
+  try {
+    await postCredential("auth/exchange", { token: "", password: "" });
+  } catch (error) {
+    if (!(error instanceof ApiError && error.code === "link_not_valid")) {
+      throw error;
+    }
+  }
+}
+
+async function postCredential(path: string, body?: SignInRequest | ExchangeRequest): Promise<void> {
+  const response = await send(path, {
+    method: "POST",
+    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (response.status !== 204) {
+    throw await errorFrom(response);
+  }
+}
+
 function withQuery(path: string, query: Record<string, string | number | undefined>): string {
   const params = new URLSearchParams();
   for (const [name, value] of Object.entries(query)) {
@@ -85,8 +142,27 @@ function withQuery(path: string, query: Record<string, string | number | undefin
   return text === "" ? path : `${path}?${text}`;
 }
 
-export function getState(signal?: AbortSignal): Promise<StateResponse> {
-  return getJson<StateResponse>("state", signal);
+export async function signIn(name: string, password: string): Promise<void> {
+  await requireAcceptedTransport();
+  return postCredential("auth/sign-in", { name, password });
+}
+
+/** Spends a setup, invite, or reset token; an empty password spends nothing and is refused. */
+export async function exchange(body: ExchangeRequest): Promise<void> {
+  await requireAcceptedTransport();
+  return postCredential("auth/exchange", body);
+}
+
+export function signOut(): Promise<void> {
+  return postCredential("auth/sign-out");
+}
+
+export async function getState(signal?: AbortSignal): Promise<StateResponse> {
+  const response = await send("state", { signal });
+  if (!response.ok) {
+    throw await errorFrom(response, true);
+  }
+  return (await response.json()) as StateResponse;
 }
 
 export function getIssue(identifier: string, signal?: AbortSignal): Promise<IssueDetailResponse> {

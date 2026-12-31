@@ -12,7 +12,7 @@ var _ CIStatusProvider = (*mockCIStatusProvider)(nil)
 
 type mockCIStatusProvider struct{}
 
-func (m *mockCIStatusProvider) FetchCIStatus(_ context.Context, _ string) (CIResult, error) {
+func (m *mockCIStatusProvider) FetchCIStatus(_ context.Context, _, _, _ string) (CIResult, error) {
 	return CIResult{}, nil
 }
 

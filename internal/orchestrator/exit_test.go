@@ -40,6 +40,7 @@ type mockExitStore struct {
 	storage.ParkedIssueStore
 	storage.ReactionHandoffStore
 	storage.StageHopStore
+	storage.ReactionFingerprintStore
 	reactionActivityLog
 	livePassLog
 	noopOutcomeRecorder
@@ -1173,6 +1174,7 @@ func TestHandleWorkerExit_UsageLimit(t *testing.T) {
 	kindKey := UsageLimitHoldKey{AgentKind: "mock"}
 	modelKey := UsageLimitHoldKey{AgentKind: "mock", ModelOnly: true, Model: "opus"}
 	turnFailed := &domain.AgentError{Kind: domain.ErrTurnFailed}
+	everyRequestShown := &domain.AgentError{Kind: domain.ErrUsageLimit, UsageLimit: &domain.UsageLimit{ResetsAt: reset, ShowsRequests: true}}
 
 	tests := []struct {
 		name         string
@@ -1180,6 +1182,7 @@ func TestHandleWorkerExit_UsageLimit(t *testing.T) {
 		normal       bool
 		measured     bool
 		outputTokens int64
+		unaccounted  int
 		notified     bool
 		prior        *UsageLimitHold
 
@@ -1200,7 +1203,19 @@ func TestHandleWorkerExit_UsageLimit(t *testing.T) {
 			wantStatus: "failed", wantDue: reset, wantKey: kindKey, wantHold: UsageLimitHold{ResetsAt: reset, Since: now}, wantSaves: 1,
 		},
 		{
-			name: "no token figure keeps the failed status", err: usageRefusal(reset, false),
+			name: "no token figure keeps the failed status on a runtime not known to show every request", err: usageRefusal(reset, false),
+			wantStatus: "failed", wantDue: reset, wantKey: kindKey, wantHold: UsageLimitHold{ResetsAt: reset, Since: now}, wantSaves: 1,
+		},
+		{
+			name: "no token figure on a runtime that shows every request waits for the reset", err: everyRequestShown,
+			wantStatus: "usage_limited", wantDue: reset, wantKey: kindKey, wantHold: UsageLimitHold{ResetsAt: reset, Since: now}, wantSaves: 1,
+		},
+		{
+			name: "streamed output with no token figure keeps the failed status", err: everyRequestShown, outputTokens: 5,
+			wantStatus: "failed", wantDue: reset, wantKey: kindKey, wantHold: UsageLimitHold{ResetsAt: reset, Since: now}, wantSaves: 1,
+		},
+		{
+			name: "unaccounted turn keeps the failed status beside a measured zero", err: everyRequestShown, measured: true, unaccounted: 1,
 			wantStatus: "failed", wantDue: reset, wantKey: kindKey, wantHold: UsageLimitHold{ResetsAt: reset, Since: now}, wantSaves: 1,
 		},
 		{
@@ -1273,7 +1288,7 @@ func TestHandleWorkerExit_UsageLimit(t *testing.T) {
 			params.Router = mustRouter(t, tracker, spyLookup(slack), route.Inputs{
 				Entries: []config.NotificationBackend{subscribe("slack", domain.EventSessionFailed)},
 			})
-			result := WorkerResult{IssueID: issueID, Identifier: issueID + "-ident", ExitKind: WorkerExitError, Error: tt.err, AgentAdapter: "mock"}
+			result := WorkerResult{IssueID: issueID, Identifier: issueID + "-ident", ExitKind: WorkerExitError, Error: tt.err, AgentAdapter: "mock", UnaccountedTurns: tt.unaccounted}
 			if tt.normal {
 				result.ExitKind, result.Error = WorkerExitNormal, nil
 			}
@@ -6410,6 +6425,118 @@ func TestHandleWorkerExitBlockedLabelCommandPostureTakesUnchangedDisposition(t *
 	}
 }
 
+var errTurnTokenLimit = &domain.AgentError{Kind: domain.ErrTurnTokenLimit, Message: "prompt is too long"}
+
+func TestHandleWorkerExit_TokenLimit(t *testing.T) {
+	t.Parallel()
+
+	const issueID, held = "TL-1", "turn_token_limit at In Progress under needs-human"
+	tests := []struct {
+		name     string
+		kind     string
+		queued   string
+		observed string
+		wantPark string
+	}{
+		{name: "new run", wantPark: held},
+		{name: "new run with a review run queued behind it", queued: ReactionKindReview, wantPark: held},
+		{name: "review run", kind: ReactionKindReview, wantPark: held},
+		{name: "label review run", kind: ReactionKindLabelReview},
+		{name: "run on an issue seen terminal", observed: "Done"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			ctx := context.Background()
+			store := openParkStore(t)
+			watched := tt.kind == ReactionKindReview || tt.queued == ReactionKindReview
+			if watched {
+				if err := store.UpsertReactionFingerprint(ctx, issueID, ReactionKindReview, "head-1"); err != nil {
+					t.Fatalf("UpsertReactionFingerprint: %v", err)
+				}
+			}
+			if tt.kind == ReactionKindReview {
+				if err := store.MarkReactionDispatched(ctx, issueID, tt.kind); err != nil {
+					t.Fatalf("MarkReactionDispatched: %v", err)
+				}
+			}
+			wsPath := t.TempDir()
+			writePRSCMMetadata(t, wsPath, 7, "acme", "widgets", "feature/x", "head-1")
+			state := exitStateWithIssue(t, issueID, "In Progress")
+			state.Running[issueID].ReactionKind = tt.kind
+			reviewKey, wantAttempts := ReactionKey(issueID, ReactionKindReview), 1
+			state.ReactionAttempts[reviewKey] = 1
+			if tt.queued != "" {
+				state.RetryAttempts[issueID] = &RetryEntry{IssueID: issueID, ReactionKind: tt.queued}
+				wantAttempts = 0
+			}
+			now := retrySlotBaseTime()
+			clock := func() time.Time { return now }
+			reconcile := parkPassParams(store, clock)
+			params := defaultExitParams(t, &mockExitStore{})
+			params.Store, params.NowFunc, params.TrackerAdapter = store, clock, &mockTrackerAdapter{}
+			params.TerminalStates, params.HandoffParkingLabel = []string{"Done"}, "needs-human"
+			params.SCMAdapter, params.ReviewReactionConfigured = reconcile.SCMAdapter, true
+
+			HandleWorkerExit(state, WorkerResult{
+				IssueID:            issueID,
+				ExitKind:           WorkerExitError,
+				Error:              errTurnTokenLimit,
+				ObservedIssueState: tt.observed,
+				AgentAdapter:       "mock",
+				WorkspacePath:      wsPath,
+			}, params)
+			state.TrackerOpsWg.Wait()
+
+			_, claimed := state.Claimed[issueID]
+			_, retrying := state.RetryAttempts[issueID]
+			if claimed || retrying {
+				t.Errorf("claimed, retrying = %v, %v, want false, false", claimed, retrying)
+			}
+			var park string
+			if entry := state.Parked[issueID]; entry != nil {
+				park = entry.Reason + " at " + entry.ParkedState + " under " + entry.Label
+			}
+			if park != tt.wantPark {
+				t.Errorf("park = %q, want %q", park, tt.wantPark)
+			}
+			if got := state.ReactionAttempts[reviewKey]; got != wantAttempts {
+				t.Errorf("ReactionAttempts[%q] = %d, want %d", reviewKey, got, wantAttempts)
+			}
+			if !watched {
+				return
+			}
+
+			fingerprint, dispatched, err := store.GetReactionFingerprint(ctx, issueID, ReactionKindReview)
+			if err != nil || fingerprint != "head-1" || dispatched {
+				t.Errorf("GetReactionFingerprint(%q) = %q, %v, %v, want %q, false, nil", ReactionKindReview, fingerprint, dispatched, err, "head-1")
+			}
+			rows, err := store.ListParkedIssues(ctx)
+			if err != nil {
+				t.Fatalf("ListParkedIssues: %v", err)
+			}
+			clear(state.Parked)
+			PopulateParked(state, rows, discardLogger())
+
+			ReconcileRunningIssues(state, reconcile)
+
+			if got := pendingRow(t, state, issueID, ReactionKindReview).Wait; got != "parked" {
+				t.Fatalf("Wait under the park restored after a restart = %q, want %q", got, "parked")
+			}
+
+			unparkIssue(ctx, state, issueID, unparkTriggerLabelRemoved, store, discardLogger())
+			now = now.Add(10 * time.Minute)
+			ReconcileRunningIssues(state, reconcile)
+
+			if retry := state.RetryAttempts[issueID]; retry == nil || retry.ReactionKind != ReactionKindReview {
+				t.Errorf("retry after the release = %+v, want a %q run", retry, ReactionKindReview)
+			}
+		})
+	}
+}
+
 func TestHandleWorkerExitNeedsHumanReviewPerformsHandoffWithoutParking(t *testing.T) {
 	t.Parallel()
 
@@ -6481,7 +6608,7 @@ func writePRSCMMetadata(t *testing.T, wsPath string, prNumber int, owner, repo, 
 
 type ciProviderStubExit struct{}
 
-func (c *ciProviderStubExit) FetchCIStatus(_ context.Context, _ string) (domain.CIResult, error) {
+func (c *ciProviderStubExit) FetchCIStatus(_ context.Context, _, _, _ string) (domain.CIResult, error) {
 	panic("FetchCIStatus must not be called by HandleWorkerExit")
 }
 
@@ -9847,17 +9974,18 @@ func TestHandleWorkerExit_TerminalObservationSuppressesRegardlessOfDeclaration(t
 	}
 }
 
-func TestDrainRunningWorkers_NoChangeState(t *testing.T) {
+func TestDrainRunningWorkers_SoftStops(t *testing.T) {
 	t.Parallel()
 
 	const issueID = "DRAIN-NC"
-	state := NewState(60000, 1, 0, nil, AgentTotals{})
+	state := NewState(60000, 2, 0, nil, AgentTotals{})
 	state.Running[issueID] = &RunningEntry{
 		Identifier: "PROJ-DRAIN-NC",
 		Issue:      domain.Issue{ID: issueID, Identifier: "PROJ-DRAIN-NC", State: "In Progress"},
 		StartedAt:  time.Now().UTC(),
 		CancelFunc: func() {},
 	}
+	state.Running["DRAIN-BLOCKED"] = &RunningEntry{Issue: domain.Issue{ID: "DRAIN-BLOCKED", State: "In Progress"}, CancelFunc: func() {}}
 	store := &stubStore{}
 	wm := budgetTickConfig(0)
 	wm.config.Tracker.ActiveStates = []string{"In Progress"}
@@ -9882,12 +10010,16 @@ func TestDrainRunningWorkers_NoChangeState(t *testing.T) {
 		SoftStop:       true,
 		SoftStopReason: "no-change-needed",
 	}
+	o.workerExitCh <- WorkerResult{IssueID: "DRAIN-BLOCKED", ExitKind: WorkerExitNormal, AgentAdapter: "mock", SoftStop: true, SoftStopReason: "blocked"}
 
 	waittest.Receive(t, done, "drainRunningWorkers return")
 	state.TrackerOpsWg.Wait()
 
 	if len(tracker.transitionCalls) != 1 || tracker.transitionCalls[0].TargetState != "Done" {
 		t.Errorf("TransitionIssue calls = %+v, want one transition to %q", tracker.transitionCalls, "Done")
+	}
+	if entry := state.Parked["DRAIN-BLOCKED"]; entry == nil || entry.Label != "needs-human" {
+		t.Errorf("park of the blocked run = %+v, want Label %q", entry, "needs-human")
 	}
 }
 

@@ -11,8 +11,9 @@ import (
 
 // AttentionItem is one thing that needs a person, worded and ready to serve.
 // Kind is parked, budget_held, reaction_escalated, workflow_reload_failed,
-// preflight_failed, or spend_ceiling_reached; Severity is critical or warning. Since is nil only for a
-// park whose stored time did not parse. AcknowledgedAt is nil while no person
+// preflight_failed, spend_ceiling_reached, or tls_certificate; Severity is
+// critical or warning. Since is nil only for a park whose stored time did not
+// parse. AcknowledgedAt is nil while no person
 // has acknowledged the item. The issue fields are empty on a process-wide item.
 type AttentionItem struct {
 	ID                string
@@ -77,11 +78,10 @@ const (
 )
 
 const (
-	parkReasonHandoffAbsence = "handoff_absence"
-	budgetReasonTokens       = "token_budget"
-	budgetReasonMoney        = "money_budget"
-	checkVerdictFailing      = "failing"
-	checkVerdictPending      = "pending"
+	budgetReasonTokens  = "token_budget"
+	budgetReasonMoney   = "money_budget"
+	checkVerdictFailing = "failing"
+	checkVerdictPending = "pending"
 )
 
 // escalatedTemplates names the attention template of each escalating reaction
@@ -130,17 +130,15 @@ func attentionItem(cause orchestrator.AttentionCause, c Context) AttentionItem {
 		return preflightItem(cause)
 	case orchestrator.AttentionKindSpendCeilingReached:
 		return spendCeilingItem(cause)
+	case orchestrator.AttentionKindCertificate:
+		return certificateItem(cause)
 	}
 	return AttentionItem{ID: cause.ID, Kind: cause.Kind, Since: cause.Since}
 }
 
 func parkedItem(cause orchestrator.AttentionCause) AttentionItem {
 	e := cause.Parked
-	template := "attn_parked_agent_blocked"
-	if e.Reason == parkReasonHandoffAbsence {
-		template = "attn_parked_handoff_absence"
-	}
-	reason, why, clears := attentionTexts(template, map[string]any{
+	reason, why, clears := attentionTexts("attn_parked_"+e.Reason, map[string]any{
 		"Label":  strings.TrimSpace(e.Label),
 		"Unseen": !e.LabelApplied,
 		"State":  strings.TrimSpace(e.ParkedState),
@@ -314,6 +312,21 @@ func spendCeilingItem(cause orchestrator.AttentionCause) AttentionItem {
 			BudgetUSD:       new(status.BudgetUSD),
 			ResetsAt:        new(status.ResetsAt.UTC()),
 		})
+}
+
+func certificateItem(cause orchestrator.AttentionCause) AttentionItem {
+	certificate := cause.Certificate
+	item := failingCheckItem(cause, "attn_certificate_"+certificate.Reason,
+		map[string]any{
+			"HasEnded": certificate.Remaining <= 0,
+			"IsServed": certificate.IsServed,
+			"Seconds":  certificate.Remaining.Abs().Seconds(),
+			"Error":    strings.TrimSpace(certificate.LoadError),
+		},
+		AttentionEvidence{Reason: certificate.Reason, Error: certificate.LoadError})
+	// Dispatch goes on, unlike under the critical process-wide causes.
+	item.Severity = severityWarning
+	return item
 }
 
 // failingCheckItem builds a process-wide item, which no issue owns and only an

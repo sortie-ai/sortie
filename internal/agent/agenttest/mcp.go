@@ -3,8 +3,6 @@ package agenttest
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/sortie-ai/sortie/internal/agent/mcpconfig"
-	"github.com/sortie-ai/sortie/internal/agent/sshutil"
 	"github.com/sortie-ai/sortie/internal/domain"
 	"github.com/sortie-ai/sortie/internal/registry"
 	"github.com/sortie-ai/sortie/internal/workspacekit"
@@ -102,7 +99,7 @@ func assertMCPInjection(t mcpInjectionReporter, dialect registry.MCPDialect, mcp
 	switch dialect {
 	case registry.MCPDialectMCPServersJSON, registry.MCPDialectMCPServersJSONAlwaysLoad:
 		assertDerivedConfig(t, dialect, mcpConfigPath, surface)
-	case registry.MCPDialectMCPServersTOML, registry.MCPDialectMCPMemberJSON, registry.MCPDialectACPSession:
+	case registry.MCPDialectMCPServersTOML, registry.MCPDialectACPSession:
 		assertRenderedServers(t, dialect, mcpConfigPath, surface)
 	case registry.MCPDialectNone:
 		if surfaceCarriesPath(surface, mcpConfigPath) {
@@ -248,8 +245,6 @@ func headerReference(dialect registry.MCPDialect, env string) string {
 	switch dialect {
 	case registry.MCPDialectMCPServersTOML:
 		return `="` + env + `"`
-	case registry.MCPDialectMCPMemberJSON:
-		return "{env:" + env + "}"
 	default:
 		return ""
 	}
@@ -450,46 +445,6 @@ func assertRemoteSecretRoute(t mcpInjectionReporter, secret remoteSecret, surfac
 	}
 	if !delivered {
 		t.Errorf("value for %s not delivered as a late carrier assignment on ssh stdin", secret.env)
-	}
-}
-
-var forwardOutcomeStderr = []struct {
-	name   string
-	stderr func(hostPort int) string
-}{
-	{"allocated with a one-digit port", func(hostPort int) string {
-		return fmt.Sprintf("Allocated port 7 for remote forward to 127.0.0.1:%d\n", hostPort)
-	}},
-	{"allocated at 65535", func(hostPort int) string {
-		return fmt.Sprintf("Allocated port 65535 for remote forward to 127.0.0.1:%d\n", hostPort)
-	}},
-	{"refused", func(int) string { return "Warning: remote port forwarding failed for listen port 0\n" }},
-	{"unconfirmed", func(int) string { return "" }},
-}
-
-// AssertForwardRenderingsFit fails t unless forward.Render returns a preamble
-// that fits the reserved length for every outcome class. forward.Resolved is
-// not called and forward.HostPort must be a valid port.
-func AssertForwardRenderingsFit(t *testing.T, forward *sshutil.ReverseForward) {
-	t.Helper()
-	assertForwardRenderingsFit(t, forward)
-}
-
-func assertForwardRenderingsFit(t mcpInjectionReporter, forward *sshutil.ReverseForward) {
-	t.Helper()
-
-	for _, class := range forwardOutcomeStderr {
-		spec := *forward
-		spec.Resolved = nil
-		launch := sshutil.BuildSSHLaunch("host", "/ws", "agent", nil, sshutil.SSHOptions{Forward: &spec})
-
-		if _, err := io.Copy(io.Discard, launch.WatchStderr(strings.NewReader(class.stderr(spec.HostPort)))); err != nil {
-			t.Errorf("reading stderr for %s: %v", class.name, err)
-			continue
-		}
-		if _, err := io.ReadAll(launch.StdinReader()); err != nil {
-			t.Errorf("rendering for %s does not fit the widest outcome: %v", class.name, err)
-		}
 	}
 }
 

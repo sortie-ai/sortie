@@ -1531,3 +1531,59 @@ Prompt.
 		t.Errorf("ExtensionEnvRefPaths(testkind) = %v, want other recorded and env.DOC not", refs)
 	}
 }
+
+func TestManager_LoadGeneration(t *testing.T) {
+	t.Parallel()
+
+	const rejectedInterval = 1111
+	rejectInterval := func(cfg config.ServiceConfig) error {
+		if cfg.Polling.IntervalMS == rejectedInterval {
+			return errors.New("interval rejected")
+		}
+		return nil
+	}
+	editedBody := bytes.Replace(validWorkflow(6000), []byte("Do the task"), []byte("Finish the task"), 1)
+
+	path := filepath.Join(t.TempDir(), "WORKFLOW.md")
+	mustWriteFile(t, path, validWorkflow(5000))
+	mgr, err := NewManager(path, testLogger(), WithValidateFunc(rejectInterval))
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	if got := mgr.LoadGeneration(); got != 1 {
+		t.Fatalf("LoadGeneration() after the initial load = %d, want 1", got)
+	}
+
+	steps := []struct {
+		name    string
+		content []byte
+		wantErr bool
+		want    uint64
+	}{
+		{name: "identical content", content: validWorkflow(5000), want: 1},
+		{name: "changed content", content: validWorkflow(6000), want: 2},
+		{name: "unparsable content", content: []byte("---\npolling: [\n---\nbody\n"), wantErr: true, want: 2},
+		{name: "rejected content", content: validWorkflow(rejectedInterval), wantErr: true, want: 2},
+		{name: "content in force restored after failures", content: validWorkflow(6000), want: 2},
+		{name: "same config with an edited prompt body", content: editedBody, want: 3},
+		{name: "new content", content: validWorkflow(7000), want: 4},
+	}
+
+	for _, tt := range steps {
+		t.Run(tt.name, func(t *testing.T) {
+			mustWriteFile(t, path, tt.content)
+
+			err := mgr.Reload()
+
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("Reload() error = %v, want error: %v", err, tt.wantErr)
+			}
+			if (mgr.LastLoadError() != nil) != tt.wantErr {
+				t.Errorf("LastLoadError() = %v, want error: %v", mgr.LastLoadError(), tt.wantErr)
+			}
+			if got := mgr.LoadGeneration(); got != tt.want {
+				t.Errorf("LoadGeneration() = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}

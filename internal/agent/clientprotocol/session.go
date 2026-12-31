@@ -100,6 +100,10 @@ type sessionState struct {
 	// its SSH options.
 	launchAddition carriedValue
 
+	// liveSpendLowerBound is written once by newSessionLedger, before the pump
+	// learns the handshake.
+	liveSpendLowerBound bool
+
 	// sessionID is written once by finishSession, before the pump learns the
 	// handshake.
 	sessionID string
@@ -253,6 +257,10 @@ func startSession(ctx context.Context, a *ClientProtocolAdapter, params domain.S
 	if settingErr != nil {
 		return domain.Session{}, agentcore.SettingsError(settingErr.Error(), settingErr)
 	}
+	args, argsFault := argsSetting(params.Settings)
+	if argsFault != nil {
+		return domain.Session{}, agentcore.SettingsError(argsFault.Error(), argsFault)
+	}
 	permissions, permissionsFault := permissionsSetting(params.Settings)
 	if permissionsFault != nil {
 		return domain.Session{}, agentcore.SettingsError(permissionsFault.Error(), permissionsFault)
@@ -271,6 +279,7 @@ func startSession(ctx context.Context, a *ClientProtocolAdapter, params domain.S
 	if agentErr != nil {
 		return domain.Session{}, agentErr
 	}
+	target = target.WithArgs(args)
 	target.ConfiguredEnv = configuredEnv
 	launchBase := target.Environ()
 
@@ -568,6 +577,7 @@ func newSessionLedger(ctx context.Context, state *sessionState, decl usagesource
 	if decl.UnrecordedRequests != nil && decl.UnrecordedRequests(session) {
 		decl.Live.Spend.LowerBound = true
 	}
+	state.liveSpendLowerBound = decl.Live.Spend.LowerBound
 	ledger, err := usage.NewLedger(decl.Live, decl.Records)
 	if err != nil {
 		state.logger.Warn("spend declaration unsupported", slog.Any("error", err))

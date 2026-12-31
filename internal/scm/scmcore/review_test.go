@@ -2,6 +2,7 @@ package scmcore_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/sortie-ai/sortie/internal/domain"
 	"github.com/sortie-ai/sortie/internal/scm/scmcore"
@@ -105,6 +106,35 @@ func TestFoldReviewDecision(t *testing.T) {
 			got := scmcore.FoldReviewDecision(tt.facts)
 			if got != tt.want {
 				t.Errorf("FoldReviewDecision(%+v) = %q, want %q", tt.facts, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestAnchorLeftAt(t *testing.T) {
+	t.Parallel()
+
+	newer := time.Date(2026, 4, 2, 10, 0, 0, 0, time.UTC)
+	moves := []scmcore.HeadMove{
+		{From: "aaa", At: newer},
+		{From: "aaa", At: newer.Add(-time.Hour)},
+	}
+
+	tests := []struct {
+		name   string
+		anchor string
+		want   time.Time
+	}{
+		{name: "an anchor left twice yields the newer move", anchor: "aaa", want: newer},
+		{name: "an anchor never left yields the zero time", anchor: "bbb"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := scmcore.AnchorLeftAt(tt.anchor, moves); !got.Equal(tt.want) {
+				t.Errorf("AnchorLeftAt(%q, %v) = %v, want %v", tt.anchor, moves, got, tt.want)
 			}
 		})
 	}

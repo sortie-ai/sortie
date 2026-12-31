@@ -1,0 +1,9 @@
+{
+  "notifyingRuntime": "Copilot",
+  "errorNamingRuntime": "OpenCode",
+  "quotaEvent": "{\"jsonrpc\":\"2.0\",\"method\":\"github.com/copilot/sessionEvent\",\"params\":{\"sessionId\":\"sess-test\",\"type\":\"session.error\",\"data\":{\"errorType\":\"quota\",\"message\":\"MSG-quota_exceeded\",\"statusCode\":402,\"errorCode\":\"quota_exceeded\"}}}",
+  "overBudgetEvent": "{\"jsonrpc\":\"2.0\",\"method\":\"github.com/copilot/sessionEvent\",\"params\":{\"sessionId\":\"sess-test\",\"type\":\"session.error\",\"data\":{\"errorType\":\"query\",\"message\":\"Request exceeds the model's prompt budget after reserving output (412434 tokens; limit 128000). Reduce context or compact before continuing.\",\"turnId\":\"0\"}}}",
+  "compaction": "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"sess-test\",\"update\":{\"sessionUpdate\":\"session_info_update\",\"_meta\":{\"opencode/compaction\":{\"status\":\"completed\",\"messageId\":\"msg_1\",\"reason\":\"auto\"}}}}}",
+  "quotaError": "{\"code\":-32003,\"message\":\"You exceeded your current quota.\",\"data\":{\"service\":\"session\",\"errorName\":\"provider.quota\",\"status\":429,\"retryAfterMs\":600000}}",
+  "goLimitError": "{\"code\":-32603,\"message\":\"Internal error: OpenCode Go monthly usage limit reached. Switch to a free model, or turn on Extra Usage on the Go page in OpenCode Console to keep going.\",\"data\":{\"service\":\"session\",\"errorName\":\"provider.go-limit\",\"status\":429,\"retryAfterMs\":7200000}}"
+}

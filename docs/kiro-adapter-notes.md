@@ -26,7 +26,9 @@ The `acp` subcommand is missing from `kiro-cli --help` and listed only under `--
 
 One switch, `-a` (`--trust-all-tools`), sets both trust and the asking posture. It approves every tool permission request, so removing it brings back asking for every tool, Sortie's and the runtime's own. `--trust-tools=<names>` narrows it to a list; a declared server's tool is named there as `@<server>/<tool>`, the same form the runtime prints in a tool-call title.
 
-`--model <id>` on `acp` takes effect: the session-creation response reports the requested model. The same flag on `chat` with JSON-Lines output can fail silently instead. It prints a prose warning on stderr, never in the JSON stream, and runs on the default model.
+`--model <id>` on `acp` takes effect: the session-creation response reports the requested model. The switch goes in `agent-client-protocol.args` or `agent.command`. The same flag on `chat` with JSON-Lines output can fail silently instead. It prints a prose warning on stderr, never in the JSON stream, and runs on the default model.
+
+The default engine's session lists its models only in the unstable `models` member (`testdata/usage_limit/kiro_v2_monthly.jsonl`), so `agent-client-protocol.model` there draws the no-option warning and selects nothing; only the switch selects the model. The `--agent-engine v3` capture lists a `model` option (`testdata/credits/kiro_v3_session_load.jsonl`), which `agent-client-protocol.model` sets. The reduced credential check still needs `--model` in the launch, in `agent-client-protocol.args` or `agent.command`.
 
 With no stored login and no API key, `acp` exits before the handshake completes and prints a message on stderr naming the login command. No nightly case covers this; a regression still ends at the adapter's bounded handshake wait.
 
@@ -52,7 +54,7 @@ Two cases are declared, not measured, on both surfaces: a turn ending in `runtim
 
 On the protocol surface, retry classification excludes the human-input case as not applicable. The consent request the asking-posture launch raised offered a refusing option, the client refused it inside the protocol, and the turn went on. That exclusion does not cover a question addressed to a person. On the native stream the case was induced and the row is a gap: a recognized terminal ended the turn even though the probe's marker file shows the block was reached.
 
-The `unknown_outcome` case has no deterministic inducer on either surface, so it carries no obligation. `limit_reached` stays unmeasured for turn disposition because it was not induced on either surface.
+The `unknown_outcome` case has no deterministic inducer on either surface, so it carries no obligation. `limit_reached` stays unmeasured for turn disposition because it was not induced on either surface. That grade predates the recognition under "Token limits" and stands until the next live capture.
 
 - protocol turn_disposition: Observed: usable
 - protocol retry_classification: Observed: usable
@@ -77,7 +79,7 @@ Session continuation restores the session and its memory: the recall turn runs u
 
 The runtime sends many notifications under its own vendor method prefix. Sortie reads the credit frame (see "Credits") and the refusal notifications "Usage limits" names, and records the rest as unrecognized. Do not add handlers for the rest to quiet a log.
 
-`limit_reached` was not induced here: the prompt channel cannot carry a request big enough to reach the runtime's limit.
+A request of 2 MB goes through the protocol on both engines, so the prompt channel does not stop a request from reaching the model's limit.
 
 ## Credits
 
@@ -128,6 +130,25 @@ Some refusals stay `response_error`. A default-engine overage limit arrives as a
 
 The reset comes from the latest reset among the exhausted credit windows of the pull, which reset on the billing-cycle date at 00:00 UTC. A daily or hourly limit on an account with overage enabled is the unobserved case: if the pull reports credits above the limit for such an account, the window reads exhausted and the refusal waits for the billing-cycle reset, which the orchestrator caps. When the pull fails or no window is exhausted, the refusal carries no reset and retries on the exponential backoff.
 
+A refused run counts toward `agent.max_sessions`. The runtime reports no token figure and nothing reports what a failed turn spent, so the declaration does not set `ShowsRequests`.
+
+## Token limits
+
+A token limit ends a turn `turn_token_limit`, which the scheduler does not retry. Sortie recognizes these endings, both on the `--agent-engine v3` engine:
+
+| Ending | Recognized by |
+| --- | --- |
+| Overflow with auto-compaction off (`chat.disableAutoCompaction`) | A prompt error whose `data.errorType` is `ContextWindowExceededError` |
+| An answer cut at the output limit | The `max_tokens` stop reason |
+
+The other endings stay unrecognized, because nothing the runtime sets separates them:
+
+| Engine | Ending | Why | Outcome |
+| --- | --- | --- | --- |
+| `--agent-engine v3`, default settings | Overflow | It ends `max_turn_requests` after 300 requests, as a long tool-using turn does | `turn_request_limit`, retried |
+| Default | Overflow | The one sign is text in a `-32603` error | `response_error`, retried |
+| Default | An answer cut | The turn ends `end_turn`, and the session file records a normal end | Completed |
+
 ## Native headless observations
 
 `kiro-cli chat --output-format stream-json` emits JSON Lines on stdout, one event per line. It opens with a run-started event, closes with a run-finished event carrying a status, a stop reason, and the final text, and reports a failure as a run-error event. The mode needs the second-generation agent engine and refuses to start on the first.
@@ -155,6 +176,8 @@ Tool servers declared in `session/new` are merged over the runtime's own configu
 - turn_disposition limit_reached: not induced (prompt_channel_too_small), so the case stays unmeasured on this surface
 - turn_disposition runtime_failure: induced, and the surface reported no outcome (output_channel_silent_on_failure), so the case keeps its obligation
 - turn_disposition runtime_refusal: declared outcome_never_produced
+
+The `limit_reached` line above predates the recognition under "Token limits".
 
 ## Unobserved surfaces
 

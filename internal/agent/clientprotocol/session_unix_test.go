@@ -1118,7 +1118,10 @@ func assertDirGone(t *testing.T, path string) {
 	}
 }
 
-const probeExecutable = "verification-probe-agent"
+const (
+	probeExecutable = "verification-probe-agent"
+	probeFlag       = "--probe-flag"
+)
 
 type probeVerification struct{ dir string }
 
@@ -1129,7 +1132,7 @@ func init() {
 }
 
 func (v *probeVerification) Claim(target agentcore.LaunchTarget) (usagesource.VerificationSwitches, bool) {
-	if target.RemoteCommand != "" || filepath.Base(target.Command) != probeExecutable {
+	if target.RemoteCommand != "" || filepath.Base(target.Command) != probeExecutable || slices.Contains(target.CommandWords(), probeFlag) {
 		return usagesource.VerificationSwitches{}, false
 	}
 	dir, err := os.MkdirTemp("", "sortie-probe-")
@@ -1141,7 +1144,7 @@ func (v *probeVerification) Claim(target agentcore.LaunchTarget) (usagesource.Ve
 		return usagesource.VerificationSwitches{}, false
 	}
 	v.dir = dir
-	return usagesource.VerificationSwitches{Args: []string{"--probe-flag"}, Env: []string{"PROBE_FILE=" + path}}, true
+	return usagesource.VerificationSwitches{Args: []string{probeFlag}, Env: []string{"PROBE_FILE=" + path}}, true
 }
 
 func (v *probeVerification) Context() registry.VerificationContext {
@@ -1160,9 +1163,13 @@ func (v *probeVerification) Close() {
 }
 
 func TestStartSessionVerificationLaunch(t *testing.T) {
+	operatorArgs := []string{"two words", "it's", "~", "$HOME"}
 	tests := []struct {
 		name        string
 		executable  string
+		args        []string
+		list        bool
+		remote      bool
 		working     bool
 		fullContext bool
 		wantClaimed bool
@@ -1171,6 +1178,12 @@ func TestStartSessionVerificationLaunch(t *testing.T) {
 		{name: "an unclaimed command line is unchanged", executable: "plain-agent"},
 		{name: "a full-context verification is unchanged", executable: probeExecutable, fullContext: true},
 		{name: "a working session is unchanged", executable: probeExecutable, working: true},
+		{name: "a local string command takes args as written", executable: "plain-agent", args: operatorArgs, working: true},
+		{name: "a local list command takes args as written", executable: "plain-agent", args: operatorArgs, list: true, working: true},
+		{name: "an SSH string command takes args as written", executable: "plain-agent", args: operatorArgs, remote: true, working: true},
+		{name: "an SSH list command takes args as written", executable: "plain-agent", args: operatorArgs, list: true, remote: true, working: true},
+		{name: "a claimed verification launch puts its switches after args", executable: probeExecutable, args: operatorArgs, wantClaimed: true},
+		{name: "args holding the addition's switch leave the launch unclaimed", executable: probeExecutable, args: []string{probeFlag}},
 	}
 
 	for _, tt := range tests {
@@ -1181,13 +1194,30 @@ func TestStartSessionVerificationLaunch(t *testing.T) {
 printf '%s\n' "$PROBE_FILE" > '` + envPath + `'
 ` + captureCwdAndFirstLineThenHandshakeScript(filepath.Join(dir, "cwd"), filepath.Join(dir, "first"))
 			agentPath := agenttest.WriteScript(t, dir, tt.executable, script)
-
-			session, err := startTestSession(context.Background(), &ClientProtocolAdapter{}, domain.StartSessionParams{
+			params := domain.StartSessionParams{
 				WorkspacePath:           t.TempDir(),
 				AgentConfig:             domain.AgentConfig{Command: agentPath + " --acp"},
 				CredentialVerification:  !tt.working,
 				VerificationFullContext: tt.fullContext,
-			})
+			}
+			if tt.list {
+				params.AgentConfig = domain.AgentConfig{CommandArgv: []string{agentPath, "--acp"}}
+			}
+			if len(tt.args) > 0 {
+				elements := make([]any, len(tt.args))
+				for i, arg := range tt.args {
+					elements[i] = arg
+				}
+				params.Settings = map[string]any{argsKey: elements}
+			}
+			if tt.remote {
+				sshDir := t.TempDir()
+				agenttest.NewSSHStandIn(t, sshDir, agenttest.SSHStandIn{PATH: sshStandInEnvPath(t, true)})
+				t.Setenv("PATH", sshDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+				params.SSHHost = "user@stand-in-host"
+			}
+
+			session, err := startTestSession(context.Background(), &ClientProtocolAdapter{}, params)
 			if err != nil {
 				t.Fatalf("startSession() error = %v, want nil", err)
 			}
@@ -1195,18 +1225,18 @@ printf '%s\n' "$PROBE_FILE" > '` + envPath + `'
 				t.Errorf("stopSession() error = %v", err)
 			}
 
-			wantArgs, wantFile := []string{"--acp"}, false
+			wantArgs := slices.Concat([]string{"--acp"}, tt.args)
 			if tt.wantClaimed {
-				wantArgs, wantFile = []string{"--acp", "--probe-flag"}, true
+				wantArgs = append(wantArgs, probeFlag)
 			}
 			if gotArgs := readCapturedLines(t, argsPath); !slices.Equal(gotArgs, wantArgs) {
 				t.Errorf("runtime args = %q, want %q", gotArgs, wantArgs)
 			}
 			file := readCapturedLines(t, envPath)[0]
-			if (file != "") != wantFile {
-				t.Fatalf("PROBE_FILE = %q, want set = %v", file, wantFile)
+			if (file != "") != tt.wantClaimed {
+				t.Fatalf("PROBE_FILE = %q, want set = %v", file, tt.wantClaimed)
 			}
-			if wantFile {
+			if tt.wantClaimed {
 				assertDirGone(t, filepath.Dir(file))
 			}
 		})

@@ -1,0 +1,2 @@
+{"type":"assistant","error":"max_output_tokens","parent_tool_use_id":null,"message":{"model":"<synthetic>","role":"assistant","content":[{"type":"text","text":"API Error: The model has reached its context window limit."}]}}
+{"type":"result","subtype":"success","is_error":true,"terminal_reason":"api_error","api_error_status":null,"num_turns":4,"result":"API Error: The model has reached its context window limit.","usage":{"input_tokens":40,"output_tokens":200},"model_usage_since_last_result":{"claude-sonnet-4-5":{"inputTokens":40,"outputTokens":200}}}

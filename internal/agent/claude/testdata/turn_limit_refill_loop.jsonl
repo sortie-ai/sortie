@@ -1,0 +1,2 @@
+{"type":"system","subtype":"status","status":null,"compact_result":"success"}
+{"type":"result","subtype":"success","is_error":true,"terminal_reason":"rapid_refill_breaker","api_error_status":null,"num_turns":9,"usage":{"input_tokens":750000,"output_tokens":250},"model_usage_since_last_result":{"claude-sonnet-4-5":{"inputTokens":750030,"outputTokens":400}}}

@@ -586,7 +586,7 @@ func historyTotalsOf(t IssueRunTotals) historyTotalsResponse {
 	}
 	cost, status := issueCost(&t.Usage, tokens.TotalTokens, complete, sessionCostPart{})
 	return historyTotalsResponse{
-		RunCount:         t.Usage.Sessions,
+		RunCount:         t.Usage.Runs,
 		UnmeasuredRuns:   t.Usage.UnmeasuredSessions,
 		Tokens:           tokens,
 		UncachedTokens:   known(t.Usage.UncachedTokens),
@@ -640,20 +640,21 @@ func (s *Server) routeRuns(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request) {
+	logger := s.requestLogger(r)
 	start := time.Now()
 
 	if s.runHistory == nil {
-		writeHistoryUnavailable(w, s.logger)
+		writeHistoryUnavailable(w, logger)
 		return
 	}
 
 	q, err := parseRunsQuery(r.URL.Query())
 	if err != nil {
-		s.logger.Debug("run history request rejected",
+		logger.Debug("run history request rejected",
 			slog.String("path", r.URL.Path),
 			slog.Any("error", err),
 		)
-		writeErrorJSON(w, s.logger, http.StatusBadRequest, "invalid_parameter", err.Error())
+		writeErrorJSON(w, logger, http.StatusBadRequest, "invalid_parameter", err.Error())
 		return
 	}
 
@@ -689,9 +690,9 @@ func (s *Server) handleRuns(w http.ResponseWriter, r *http.Request) {
 	runs := toRunResponses(rows, chains)
 	attachIssueOutcomes(runs, outcomes)
 	attachRunPRLoops(runs, rows, loops)
-	writeJSON(w, s.logger, http.StatusOK, runsResponse{Runs: runs, NextCursor: next})
+	writeJSON(w, logger, http.StatusOK, runsResponse{Runs: runs, NextCursor: next})
 
-	s.logger.Debug("request served",
+	logger.Debug("request served",
 		slog.String("method", r.Method),
 		slog.String("path", r.URL.Path),
 		slog.Int("status", http.StatusOK),
@@ -708,9 +709,10 @@ func writeHistoryUnavailable(w http.ResponseWriter, logger *slog.Logger) {
 // historyReadFailed answers a failed run-history read with 503 and logs it
 // at Warn, so a failed read is never served as an issue without runs.
 func (s *Server) historyReadFailed(w http.ResponseWriter, r *http.Request, err error) {
-	s.logger.Warn("run history request failed",
+	logger := s.requestLogger(r)
+	logger.Warn("run history request failed",
 		slog.Any("error", err),
 		slog.String("path", r.URL.Path),
 	)
-	writeHistoryUnavailable(w, s.logger)
+	writeHistoryUnavailable(w, logger)
 }

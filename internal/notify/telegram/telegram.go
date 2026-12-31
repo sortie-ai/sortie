@@ -1,6 +1,7 @@
-// Package telegram implements [domain.Notifier] for the Telegram Bot API.
-// It posts the operator rendering of a notification as a plain-text
-// sendMessage request to one chat, group, or channel.
+// Package telegram implements [domain.TextNotifier] for the Telegram Bot API.
+// It posts the operator rendering of a notification, or an operator
+// template's text, as a plain-text sendMessage request to one chat, group,
+// or channel.
 //
 // The bot token is part of the request URL, so it appears only in the
 // endpoint handed to [notifyhttp.NewClient], which keeps the URL out of
@@ -21,7 +22,7 @@ import (
 	"github.com/sortie-ai/sortie/internal/typeutil"
 )
 
-var _ domain.Notifier = (*notifier)(nil)
+var _ domain.TextNotifier = (*notifier)(nil)
 
 const (
 	apiBaseURL = "https://api.telegram.org"
@@ -31,7 +32,7 @@ const (
 )
 
 func init() {
-	registry.Notifiers.Register("telegram", newNotifier)
+	registry.Notifiers.RegisterWithMeta("telegram", newNotifier, registry.NotifierMeta{SendsText: true})
 }
 
 // notifier is immutable after construction, so Send is safe for
@@ -99,10 +100,12 @@ func chatIDFrom(config map[string]any) (any, error) {
 	return text, nil
 }
 
-// Send posts the operator rendering, cut to the Bot API limit, and returns
-// nil on any 2xx response. A non-2xx response or a transport failure yields
-// a classified error that omits the token.
 func (n *notifier) Send(ctx context.Context, notification domain.Notification) error {
-	text := render.TruncateUTF16(render.Notification(notification).Operator, maxTextLength)
-	return n.client.PostJSON(ctx, sendMessageRequest{ChatID: n.chatID, Text: text})
+	return n.SendText(ctx, notification, render.Notification(notification).Operator)
+}
+
+// SendText posts text cut to the Bot API limit. A non-2xx response or a
+// transport failure yields a classified error that omits the token.
+func (n *notifier) SendText(ctx context.Context, _ domain.Notification, text string) error {
+	return n.client.PostJSON(ctx, sendMessageRequest{ChatID: n.chatID, Text: render.TruncateUTF16(text, maxTextLength)})
 }

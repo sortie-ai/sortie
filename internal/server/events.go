@@ -14,21 +14,25 @@ const (
 	streamEndWriteFailed = "write_failed"
 	streamEndClientGone  = "client_gone"
 	streamEndShutdown    = "shutdown"
+
+	streamEndAccessEnded      = "access_ended"
+	streamEndAccessUnverified = "access_unverified"
 )
 
 // changeFeed counts changes and wakes the open event streams.
 type changeFeed struct {
-	revision  atomic.Uint64              // seeded by newChangeFeed, raised by publish
-	mu        sync.Mutex                 // guards streams; never held across I/O, a receive, or a wait
-	streams   map[chan struct{}]struct{} // one capacity-1 pending flag per open stream
-	done      chan struct{}              // closed once, when shutdown begins
-	closeOnce sync.Once
+	revision       atomic.Uint64              // seeded by newChangeFeed, raised by publish
+	accessRevision atomic.Uint64              // raised by accessChanged
+	mu             sync.Mutex                 // guards streams; never held across I/O, a receive, or a wait
+	streams        map[chan struct{}]struct{} // one capacity-1 pending flag per open stream
+	done           chan struct{}              // closed once, when shutdown begins
+	closeOnce      sync.Once
 }
 
 // streamTiming holds the clocks of an event stream. [New] sets the
 // production values; tests shorten them on their own server before serving.
 type streamTiming struct {
-	heartbeat      time.Duration
+	heartbeat      time.Duration // also how long a stream trusts its last check of the caller
 	signalInterval time.Duration
 	frameDeadline  time.Duration
 }
@@ -45,6 +49,17 @@ func newChangeFeed() *changeFeed {
 // publish records a change and wakes every open stream without blocking.
 func (f *changeFeed) publish() {
 	f.revision.Add(1)
+	f.wake()
+}
+
+// accessChanged makes every open stream check its caller again without
+// blocking. It leaves the revision alone, so no stream signals a change.
+func (f *changeFeed) accessChanged() {
+	f.accessRevision.Add(1)
+	f.wake()
+}
+
+func (f *changeFeed) wake() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for pending := range f.streams {
@@ -56,7 +71,7 @@ func (f *changeFeed) publish() {
 }
 
 // subscribe registers a stream and returns its pending flag. The flag holds
-// at most one change, so a stream that stops reading never slows publish.
+// at most one wake-up, so a stream that stops reading never slows its sender.
 func (f *changeFeed) subscribe() (pending <-chan struct{}, unsubscribe func()) {
 	flag := make(chan struct{}, 1)
 	f.mu.Lock()
@@ -112,14 +127,15 @@ func (s *Server) routeEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
+	logger := s.requestLogger(r)
 	subs, err := parseRunSubscriptions(r.URL.Query()["run"], r.Header.Get("Last-Event-ID"))
 	if err != nil {
-		writeErrorJSON(w, s.logger, http.StatusBadRequest, "invalid_parameter", err.Error())
+		writeErrorJSON(w, logger, http.StatusBadRequest, "invalid_parameter", err.Error())
 		return
 	}
 	started := time.Now()
 	reason := s.streamEvents(w, r, subs)
-	s.logger.Debug("event stream closed",
+	logger.Debug("event stream closed",
 		slog.String("reason", reason),
 		slog.Duration("duration", time.Since(started)),
 	)
@@ -135,6 +151,10 @@ type eventStream struct {
 	revision     string
 	lastSignalAt time.Time
 	hold         *time.Timer // set while a due change signal waits for its second
+	// The time before the last check that admitted the caller, so that the
+	// interval counts from the last moment at which the store said yes.
+	askedAt       time.Time
+	askedRevision uint64 // the access revision that check saw
 }
 
 func (st *eventStream) currentRevision() string {
@@ -145,15 +165,20 @@ func (st *eventStream) changeDue() bool {
 	return st.currentRevision() != st.revision && !time.Now().Before(st.lastSignalAt.Add(st.s.timing.signalInterval))
 }
 
-func (st *eventStream) writeChange() error {
+// writeChange writes a change signal and returns "" or the reason the stream
+// ends.
+func (st *eventStream) writeChange() string {
+	if reason := st.interrupted(); reason != "" {
+		return reason
+	}
 	revision := st.currentRevision()
-	if err := st.out.write(changeFrame(frameID(revision, st.subs))); err != nil {
-		return err
+	if st.out.write(changeFrame(frameID(revision, st.subs))) != nil {
+		return streamEndWriteFailed
 	}
 	st.revision = revision
 	st.lastSignalAt = time.Now()
 	st.disarmHold()
-	return nil
+	return ""
 }
 
 func (st *eventStream) armHold() {
@@ -215,8 +240,8 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request, subs []run
 		st.revision = revision
 	}
 	if st.currentRevision() != st.revision {
-		if err := st.writeChange(); err != nil {
-			return streamEndWriteFailed
+		if reason := st.writeChange(); reason != "" {
+			return reason
 		}
 	}
 	if reason := st.deliver(); reason != "" {
@@ -233,6 +258,11 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request, subs []run
 		case <-s.changes.closed():
 			return streamEndShutdown
 		case <-heartbeat.C:
+			// Not interrupted: by age alone, a tick that comes just before the
+			// last check is one interval old would skip it.
+			if reason := st.check(); reason != "" {
+				return reason
+			}
 			if err := out.write(heartbeatFrame(frameID(st.revision, st.subs))); err != nil {
 				return streamEndWriteFailed
 			}
@@ -244,11 +274,15 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request, subs []run
 		case <-st.holdFired():
 			st.hold = nil
 			if st.currentRevision() != st.revision {
-				if err := st.writeChange(); err != nil {
-					return streamEndWriteFailed
+				if reason := st.writeChange(); reason != "" {
+					return reason
 				}
 			}
 		case <-pending:
+			// deliver asks nothing on a stream without an open subscription.
+			if reason := st.interrupted(); reason != "" {
+				return reason
+			}
 			if reason := st.deliver(); reason != "" {
 				return reason
 			}
@@ -259,8 +293,8 @@ func (s *Server) streamEvents(w http.ResponseWriter, r *http.Request, subs []run
 				st.armHold()
 				continue
 			}
-			if err := st.writeChange(); err != nil {
-				return streamEndWriteFailed
+			if reason := st.writeChange(); reason != "" {
+				return reason
 			}
 		}
 	}

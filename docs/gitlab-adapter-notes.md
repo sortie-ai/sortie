@@ -2,7 +2,7 @@
 
 What to know before you change `internal/scm/gitlab`: the design decisions behind it, the places GitLab's model does not line up with ours, and the traps that cost someone a day.
 
-Last updated: 2026-10-10
+Last updated: 2026-12-29
 
 ## Shape of the package
 
@@ -115,8 +115,8 @@ The adapter also rejects the keys it owns outright, since an override of those c
 Three parameters on the issue list route are load-bearing rather than decorative, and omitting any of them is a correctness bug rather than a performance one:
 
 - **The list route's default state is "all", not open.** Omitting the state parameter puts terminal issues in the candidate set. And the value is GitLab's own spelling, not GitHub's.
-- **The issue type filter excludes non-issue work items server-side.** GitLab's issue list returns tasks, incidents, and test cases alongside issues. Without it the orchestrator dispatches agents against checklist items. This is the direct analogue of Gitea's pull-request exclusion.
-- **Ordering is requested server-side** so the orchestrator gets oldest-first candidates with no client-side re-sort, matching the GitHub adapter.
+- **The issue type filter excludes unserved work items server-side.** GitLab's issue list returns tasks, incidents, and test cases alongside issues. Without it the orchestrator dispatches agents against checklist items. This is the direct analogue of Gitea's pull-request exclusion. `tracker.issue_types` widens the served set by name (for example `[issue, task]`, for teams that plan their dispatchable work as tasks under a story); unset, it is `issue` only. The route takes one `issue_type` value, so each served type is listed on its own with that filter, one listing after another. Dropping the filter and sorting types out client-side would let unserved items fill the page cap and hide newer served ones behind it. Issue fetch, the batched state lookups, transitions, and label removal apply the same set, so an unserved type is still not found there.
+- **Ordering is requested server-side** so each listing arrives oldest-first with no client-side re-sort, matching the GitHub adapter.
 
 State filtering stays client-side. The server-side label filter is AND across names, and Sortie needs OR across several active states; GitLab offers no OR label filter on this route.
 
@@ -173,12 +173,13 @@ Note the asymmetry with a bad credential: an invalid *token* is rejected as unau
 
 ## Mergeability is one value that masks and recomputes
 
-The detailed merge status names **one** blocking condition at a time, the precedence between them is neither documented nor guaranteed, and it recomputes: approving a merge request flips it into a computing state and back. Four rules follow, and together they are what make the mapping safe.
+The detailed merge status names **one** blocking condition at a time, the first failing check in an order the API documentation does not state, and it recomputes. Approving a merge request flips it into a computing state and back. The order lives in the server source. The git checks run last, rebase before conflict, so a conflicting merge request on a rebase or fast-forward project reports `need_rebase`. Five rules follow, and together they are what make the mapping safe.
 
 1. **Treat the value as sufficient evidence that merging is blocked, never as necessary evidence about any particular blocker.** Never conclude "no conflict" from a value naming a missing approval.
 2. **Derive nothing else from it.** The review decision comes from the approvals fold and the CI conclusion from the pipeline read, so a masked value cannot corrupt either.
 3. **The mapping must have a default arm, and that arm is "blocked".** The value set is demonstrably not closed: the instance serves values the Community source file does not declare. Every value outside the affirmative and computing groups is a blocking reason, so an unfamiliar value from a newer instance is far more likely to be a new blocker than a new computing state. Both arms re-enqueue, so this choice is about not misreporting a permanent blocker as transient.
 4. **The computing values must map to unknown, not to blocked or clean.** Unknown is a deferral the reconcile loop re-enqueues on. Classifying a computing state as clean would let the loop merge on a stale computation.
+5. **Read `has_conflicts` only behind a value whose check runs after the commits check.** The flag is the deprecated merge status, which the server also sets for a missing source branch or a merge request without commits. The commits check rules both out, and only `locked_paths`, `not_approved`, `security_policy_pipeline_check` and `need_rebase` run after it, so behind those four the flag means a conflict and the adapter maps it to dirty. Behind any earlier value it proves nothing. If the server reorders its checks, this set is what needs a look.
 
 The merge endpoint is the backstop: it re-evaluates every precondition server-side, so a stale clean read cannot merge a blocked merge request.
 
@@ -202,7 +203,12 @@ The load-bearing arm is the last one: with no reviewer assigned, the decision is
 
 **GitLab has no review object bundling a verdict with a comment set.** Selection is two reads: fetch the reviewer states, then keep the notes authored by a reviewer in changes-requested. The author login is the only join key. The degradation to state plainly: the result is *everything that reviewer ever wrote on the merge request*, not the comments belonging to one review round. Do not claim finer granularity than that.
 
-GitLab exposes no outdated flag on a note, so that field is derived by comparing the note's anchored head commit against the merge request's current one.
+GitLab exposes no outdated flag on a note, so the adapter derives it: a note is outdated when its position names a head commit other than the merge request's current one. Every note of a diff thread carries the position of the thread's first note, so the mark covers the whole thread, replies included, and does not tell whether a note is older than the push. Whether an outdated note still reaches a run is the reaction layer's decision (architecture section 11B.4 step g). The adapter only reports facts about the notes it is asked about, from two reads:
+
+- The merge request's discussions route. A note is a reply when it is not the first note of its entry. The notes route carries no thread identity, so it cannot answer this.
+- The merge request's versions route, newest first. A position is anchored to its `base_sha`, `start_sha`, and `head_sha` together, because a target-branch change can outdate a thread in a version with the same head. The change time is the `created_at` of the latest version that replaced one carrying all three. Refs that match no version, such as those of a thread on a commit that was never a head, give no change time, and so does a `created_at` that does not parse.
+
+A version's `created_at` is when GitLab recorded the push, which trails the push itself: by under a second on an idle instance, by many seconds under load, and without limit while background jobs are paused. A reply written in that gap looks older than the change, which is why the reaction layer allows for a recording delay.
 
 ## CI: the head pipeline is an association, not a derived field
 

@@ -117,9 +117,9 @@ func registeredKindInFile(file *ast.File) string {
 // package directory, by parsing the non-test Go files directly under
 // each immediate subdirectory of agentRoot for a
 // registry.Agents.Register or RegisterWithMeta call. A kind string is
-// not assumed to equal its directory name: claude-code and
-// copilot-cli register under directories named claude and copilot,
-// so the directory is discovered from the registration call itself.
+// not assumed to equal its directory name: claude-code registers under
+// a directory named claude, so the directory is discovered from the
+// registration call itself.
 func discoverKindDirectories(fset *token.FileSet, agentRoot string) (map[string]string, error) {
 	entries, err := os.ReadDir(agentRoot)
 	if err != nil {
@@ -335,7 +335,7 @@ func writeFixtureFile(t *testing.T, dir, name, content string) {
 
 // fixtureCoveredKindRegister registers "covered-kind" from a
 // directory named "covered-dir", deliberately not matching the kind
-// string, mirroring claude-code/claude and copilot-cli/copilot.
+// string, mirroring claude-code/claude.
 const fixtureCoveredKindRegister = `package covereddir
 
 import "github.com/sortie-ai/sortie/internal/registry"

@@ -32,6 +32,7 @@ type WorkflowManager interface {
 	Reload() error
 	WorkflowAbsPath() string
 	LoadStatus() workflow.LoadStatus
+	LoadGeneration() uint64
 }
 
 // OrchestratorStore is the persistence interface required by the event
@@ -57,6 +58,24 @@ type OrchestratorStore interface {
 	storage.AttentionAcknowledgementStore
 	storage.PostedCommentStore
 	storage.GivenCommentStore
+	storage.RequestedActionStore
+}
+
+// Caller is the principal an operator request acts for.
+type Caller struct {
+	PrincipalID string
+	AuthMethod  string // for the log
+}
+
+// operatorEvent returns the audit event of an action the caller asked for.
+func operatorEvent(action, objectID, detail string, at time.Time, by Caller) storage.AuditEvent {
+	return storage.AuditEvent{
+		At:          at.UTC(),
+		Attribution: storage.Attribution{Actor: by.PrincipalID},
+		Action:      action,
+		ObjectID:    objectID,
+		Detail:      detail,
+	}
 }
 
 // Observer receives notifications when orchestrator state changes.
@@ -165,6 +184,11 @@ type OrchestratorParams struct {
 	// nil, defaults to empty.
 	WorkflowFileFunc func() string
 
+	// CertificateFunc reports the TLS certificate that [Orchestrator.Health]
+	// serves. Nil without native TLS. It must be safe for concurrent use and
+	// must not block.
+	CertificateFunc func() SnapshotCertificate
+
 	// DBPath is the absolute SQLite database path, passed to the MCP server.
 	DBPath string
 
@@ -253,6 +277,12 @@ type OrchestratorParams struct {
 	// Once makes Run dispatch from one candidate poll and return when that
 	// work settles. See [Orchestrator.OnceResult].
 	Once bool
+
+	// PendingReactionRecovery, when non-nil, is the startup pending
+	// reaction recovery that failed: each tick runs it again, before the
+	// reconcile pass, until it succeeds. Nil when startup recovery
+	// succeeded or is disabled.
+	PendingReactionRecovery PendingReactionRecoveryFunc
 }
 
 // Orchestrator owns the poll-and-dispatch event loop and all runtime state.
@@ -323,6 +353,7 @@ type Orchestrator struct {
 	hostPool                          *HostPool
 	verificationCache                 *verificationCache
 	workflowFileFunc                  func() string
+	certificateFunc                   func() SnapshotCertificate
 	dbPath                            string
 	mcpServerBinary                   string
 	ciProvider                        domain.CIStatusProvider
@@ -342,6 +373,17 @@ type Orchestrator struct {
 	mergeCompletionConfig             MergeCompletionReactionConfig
 	mergeCompletionReactionConfigured bool
 	handoffParkingLabel               string
+
+	// pendingReactionRecovery is the startup recovery still to succeed;
+	// nil once it has. pendingReactionRecoveryFailures counts its failed
+	// retries. All four are read and written on the event loop only.
+	pendingReactionRecovery         PendingReactionRecoveryFunc
+	pendingReactionRecoveryFailures int
+	// pendingReactionRecoveryNextAt is the earliest instant the next retry
+	// runs; pendingReactionRecoveryNow, when non-nil, replaces the clock
+	// it is compared against.
+	pendingReactionRecoveryNextAt time.Time
+	pendingReactionRecoveryNow    func() time.Time
 
 	// ciTriage is the frozen ci_failure triage configuration, captured once
 	// at construction. Unlike every other CI feedback field, it does not
@@ -484,6 +526,7 @@ func NewOrchestrator(params OrchestratorParams) *Orchestrator {
 		hostPool:                          hostPool,
 		verificationCache:                 newVerificationCache(),
 		workflowFileFunc:                  params.WorkflowFileFunc,
+		certificateFunc:                   params.CertificateFunc,
 		dbPath:                            params.DBPath,
 		mcpServerBinary:                   params.MCPServerBinary,
 		ciProvider:                        params.CIProvider,
@@ -509,6 +552,7 @@ func NewOrchestrator(params OrchestratorParams) *Orchestrator {
 		ciTriage:                          ciTriage,
 		blockerResolver:                   params.BlockerResolver,
 		abandonCh:                         params.AbandonCh,
+		pendingReactionRecovery:           params.PendingReactionRecovery,
 	}
 	if params.Once {
 		o.once = newOnceState()
@@ -606,8 +650,8 @@ func (o *Orchestrator) applyTurnStarted(msg turnStartedMsg) {
 	entry.TurnCount = msg.TurnsStarted
 }
 
-// applyIssueRead records a worker's post-transition read on the matching
-// run when the read leaves that run going. It never stops a run or touches a
+// applyIssueRead records a worker's report of its in-progress transition on
+// the matching run when the written state leaves that run going. It never stops a run or touches a
 // retry: only reconcile does that.
 func (o *Orchestrator) applyIssueRead(msg issueReadMsg) {
 	entry, ok := o.state.Running[msg.IssueID]
@@ -618,7 +662,7 @@ func (o *Orchestrator) applyIssueRead(msg issueReadMsg) {
 	if !readKeepsRun(entry, msg.Read.State, cfg.Tracker.ActiveStates, cfg.Tracker.HandoffState) {
 		return
 	}
-	recordIssueRead(entry, msg.Read, msg.StartedAt)
+	recordOwnTransition(entry, msg.Read, msg.StartedAt)
 }
 
 // applyUnaccountedTurns records a relayed unaccounted-turn count on the
@@ -680,6 +724,15 @@ func (o *Orchestrator) handleWorkerExit(ctx context.Context, workerExit WorkerRe
 	}
 	o.applyQueuedAheadOfExit(ctx, exitingIssueIDs)
 
+	// HandleWorkerExit drops the running entry, so the state an exit's own
+	// retry will need is read before it.
+	exitStates := make(map[string]string, len(exits))
+	for _, result := range exits {
+		if entry := o.state.Running[result.IssueID]; entry != nil {
+			exitStates[result.IssueID] = entry.Issue.State
+		}
+	}
+
 	cfg := o.workflowManager.Config()
 	rates := o.workflowManager.Rates()
 	o.updateRouter(cfg)
@@ -718,6 +771,13 @@ func (o *Orchestrator) handleWorkerExit(ctx context.Context, workerExit WorkerRe
 		})
 		o.recordOutcome(result, outcome)
 	}
+	reservedByState := make(map[string]int)
+	for _, result := range exits {
+		if retry := o.state.RetryAttempts[result.IssueID]; retry != nil && !retry.waitsForCapacity {
+			reservedByState[strings.ToLower(exitStates[result.IssueID])]++
+		}
+	}
+	o.wakeCapacityWaitingRetries(ctx, reservedByState)
 	o.updateGauges(time.Now())
 	o.notifyObservers()
 }
@@ -1063,6 +1123,8 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
 	if err := o.store.Ping(ctx); !canceled(ctx, err) {
 		o.databaseHealth.record(time.Now(), err)
 	}
+
+	o.retryPendingReactionRecovery(ctx)
 
 	// Reconcile unconditionally so in-flight workers are monitored even when
 	// dispatch is skipped.
@@ -1822,12 +1884,14 @@ func (o *Orchestrator) fillRetryIdentity(candidates []domain.Issue) {
 // refreshParkedIssues evaluates the release rule against this tick's
 // candidates, then against every parked issue the candidate slice omits,
 // read through one batched, comment-free tracker call that returns state and
-// labels, so the omitted issue is observed as a candidate is. A park that still
-// holds no read of its issue takes the candidate's, or, when the candidates
-// omit the issue and the batched read finds it, one single-issue read. A
-// park that holds a title or link and no labels takes the candidate's issue
-// type and labels only; the batched read never completes it. Must run on the
-// event loop after the budget rebuild and before the dispatch loop.
+// labels, so the omitted issue is observed as a candidate is. A listed state
+// that would release a park is confirmed by a single-issue read first (see
+// [Orchestrator.confirmedParkState]). A park that still holds no read of its
+// issue takes the candidate's, or, when the candidates omit the issue and the
+// batched read finds it, one single-issue read. A park that holds a title or
+// link and no labels takes the candidate's issue type and labels only; the
+// batched read never completes it. Must run on the event loop after the
+// budget rebuild and before the dispatch loop.
 func (o *Orchestrator) refreshParkedIssues(ctx context.Context, candidates []domain.Issue, terminalStates []string) {
 	if len(o.state.Parked) == 0 {
 		return
@@ -1840,11 +1904,13 @@ func (o *Orchestrator) refreshParkedIssues(ctx context.Context, candidates []dom
 			continue
 		}
 		seen[issue.ID] = struct{}{}
-		if !observeParkedState(ctx, o.state, o.store, o.logger, entry, issue.ID, issue.State) {
-			o.recordParkReleaseOutcome(ctx, issue.ID, entry.Identifier, issue.State, terminalStates)
+		observed := o.confirmedParkState(ctx, entry, issue.ID, issue.State)
+		if !observeParkedState(ctx, o.state, o.store, o.logger, entry, issue.ID, observed) {
+			o.recordParkReleaseOutcome(ctx, issue.ID, entry.Identifier, observed, terminalStates)
 			continue
 		}
 		observeParkedLabels(ctx, o.state, o.store, o.logger, entry, issue.ID, issue.Labels)
+		rewriteUnconfirmedParkLabel(ctx, o.state, o.trackerAdapter, issue.ID, entry, issue.State, issue.Labels, terminalStates, logging.WithIssue(o.logger, issue.ID, entry.Identifier))
 		o.backfillParkedIdentity(ctx, issue.ID, entry, issue)
 	}
 
@@ -1876,14 +1942,16 @@ func (o *Orchestrator) refreshParkedIssues(ctx context.Context, candidates []dom
 		if !found {
 			continue
 		}
-		if !observeParkedState(ctx, o.state, o.store, o.logger, entry, id, read.State) {
-			o.recordParkReleaseOutcome(ctx, id, entry.Identifier, read.State, terminalStates)
+		observed := o.confirmedParkState(ctx, entry, id, read.State)
+		if !observeParkedState(ctx, o.state, o.store, o.logger, entry, id, observed) {
+			o.recordParkReleaseOutcome(ctx, id, entry.Identifier, observed, terminalStates)
 			continue
 		}
 		observeParkedLabels(ctx, o.state, o.store, o.logger, entry, id, read.Labels)
 		if o.state.Parked[id] != entry {
 			continue
 		}
+		rewriteUnconfirmedParkLabel(ctx, o.state, o.trackerAdapter, id, entry, read.State, read.Labels, terminalStates, logging.WithIssue(o.logger, id, entry.Identifier))
 		if !entry.IssueIdentity.isZero() {
 			continue
 		}
@@ -1897,6 +1965,25 @@ func (o *Orchestrator) refreshParkedIssues(ctx context.Context, candidates []dom
 		}
 		o.backfillParkedIdentity(ctx, id, entry, issue)
 	}
+}
+
+// confirmedParkState returns the state the release rule judges entry by:
+// listed when it cannot release the park, else the state a single-issue read
+// shows, or "" when that read fails. A listing that lags Sortie's own write
+// must not read as a person moving the issue.
+func (o *Orchestrator) confirmedParkState(ctx context.Context, entry *ParkedEntry, issueID, listed string) string {
+	if listed == "" || entry.ParkedState == "" || strings.EqualFold(listed, entry.ParkedState) {
+		return listed
+	}
+	issue, err := o.trackerAdapter.FetchIssueByID(ctx, issueID)
+	if err != nil {
+		logging.WithIssue(o.logger, issueID, entry.Identifier).Warn(
+			"parked issue state confirmation failed, retaining park",
+			slog.Any("error", err),
+		)
+		return ""
+	}
+	return issue.State
 }
 
 // recordParkReleaseOutcome records the terminal outcome of an issue whose
@@ -2509,6 +2596,7 @@ func (o *Orchestrator) drainRunningWorkers() {
 				MaxRetryBackoffMS:                 cfg.Agent.MaxRetryBackoffMS,
 				ReleaseHeld:                       o.once != nil,
 				MaxConsecutiveAbsences:            cfg.Agent.MaxConsecutiveAbsences,
+				HandoffParkingLabel:               o.handoffParkingLabel,
 				OnRetryFire:                       func(string) {}, // no-op: prevent retry fire events from reaching the event loop during drain
 				Ctx:                               drainCtx,
 				Logger:                            o.logger,

@@ -33,6 +33,16 @@ func mustDeclaration(t *testing.T, name string) Declaration {
 	return declaration
 }
 
+func TestCopilotQueryErrorAnsweredByProviderIsNoTokenLimit(t *testing.T) {
+	t.Parallel()
+
+	params := json.RawMessage(`{"sessionId":"sess-1","type":"session.error","data":{"errorType":"query","statusCode":500}}`)
+
+	if signal := copilotTurnNotification("sess-1", copilotSessionEventMethod, params, ContextReport{Used: 2, Size: 1}); signal.TokenLimit {
+		t.Errorf("copilotTurnNotification(%s) over the window = token limit, want none", params)
+	}
+}
+
 func TestStandardPromptSpend(t *testing.T) {
 	t.Parallel()
 
@@ -132,7 +142,7 @@ func TestCopilotDeclarationAutoRecords(t *testing.T) {
 func TestCopilotDeclarationSettlesRecordedAmounts(t *testing.T) {
 	t.Parallel()
 
-	journal, err := os.ReadFile(filepath.Join("..", "..", "copilot", "testdata", "live", "subagent_explore_task.events.jsonl"))
+	journal, err := os.ReadFile(filepath.Join("testdata", "subagent_explore_task.events.jsonl"))
 	if err != nil {
 		t.Fatalf("reading the captured journal: %v", err)
 	}

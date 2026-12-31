@@ -60,6 +60,7 @@ func TestStatsQueryBoundary(t *testing.T) {
 
 			calls := make(chan statsCall, 2)
 			srv := New(Params{
+				Auth:       legacyChain(),
 				SnapshotFn: fixedSnapshot(orchestrator.RuntimeSnapshotResult{}),
 				RefreshFn:  acceptingRefresh(),
 				Logger:     slog.New(slog.DiscardHandler),
@@ -72,7 +73,7 @@ func TestStatsQueryBoundary(t *testing.T) {
 					return runstats.SpanReport{}, tt.failWith
 				},
 			})
-			ts := httptest.NewServer(srv.Mux())
+			ts := httptest.NewServer(srv.Handler())
 			t.Cleanup(ts.Close)
 
 			url := cmp.Or(tt.path, "/api/v1/stats") + "?" + tt.query
@@ -126,6 +127,7 @@ func TestStatsSpanMasksRegisteredValues(t *testing.T) {
 	redact.Add("test.stats span masking", secret)
 
 	srv := New(Params{
+		Auth:       legacyChain(),
 		SnapshotFn: fixedSnapshot(orchestrator.RuntimeSnapshotResult{}),
 		RefreshFn:  acceptingRefresh(),
 		Logger:     slog.New(slog.DiscardHandler),
@@ -136,7 +138,7 @@ func TestStatsSpanMasksRegisteredValues(t *testing.T) {
 			}}, nil
 		},
 	})
-	ts := httptest.NewServer(srv.Mux())
+	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 
 	status, got := getJSON[runstats.SpanReport](t, ts, "/api/v1/stats/span?since=24h")

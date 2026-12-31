@@ -1138,46 +1138,54 @@ func TestRunTurn_SettlesSpendFromCapturedStreams(t *testing.T) {
 func TestRunTurn_ErrorResult(t *testing.T) {
 	t.Parallel()
 
-	tmpDir := t.TempDir()
-	script := fakeClaude(t, tmpDir, agenttest.Output{Stdout: `{"type":"system","subtype":"init","session_id":"err-session","cwd":"/tmp"}
-{"type":"result","subtype":"error_max_turns","result":"","is_error":true,"usage":{"input_tokens":500,"output_tokens":100},"session_id":"err-session"}
-`})
-
-	adapter, _ := NewClaudeCodeAdapter()
-	session, err := adapter.StartSession(context.Background(), domain.StartSessionParams{
-		WorkspacePath: tmpDir,
-		AgentConfig:   domain.AgentConfig{Command: script},
-	})
-	if err != nil {
-		t.Fatal(err)
+	const tooLong = "Prompt is too long"
+	const windowFull = "API Error: The model has reached its context window limit."
+	const outage = tooLong + " · automatic compaction failed: API Error: Request rejected (429) · rate limited"
+	tests := []struct {
+		name        string
+		priorTurn   string
+		capture     string
+		wantKind    domain.AgentErrorKind
+		wantMessage string
+	}{
+		{name: "turn budget spent", capture: "result_max_turns_stream.jsonl", wantKind: domain.ErrTurnFailed, wantMessage: "error_max_turns"},
+		{name: "context window full", capture: "turn_limit_window_full.jsonl", wantKind: domain.ErrTurnTokenLimit, wantMessage: windowFull},
+		{name: "nothing left to compact", capture: "turn_limit_nothing_to_compact.jsonl", wantKind: domain.ErrTurnTokenLimit, wantMessage: tooLong},
+		{name: "runtime check without compaction", capture: "turn_limit_own_check.jsonl", wantKind: domain.ErrTurnTokenLimit, wantMessage: tooLong},
+		{name: "context refills after each compaction", capture: "turn_limit_refill_loop.jsonl", wantKind: domain.ErrTurnTokenLimit, wantMessage: "turn token limit reached"},
+		{name: "prompt refused while compaction met an outage", capture: "compaction_outage_refused.jsonl", wantKind: domain.ErrTurnFailed, wantMessage: outage},
+		{name: "runtime check while compaction met an outage", capture: "compaction_outage_own_check.jsonl", wantKind: domain.ErrTurnFailed, wantMessage: tooLong},
+		{name: "request too large", capture: "request_too_large.jsonl", wantKind: domain.ErrTurnFailed, wantMessage: "success"},
+		{name: "token limit in the previous turn only", priorTurn: "turn_limit_window_full.jsonl", capture: "api_error_without_reply.jsonl", wantKind: domain.ErrTurnFailed, wantMessage: "API Error: Request rejected (429) · rate limited"},
 	}
 
-	result, err := adapter.RunTurn(context.Background(), session, domain.RunTurnParams{
-		Prompt:  "test",
-		OnEvent: func(domain.AgentEvent) {},
-	})
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	if err == nil {
-		t.Fatal("expected error for error result")
-	}
-	var agentErr *domain.AgentError
-	if !errors.As(err, &agentErr) {
-		t.Fatalf("error type = %T, want *domain.AgentError", err)
-	}
-	if agentErr.Kind != domain.ErrTurnFailed {
-		t.Errorf("Kind = %q, want %q", agentErr.Kind, domain.ErrTurnFailed)
-	}
-	if result.ExitReason != domain.EventTurnFailed {
-		t.Errorf("ExitReason = %q, want %q", result.ExitReason, domain.EventTurnFailed)
-	}
+			dir := t.TempDir()
+			first := agenttest.Output{Stdout: string(loadFixture(t, cmp.Or(tt.priorTurn, tt.capture)))}
+			script := fakeSequentialClaude(t, dir, first, agenttest.Output{Stdout: string(loadFixture(t, tt.capture))})
+			ctx := waittest.Context(t)
+			adapter, _ := NewClaudeCodeAdapter()
+			session, err := adapter.StartSession(ctx, domain.StartSessionParams{WorkspacePath: dir, AgentConfig: domain.AgentConfig{Command: script}})
+			if err != nil {
+				t.Fatalf("StartSession() error = %v", err)
+			}
+			params := domain.RunTurnParams{Prompt: "test", OnEvent: func(domain.AgentEvent) {}}
+			if tt.priorTurn != "" {
+				_, _ = adapter.RunTurn(ctx, session, params)
+			}
 
-	dispositiontest.AssertDispositionContract(t, agentcore.TurnEvidence{
-		Terminal:        agentcore.TerminalFailure,
-		TerminalMessage: "error_max_turns",
-		ExitObserved:    true,
-		ExitCode:        0,
-		Work:            agentcore.WorkAbsent,
-	}, result, err)
+			result, err := adapter.RunTurn(ctx, session, params)
+
+			dispositiontest.AssertDispositionContract(t, agentcore.TurnEvidence{
+				Terminal:          agentcore.TerminalFailure,
+				TerminalErrorKind: tt.wantKind,
+				TerminalMessage:   tt.wantMessage,
+			}, result, err)
+		})
+	}
 }
 
 func TestRunTurn_RefusedLoginEndsAsCredentialUnverified(t *testing.T) {

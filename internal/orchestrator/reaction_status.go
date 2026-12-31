@@ -15,6 +15,7 @@ const (
 	waitBackoff      = "backoff"
 	waitRetrySlot    = "retry_slot"
 	waitTriage       = "triage"
+	waitParked       = "parked"
 )
 
 // requeueReaction returns entry to the pending set under key and records why
@@ -127,7 +128,7 @@ func continuationTargetOf(entry *PendingReaction, attempt int) ContinuationTarge
 }
 
 // watchWindowStart returns when entry's watch window began: its last
-// retry-slot deferral, or its creation.
+// restart, or its creation.
 func watchWindowStart(entry *PendingReaction) time.Time {
 	if !entry.WatchRestartedAt.IsZero() {
 		return entry.WatchRestartedAt

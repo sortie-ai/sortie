@@ -32,8 +32,7 @@ type RenderInput struct {
 // Delivery is one dialect's finished rendering. Members a dialect does not
 // produce stay nil.
 type Delivery struct {
-	// Document is the mcp_servers_json dialects' whole document, or
-	// mcp_member_json's "mcp" object.
+	// Document is the mcp_servers_json dialects' whole document.
 	Document []byte
 
 	// Args are mcp_servers_toml's "-c" argument pairs.
@@ -76,7 +75,6 @@ var dialects = map[registry.MCPDialect]dialect{
 	registry.MCPDialectMCPServersJSON:           jsonDialect{},
 	registry.MCPDialectMCPServersJSONAlwaysLoad: jsonDialect{alwaysLoad: true},
 	registry.MCPDialectMCPServersTOML:           tomlDialect{},
-	registry.MCPDialectMCPMemberJSON:            memberDialect{},
 	registry.MCPDialectACPSession:               acpDialect{},
 }
 

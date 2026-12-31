@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 	"time"
@@ -11,16 +12,22 @@ import (
 
 var _ storage.AttentionAcknowledgementStore = (*Store)(nil)
 
-// SaveAttentionAcknowledgement persists an acknowledgement, replacing the row
-// with the same item ID.
-func (s *Store) SaveAttentionAcknowledgement(ctx context.Context, ack storage.AttentionAcknowledgement) error {
-	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO attention_acknowledgements (item_id, acknowledged_at)
-		VALUES (?, ?)
-		ON CONFLICT (item_id) DO UPDATE SET
-			acknowledged_at = excluded.acknowledged_at`,
-		ack.ItemID, ack.AcknowledgedAt.UTC().Format(time.RFC3339Nano),
-	)
+// SaveAttentionAcknowledgement persists an acknowledgement with its audit
+// event, replacing the row with the same item ID. The row takes its actor from
+// e, not from ack.
+func (s *Store) SaveAttentionAcknowledgement(ctx context.Context, ack storage.AttentionAcknowledgement, e storage.AuditEvent) error {
+	err := s.commitWithAuditEvent(ctx, e, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx,
+			`INSERT INTO attention_acknowledgements (item_id, acknowledged_at, actor, on_behalf_of)
+			VALUES (?, ?, ?, ?)
+			ON CONFLICT (item_id) DO UPDATE SET
+				acknowledged_at = excluded.acknowledged_at,
+				actor = excluded.actor,
+				on_behalf_of = excluded.on_behalf_of`,
+			ack.ItemID, ack.AcknowledgedAt.UTC().Format(time.RFC3339Nano), e.Actor, nullIfEmpty(e.OnBehalfOf),
+		)
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("save attention acknowledgement %q: %w", ack.ItemID, err)
 	}
@@ -54,7 +61,7 @@ func (s *Store) DeleteAttentionAcknowledgements(ctx context.Context, itemIDs []s
 // so one bad row does not fail the load of the others.
 func (s *Store) ListAttentionAcknowledgements(ctx context.Context) ([]storage.AttentionAcknowledgement, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT item_id, acknowledged_at FROM attention_acknowledgements`)
+		`SELECT item_id, acknowledged_at, actor, on_behalf_of FROM attention_acknowledgements`)
 	if err != nil {
 		return nil, fmt.Errorf("list attention acknowledgements: %w", err)
 	}
@@ -64,12 +71,14 @@ func (s *Store) ListAttentionAcknowledgements(ctx context.Context) ([]storage.At
 	for rows.Next() {
 		var ack storage.AttentionAcknowledgement
 		var acknowledgedAt string
-		if err := rows.Scan(&ack.ItemID, &acknowledgedAt); err != nil {
+		var onBehalfOf sql.NullString
+		if err := rows.Scan(&ack.ItemID, &acknowledgedAt, &ack.Actor, &onBehalfOf); err != nil {
 			return nil, fmt.Errorf("scan attention acknowledgement: %w", err)
 		}
 		if parsed, err := time.Parse(time.RFC3339Nano, acknowledgedAt); err == nil {
 			ack.AcknowledgedAt = parsed.UTC()
 		}
+		ack.OnBehalfOf = onBehalfOf.String
 		acknowledgements = append(acknowledgements, ack)
 	}
 	if err := rows.Err(); err != nil {

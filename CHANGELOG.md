@@ -8,11 +8,73 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- On GitLab and GitHub, prompt templates can use the new `outdated` key of a review comment to see that its line numbers are from an earlier version of the file. ([#1731](https://github.com/sortie-ai/sortie/issues/1731))
+- New settings control who can use Sortie without signing in: `server.trust_network` allows it, and `server.allowed_hosts` and `server.public_url` list the names under which it works. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
+- People can now sign in with a user name and a password, and an administrator can use the API to add users, set their role, disable them, and give each one a single-use link for setting their own password. ([#1757](https://github.com/sortie-ai/sortie/issues/1757))
+- On a new installation, Sortie now shows a one-time link for creating the first administrator account, or saves a code for it in a file when it runs as a service. ([#1504](https://github.com/sortie-ai/sortie/issues/1504))
+- The new `sortie admin` command manages users, turns sign-in on or off, and gets you back in when you have lost access, from the machine that runs Sortie. ([#1504](https://github.com/sortie-ai/sortie/issues/1504))
+- A script can now set up a new installation by choosing the code for the first administrator account in `SORTIE_SETUP_TOKEN`. ([#1504](https://github.com/sortie-ai/sortie/issues/1504))
+- Scripts, CI jobs, and tools such as Prometheus can now use Sortie with an API token of their own, which an administrator issues for a service account through `sortie admin` or the API, can limit to a role, and can revoke at any time. ([#1505](https://github.com/sortie-ai/sortie/issues/1505))
+- Sign-in and API tokens work from other computers over HTTPS, which Sortie can serve itself with the certificate in `server.tls` or get from a proxy you list in `server.trusted_proxies`. ([#1506](https://github.com/sortie-ai/sortie/issues/1506))
+- You can now require sign-in for Sortie and still let monitoring tools such as Prometheus collect its metrics without an API token, by setting `server.metrics_anonymous: true`. ([#1507](https://github.com/sortie-ai/sortie/issues/1507))
+- You can now sign in and out of the dashboard, set your password from an invite or reset link, and create the first administrator of a new installation on a setup screen. ([#1758](https://github.com/sortie-ai/sortie/issues/1758))
+- The dashboard now warns you on every page while it is open to other computers without sign-in, until you dismiss the warning, and shows how to turn sign-in on. ([#1758](https://github.com/sortie-ai/sortie/issues/1758))
+
+### Changed
+
+- A new installation now has to be set up with an administrator account before people can use it, and scripts need an API token, unless you set `server.trust_network: true` to leave it open. A container without a volume for its database counts as new at every start. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
+- While sign-in is off, people or tools such as Prometheus that open a new installation under a name such as `sortie.example.com` now get a `403` error until you add that name to `server.allowed_hosts` or give them an API token to send over HTTPS. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
+- An existing installation that other computers can reach now warns at every start that anyone who reaches it can use it without signing in. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
+- `Retry now` and `Check now` on the dashboard, and the same requests through the API, now fail with an error when Sortie cannot write to its database, instead of going ahead with no record of the request. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
+- On Linux and macOS, only the account that runs Sortie can now read a new database file, and Sortie warns at start when other accounts can read an existing one. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
+- Two copies of Sortie can no longer run on the same database, which used to lose run history and start the same issue twice. Give each project its own database with `db_path`, and stop the old version before you start the new one. ([#1504](https://github.com/sortie-ai/sortie/issues/1504))
+- The usage meters on Overview now turn the warning color when you are near a limit, not only when a meter is full. ([#1758](https://github.com/sortie-ai/sortie/issues/1758))
+
+### Removed
+
+- A workflow that names the `copilot-cli` or `opencode` agent kind is no longer converted to `agent-client-protocol` and now fails at startup and in `sortie validate` like any unknown agent kind, so name `agent-client-protocol`, set `agent.command` to `copilot --acp` or `opencode acp` with any path or wrapper you used before, and set the model, reasoning level, tool permissions and other settings again, because the old block no longer applies. ([#1603](https://github.com/sortie-ai/sortie/issues/1603))
+
+### Fixed
+
+- An issue whose agent reaches the model's context or output limit now waits for a person when Sortie recognizes the limit, instead of running again and spending quota. ([#1625](https://github.com/sortie-ai/sortie/issues/1625))
+- On trackers whose search lags behind, such as Jira, a parked issue no longer starts again by itself. ([#1625](https://github.com/sortie-ai/sortie/issues/1625))
+- When an OpenCode Go plan runs out, Sortie now waits for the reset OpenCode reports, instead of using up `agent.max_sessions` on runs that do no work. ([#1677](https://github.com/sortie-ai/sortie/issues/1677))
+- The number of used sessions shown to agents and on running issues now matches the count that `agent.max_sessions` limits. ([#1751](https://github.com/sortie-ai/sortie/pull/1751))
+- On GitLab and GitHub, code review replies written after the commented line changed, and comments written while the agent was working on it, now reach the agent instead of being silently ignored. ([#1731](https://github.com/sortie-ai/sortie/issues/1731))
+- `sortie stats` and the agent tools that read run history now open the right database when its path contains `#`, `%`, or `?`, or starts with `//`. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
+- `sortie stats` now says whether the database is missing or your account may not read it, instead of printing `unable to open database file` in both cases.
+- `sortie validate` now reports a wrong `server.port` or `server.host`, instead of passing a workflow that Sortie then refuses to start with.
+- A reaction run that ends with the issue in the handoff state, such as a merge-conflict rebase, now puts the pull request back under the CI, review, auto-merge and merge-conflict watches, so a new conflict or failure on the head it pushed is noticed instead of waiting for a restart. A merge-conflict rebase that fails or is stopped puts its pull request back under the merge-conflict watch too.
+
+### Security
+
+- The `sortie` binary and container image are now built with Go 1.26.12, which fixes the known Go standard library vulnerabilities that security scanners report in earlier Sortie releases. ([#1678](https://github.com/sortie-ai/sortie/issues/1678))
+
+## [1.33.0] - 2026-12-17
+
+### Added
+
 - Every GitHub release now carries the OpenAPI description of the JSON API as `openapi.json`, so a client can fetch the description of the newest release from `https://github.com/sortie-ai/sortie/releases/latest/download/openapi.json` and that of any release from `https://github.com/sortie-ai/sortie/releases/download/<tag>/openapi.json`. ([#1669](https://github.com/sortie-ai/sortie/issues/1669))
+- Dashboard: History run rows and the session view's Details now show the reasoning effort a run was configured with, and every History run with an agent names its model under the agent, `agent default` when the run has neither a configured nor a reported model. ([#1651](https://github.com/sortie-ai/sortie/issues/1651))
+- Dashboard: on a Pipeline with more than 24 issues, the issue keys listed on each collapsed group are links to the issue pages, so an issue opens with one click or in a new tab, and a click elsewhere on the group still opens or closes it. ([#1649](https://github.com/sortie-ai/sortie/issues/1649))
+- A dispatch rule on `agent-client-protocol` can now run its own model and its own launch switches, such as tool rules, through `agent-client-protocol.model` and the new `agent-client-protocol.args`, locally and on SSH workers. ([#1711](https://github.com/sortie-ai/sortie/issues/1711))
+- `sortie validate` flags an `agent-client-protocol.args` that is not a list of text values or holds an empty one. ([#1711](https://github.com/sortie-ai/sortie/issues/1711))
+- GitLab: a workflow can now dispatch tasks, incidents, or test cases as well as issues by listing their types in `tracker.issue_types`. ([#1717](https://github.com/sortie-ai/sortie/issues/1717))
+- Stable routes of the JSON API now stay backward compatible from one release to the next, and anything due for removal is marked `deprecated` in `openapi.json` at least 60 days before it goes. Only a fix for a security or correctness defect in the API skips that notice, and the release notes announce it as a breaking change. A route marked `x-stability-level` is not yet stable and may change in any release. ([#1494](https://github.com/sortie-ai/sortie/issues/1494))
+- A `slack`, `telegram`, `discord`, or `tracker_comment` destination can now send its own text for an event through `templates` on its `notifications` entry, in any language with `locale`, and an event without a template keeps Sortie's text. ([#1497](https://github.com/sortie-ai/sortie/issues/1497))
+- `sortie validate` checks every notification template and names the entry, the event, and the line of a mistake in the template text, with the column except for a syntax error, and `sortie validate --render EVENT[:CASE]` shows what each template sends. A template that fails the check stops startup, and on a reload the previous configuration stays in force. ([#1497](https://github.com/sortie-ai/sortie/issues/1497))
+- A `discord` destination can now let the users and roles listed under `allowed_mentions` be pinged by its messages. ([#1497](https://github.com/sortie-ai/sortie/issues/1497))
+- Every release now carries `notification-templates.json`, the listing of what a notification template can use, and a template keeps working on later releases, with anything due for removal marked deprecated at least 60 days before it goes. Only a fix for a security or correctness defect skips that notice, and the release notes announce it as a breaking change. ([#1497](https://github.com/sortie-ai/sortie/issues/1497))
 
 ### Changed
 
 - Every route of the JSON API and the health endpoints, with its parameters, status codes, and response bodies, is now described in `docs/openapi.json`, an OpenAPI 3.2 document that replaces the JSON Schema file of response bodies. ([#1493](https://github.com/sortie-ai/sortie/issues/1493))
+- `agent-client-protocol.model` now selects the model on an agent that lists a model choice, so a model that agent does not offer, or refuses, fails the session start with an error saying so, where it was previously ignored for selection. An agent that lists no model choice keeps the model its launch selects and logs a warning. ([#1711](https://github.com/sortie-ai/sortie/issues/1711))
+
+### Removed
+
+- The `opencode` agent kind is removed, and OpenCode runs only as `opencode acp` through `agent-client-protocol`. A workflow naming `opencode` keeps running, converted, with one warning that names what to write instead, and the conversion is temporary. Converted runs are recorded under `agent-client-protocol` in run history and `sortie stats`, a reasoning level the model lacks runs at the model's own level with a warning instead of failing the turn, no OpenCode version is refused, the host's own `OPENCODE_AUTO_SHARE`, `OPENCODE_DISABLE_AUTOCOMPACT` and `OPENCODE_DISABLE_LSP_DOWNLOAD` reach OpenCode, and a `variant` key in an `agent-client-protocol` block draws no warning. ([#1601](https://github.com/sortie-ai/sortie/issues/1601))
+- The `copilot-cli` agent kind is removed, and Copilot CLI runs only as `copilot --acp` through `agent-client-protocol`. A workflow naming `copilot-cli` keeps running, converted, with one warning that names what to write instead, and the conversion is temporary. Converted runs are recorded under `agent-client-protocol` in run history and `sortie stats`, a tool call outside `allowed_tools` ends its turn and the next turn carries on, `agent.max_turns` takes the place of `max_autopilot_continues` so an agent that stops early gets another turn instead of a failed one, `no_custom_instructions` withholds no instruction files on the protocol route until Copilot CLI honors the switch there, and the credential check leaves its conversation in Copilot's session store. ([#1600](https://github.com/sortie-ai/sortie/issues/1600))
 
 ### Fixed
 
@@ -20,7 +82,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Dashboard: the Terminal station of the Pipeline header and the issue lane reads `varies` on its second line when Sortie cannot name the state a merged issue ends in, instead of staying blank, and the lane of an issue that ended there names the state it reached, or merged. ([#1648](https://github.com/sortie-ai/sortie/issues/1648))
 - Dashboard: below the width at which the Pipeline panel drops its filter chips, every lane sets its key and agent line under its title, instead of the lanes with a short title keeping it beside the title. ([#1650](https://github.com/sortie-ai/sortie/issues/1650))
 - Dashboard: clicking the Issue or PR button of a needs-attention item on Overview, with or without Cmd or Ctrl held, now opens one tab instead of two. ([#1684](https://github.com/sortie-ai/sortie/issues/1684))
-- A reaction run that ends with the issue in the handoff state, such as a merge-conflict rebase, now puts the pull request back under the CI, review, auto-merge and merge-conflict watches, so a new conflict or failure on the head it pushed is noticed instead of waiting for a restart. A merge-conflict rebase that fails or is stopped puts its pull request back under the merge-conflict watch too.
+- When adding the parking label to a parked issue fails, Sortie now adds it again on later polls, waiting longer between tries up to an hour, until the label shows on the issue, instead of holding the issue out of dispatch with no label to say why or to remove. ([#1697](https://github.com/sortie-ai/sortie/pull/1697))
+- When the tracker read that puts pull requests in the handoff state back under their watches fails at startup, Sortie now tries it again on later polls, waiting longer between tries up to five minutes, until it succeeds, instead of leaving those pull requests unwatched until the next restart. ([#1691](https://github.com/sortie-ai/sortie/issues/1691))
+- A Copilot turn cancelled over the Agent Client Protocol now takes its token count from Copilot's saved session files, waiting briefly for Copilot to write them, instead of sometimes settling on the figure Copilot sends with the cancellation. ([#1702](https://github.com/sortie-ai/sortie/pull/1702))
+- A retry that finds every agent slot or SSH host busy now checks again at the next poll at the same attempt, and starts as soon as a running session ends, instead of backing off toward `agent.max_retry_backoff_ms` with a higher attempt each time and leaving a freed slot idle for up to that long. ([#1690](https://github.com/sortie-ai/sortie/issues/1690))
+- Dashboard: while an issue runs, the model on the issue page and in the peek, and the reasoning effort on the issue page, are the running session's, never the previous run's. ([#1651](https://github.com/sortie-ai/sortie/issues/1651))
+- With issues tracked in one repository and pull requests opened in another, the `ci_failure` reaction now reads CI checks from the pull request's repository on GitHub, Gitea, and GitLab, instead of failing every check read against the tracker project and never starting a fix. ([#1679](https://github.com/sortie-ai/sortie/issues/1679))
+- A Gitea or Forgejo token without the `read:organization` scope no longer skips the check that warns about a misspelled active label. Sortie checks the repository's labels, and when an active label is missing from them it also warns that it could not read the organization's. ([#1683](https://github.com/sortie-ai/sortie/issues/1683))
+- GitLab: a merge request with conflicts now starts the `merge_conflicts` reaction even when GitLab names another blocker first, such as a needed rebase or a missing approval. ([#1732](https://github.com/sortie-ai/sortie/issues/1732))
+- A skill Copilot CLI loads during a run on `agent-client-protocol` now appears in the run's skills, the Skills panel, and `sortie stats`, instead of going unrecorded. ([#1724](https://github.com/sortie-ai/sortie/issues/1724))
 
 ## [1.32.0] - 2026-11-09
 
@@ -1550,7 +1620,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - CI pipeline with `golangci-lint`, `gofmt` enforcement, and test execution via GitHub Actions.
 - Architecture Decision Records (ADR-0001 through ADR-0005).
 
-[Unreleased]: https://github.com/sortie-ai/sortie/compare/v1.32.0...HEAD
+[Unreleased]: https://github.com/sortie-ai/sortie/compare/v1.33.0...HEAD
+[1.33.0]: https://github.com/sortie-ai/sortie/compare/v1.32.0...v1.33.0
 [1.32.0]: https://github.com/sortie-ai/sortie/compare/v1.31.0...v1.32.0
 [1.31.0]: https://github.com/sortie-ai/sortie/compare/v1.30.0...v1.31.0
 [1.30.0]: https://github.com/sortie-ai/sortie/compare/v1.29.0...v1.30.0

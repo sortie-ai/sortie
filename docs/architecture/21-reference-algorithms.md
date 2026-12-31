@@ -5,6 +5,7 @@
 ```text
 function start_service(once_mode):
   configure_logging()
+  chosen_setup_token = take_from_own_environment("SORTIE_SETUP_TOKEN")   // no hook or agent inherits it
   start_observability_outputs()
   start_workflow_watch(on_change=reload_and_reapply_workflow)
 
@@ -13,8 +14,14 @@ function start_service(once_mode):
     log_validation_error(validation)
     fail_startup(validation)
 
+  database_file = resolve_database_file(create_if_missing=true)
+  if acquire_store_guard(database_file) is refused:       // before anything reads or migrates the store (Section 19.4)
+    fail_startup(refusal)
+  remove_setup_file_of_an_earlier_start()                 // a failure is a warning; startup continues
+
   open_or_create_sqlite_db()
   run_schema_migrations()
+  host_socket = listen_on_host_socket()                   // early, so a command that connects now waits; null on Windows, and after a failure, which is a warning
   load_rate_layers()                                     // token_rates, the operator table, the last good fetched table beside the database, the embedded table
   price_unrecorded_runs_once()                           // rows written before costs were recorded, under the rates in force now; a failure is logged, startup continues, and the next start retries
   start_price_table_fetch_unless_disabled(refresh_every=24h)  // on unless price_table.fetch is false; a failure never blocks startup
@@ -38,6 +45,20 @@ function start_service(once_mode):
 
   startup_terminal_workspace_cleanup()
 
+  http_listener = bind_http_port()                        // none for port 0 or a taken default port; a taken port that the operator chose fails startup
+  certificate = null
+  if http_listener != null and server_tls_is_configured():
+    certificate = keep_certificate()                      // Section 15.8: reads both files now and every minute; never fails startup
+  setup_link = null
+  if http_listener != null or host_socket != null:
+    build_authenticator_chain_and_accounts()
+  if http_listener != null:
+    warn_if_exposed_without_credentials()
+    keep_authentication_state_while_off()                 // Section 15.8: SQLite alone; a failed read fails startup
+    setup_link = start_setup(chosen_setup_token)          // Section 15.8: null once an administrator exists or on a store with the marker; an error fails startup
+  else if chosen_setup_token is set:
+    log_warn("SORTIE_SETUP_TOKEN has no effect without an HTTP port")
+
   // Null without --once. Owned by the event loop, like state.
   once = null
   if once_mode:
@@ -45,9 +66,17 @@ function start_service(once_mode):
     if cfg.agent.max_sessions == 0 and cfg.agent.max_tokens == 0 and cfg.agent.max_cost_usd == 0:
       log_warn("--once keeps starting sessions for an issue until it leaves the active states because agent.max_sessions, agent.max_tokens, and agent.max_cost_usd are all 0; set one of them to cap the run")
 
+  if http_listener != null or host_socket != null:
+    serve_each_listener()                                 // with a certificate the HTTP listener speaks TLS alone; the host socket never does
+  if setup_link != null and standard_error_is_a_terminal():
+    print_to_standard_error(setup_link)                   // never through the logger
+
   schedule_tick(delay_ms=0)
 
   event_loop(state, once)
+  shut_down_server()                                      // closes both listeners and removes the socket file
+  close_store()
+  release_store_guard()                                   // after the store is closed
   return once_result(once)                               // the exit status is decided from it (Section 8.1)
 
 function event_loop(state, once):
@@ -141,7 +170,8 @@ on_tick(state, once):
   state = rebuild_budget_exhausted(state, sorted)
   # A release by a person's gesture moves the park from state.parked to
   # state.park_releases and keeps its persisted row; a release by a worker
-  # exit that observed work deletes the row (Section 14.2).
+  # exit that observed work deletes the row (Section 14.2). A state that would
+  # release a park is confirmed first (confirmed_park_state, below).
   state = refresh_parked_issues(state, sorted)
   state = park_exhausted_absences(state, sorted)
 
@@ -243,6 +273,18 @@ on_tick(state, once):
   return state
 ```
 
+The release pass judges each park by a confirmed state, so a listing that trails Sortie's own state change does not read as a person moving the issue:
+
+```text
+function confirmed_park_state(park, issue_id, listed_state):
+  if listed_state is empty or park.parked_state is empty or listed_state equals park.parked_state, case-insensitively:
+    return listed_state
+  read, err = tracker.fetch_issue_by_id(issue_id)
+  if err:
+    return ""                                        # an empty state releases nothing
+  return read.state
+```
+
 ### 16.3 Reconcile Active Runs
 
 ```text
@@ -288,7 +330,10 @@ function reconcile_running_issues(state):
 function record_issue_read(entry, read, started_at):
   if started_at is not after entry.issue_read_at:
     return                                             // an older read never replaces a newer one
-  entry.issue.state = read.state
+  if not trails_own_transition(entry, read.state):
+    entry.issue.state = read.state
+  if the entry awaits a written state and read.state equals it, case-insensitively:
+    the entry awaits nothing                           // the tracker has caught up
   entry.issue.labels = read.labels
   entry.issue_read_at = started_at                     // zero while the entry holds the dispatch read
 
@@ -305,10 +350,20 @@ function on_issue_read(state, msg):                    // the event loop's handl
     return                                             // dropped without a log
   if not read_keeps_run(entry, msg.read.state):
     return                                             // only reconciliation stops a run
-  record_issue_read(entry, msg.read, msg.started_at)
+  record_own_transition(entry, msg.read, msg.started_at)
+
+function record_own_transition(entry, written, started_at):   // written: the state the transition wrote, with the labels read after it
+  shown = entry.issue.state equals written.state, case-insensitively
+  if entry.issue.state equals the state the issue had before the transition, case-insensitively:
+    entry.issue.state = written.state                  // also when a newer read, recorded first, still holds it
+  record_issue_read(entry, written, started_at)        // changes nothing when a newer read is recorded: it keeps its labels and instant
+  if not shown:
+    the entry awaits written.state                     // the report is not a read showing it
 ```
 
-After dispatch, `record_issue_read` is the only writer of the entry's state and labels. A read queued ahead of its run's exit is applied before the exit identity is built. The entry also holds `dispatch_labels`, a copy of the dispatch read's labels that no later read changes.
+After dispatch, `record_issue_read` and `record_own_transition` are the only writers of the entry's state and labels. A read queued ahead of its run's exit is applied before the exit identity is built. The entry also holds `dispatch_labels`, a copy of the dispatch read's labels that no later read changes.
+
+`trails_own_transition(entry, state)` is true when the entry awaits a written state and `state` equals the state the issue had before the transition, case-insensitively. The entry therefore keeps the written state while a search that trails Sortie's own write still returns the old one. Any other state is accepted, and once a read recorded on the entry has shown the written state, every read is accepted again. `resolve_terminal_observation` returns reconciliation's terminal observation, else the worker's per-turn observation unless it trails the run's own transition, else the state the entry holds, and a park a worker exit takes records what it returns. A refresh after a turn never ends the wait, because only the last one reaches the entry, at the exit. The rule changes nothing about which reads stop a run.
 
 The refresh also reads every issue that holds a stage hop record (§8.5), and a hop record decides a no-state reading through `confirm_no_state` on its own flag: the first reading keeps the record, its count, and its hold, and the second resets it with the `not_active` trigger. A reading in a configured state clears the flag, and an issue missing from the response leaves every flag as it is. A run that ends before the second reading takes the exit disposition of its last configured state, because the exit reads the entry's issue snapshot, which a no-state reading never updates.
 
@@ -377,6 +432,11 @@ function reconcile_ci_status(state):
           else:
             state.pending_reactions[key] = pending   # a standing escalation dispatches nothing
             continue
+        if park_holds_reactions(state, pending.issue_id):
+          back off pending.pending_retry_at as a deferral does
+          pending.watch_restarted_at = pending.pending_retry_at   # the window is measured from here
+          state.pending_reactions[key] = pending       # waits as "parked"; runs no triage, records no run
+          continue
         handle_ci_failure(state, pending, result)
 
   return state
@@ -396,8 +456,9 @@ function reconcile_review_comments(state):
 
     # Watch window; a spent counter survives the drop. The cached
     # handed-off set is dropped at any counter value, its rows are kept.
-    # watch_start is watch_restarted_at when a retry-slot deferral set it,
-    # else created_at. A standing escalation is never aged out.
+    # watch_start is watch_restarted_at when a retry-slot deferral or a wait
+    # under a park set it, else created_at. A standing escalation is never
+    # aged out.
     if review_config.watch_window_ms > 0 and pending.escalated_at is not set and now - watch_start(pending) > review_config.watch_window_ms:
       cancel_triage(pending)
       if state.reaction_attempts[rkey] < review_config.max_continuation_turns:
@@ -417,8 +478,14 @@ function reconcile_review_comments(state):
       state.pending_reactions[key] = pending
       continue
 
-    # Fetch reviews from SCM adapter
-    comments, err = scm_adapter.fetch_pending_reviews(data.pr_number, data.owner, data.repo)
+    # Fetch, then drop allowlisted authors and the outdated comments that do
+    # not reach a run (Section 11B.4 step g)
+    actionable, err = fetch_actionable_comments(state, pending.issue_id, "review", data)
+    if err is a failed store read:
+      pending.pending_retry_at = now + poll_interval
+      state.pending_reactions[key] = pending
+      log_warn("failed to read stored comment state, deferring")
+      continue
     if err:
       pending.pending_attempts++
       pending.pending_retry_at = now + backoff(pending.pending_attempts)
@@ -426,8 +493,7 @@ function reconcile_review_comments(state):
       log_warn("review fetch failed, retrying with backoff")
       continue
 
-    # Filter outdated and allowlisted authors, compute debounce timestamp
-    actionable = filter(comments, c -> not c.outdated and not is_allowlisted_bot(c.reviewer))
+    # Debounce timestamp
     max_time = max(c.submitted_at for c in actionable)
 
     if len(actionable) == 0:
@@ -439,7 +505,7 @@ function reconcile_review_comments(state):
       state.pending_reactions[key] = pending
       continue
 
-    # Fingerprint from sorted non-outdated comment IDs
+    # Fingerprint from the sorted actionable comment IDs
     fingerprint = sha256(sorted(c.id for c in actionable))
 
     # Dedup via reaction_fingerprints table
@@ -489,6 +555,13 @@ function reconcile_review_comments(state):
       state.pending_reactions[key] = pending
       continue
 
+    # A token-limit park holds the reaction until a person releases it
+    if park_holds_reactions(state, pending.issue_id):
+      pending.pending_retry_at = now + poll_interval   # not the next poll, unlike a retry-slot deferral
+      pending.watch_restarted_at = pending.pending_retry_at   # an interval past the window cannot expire the watch first
+      state.pending_reactions[key] = pending        # waits as "parked"
+      continue
+
     # Retry slot arbitration
     if retry_slot_incumbent(state, pending.issue_id) is not nil:
       pending.watch_restarted_at = now
@@ -528,6 +601,8 @@ function reconcile_review_comments(state):
 
   return state
 ```
+
+`park_holds_reactions` is true exactly when the issue is parked with the reason `turn_token_limit`. The bot review and merge conflict passes apply the same check ahead of their retry-slot arbitration, each setting its next check one of its own poll intervals ahead (Sections 11D and 11E).
 
 ### 16.4 Dispatch One Issue
 
@@ -736,12 +811,16 @@ function run_agent_attempt(issue, attempt, settings, orchestrator_channel, dispa
         log_info("dispatch in-progress transition succeeded", issue.id)
         metrics.inc_dispatch_transitions("success")
         // The run continues on every outcome of this read, and the worker's local issue keeps the dispatch read.
+        // Some trackers answer the read from a search that trails the write, so
+        // the written state stands and the read supplies the labels alone.
         read_started_at = now()
         reads, read_err = tracker.fetch_issue_states_and_labels_by_ids([issue.id])
+        written = {state: cfg.tracker.in_progress_state, labels: issue.labels}
         if read_err:
           log_warn("issue read after in-progress transition failed", issue.id, read_err)
         else if reads[issue.id] is present:
-          send(orchestrator_channel, {issue_read, issue.id, dispatch_id, reads[issue.id], read_started_at})
+          written.labels = reads[issue.id].labels
+        send(orchestrator_channel, {issue_read, issue.id, dispatch_id, written, read_started_at})
 
   workspace = workspace_manager.create_for_issue(issue.identifier)
   if workspace failed:
@@ -1078,14 +1157,17 @@ on_worker_exit(issue_id, reason, worker_result, state):
     // reported while the cancellation landed.
     run_error = cancel_cause(worker_result)
 
-  # A provider usage-limit refusal. The status is usage_limited
-  # only for an accepted reset on a run whose token figure is measured with
-  # zero output tokens, so the agent did nothing. Every other refusal records
-  # the status above and counts toward agent.max_sessions.
+  # A provider usage-limit refusal. The status is usage_limited only for an
+  # accepted reset on a run known to have done no work: no turn with
+  # unaccounted spend, no output token, and either a measured token figure or a
+  # runtime known to show every model request it makes in a turn. A missing
+  # figure alone is never read as zero. Every other refusal records the status
+  # above and counts toward agent.max_sessions.
   refused = reason == error and run_error is a usage_limit error
   reset, limit, waits = usage_limit_reset(run_error, now()) if refused else (none, none, false)   // accepts an instant after now, capped at 7 days; the only validation of an agent-reported instant
-  no_work = running_entry.token_figure_measured and running_entry.agent_output_tokens == 0
-  if waits and no_work:
+  no_work = waits and worker_result.unaccounted_turns == 0 and running_entry.agent_output_tokens == 0
+      and (running_entry.token_figure_measured or limit.shows_requests)
+  if no_work:
     status = "usage_limited"
 
   handoff_path = false
@@ -1099,8 +1181,8 @@ on_worker_exit(issue_id, reason, worker_result, state):
   # retry the dispositions schedule, and those dispositions are still
   # taken in order below; this pass only reads what they will test.
   if reason == normal:
-    # The resolved observation feeds the terminal test and nothing else.
-    # The active test reads the dispatch-time snapshot, because the most
+    # The resolved observation feeds the terminal test and the state a park
+    # records. The active test reads the state the entry holds, because the most
     # common non-active state at a normal exit is the handoff state
     # itself, applied by the agent through its own tracker calls.
     observation = resolve_terminal_observation(running_entry, worker_result)
@@ -1232,8 +1314,8 @@ on_worker_exit(issue_id, reason, worker_result, state):
       return state
 
     # Disposition 2: the freshest tracker observation (reconciliation's
-    # observation, else the worker's own per-turn observation, else the
-    # dispatch-time snapshot) reports a terminal state. Overwriting a
+    # observation, else the worker's own per-turn observation, else the state
+    # the entry holds) reports a terminal state. Overwriting a
     # terminal decision with the handoff state would undo it, so no
     # handoff, retry, or reaction follows.
     if terminal:
@@ -1419,6 +1501,23 @@ on_worker_exit(issue_id, reason, worker_result, state):
           usage_limit_notified: true
         })
       # else: an incumbent retry takes usage_limit_notified: true
+    elif reason == error and not is_retryable(run_error):
+      # No retry. A token limit parks the issue of a run that drives issue
+      # state, unless the issue is observed in a terminal state. The park
+      # cancels any pending retry and releases the claim (Section 14.2).
+      observation = resolve_terminal_observation(running_entry, worker_result)
+      if run_error is a turn_token_limit error and dispatch_drives_issue_state(running_entry)
+          and not is_terminal_state(observation, cfg.tracker.terminal_states):
+        interrupted = [running_entry.reaction_kind]
+        if retry_slot_incumbent(state, issue_id) is not nil:
+          queued_kind = retry_slot_incumbent(state, issue_id).reaction_kind
+          interrupted.append(queued_kind)
+          give back one of state.reaction_attempts for queued_kind, if any   # its run never started
+        park_issue(state, issue_id, reason="turn_token_limit")
+        for each kind in interrupted:
+          restore_reaction(state, running_entry, worker_result, kind)
+      else:
+        state.claimed.remove(issue_id)
     elif retry_slot_incumbent(state, issue_id) is nil:
       state = schedule_retry(state, issue_id, next_attempt_from(running_entry), {
         identifier: running_entry.identifier,
@@ -1434,6 +1533,19 @@ on_worker_exit(issue_id, reason, worker_result, state):
   delete_live_pass(issue_id, "running")                 // a failure is logged
   notify_observers()
   return state
+```
+
+A pass drops its pending reaction when it schedules a run, and only a normal exit seeds it again, so a park for a token limit puts back what scheduling consumed, for the reaction the limited run served and for one whose run waited in the retry slot:
+
+```text
+function restore_reaction(state, entry, result, kind):
+  if kind is empty:
+    return
+  seed the pending reaction of kind as a normal exit does, when the kind is configured and the
+      workspace records the pull request; a pending entry of a kind other than "ci" is kept
+  if the stored fingerprint of (issue, kind) is marked dispatched:
+    lift the mark and keep the fingerprint
+  # state.reaction_attempts is unchanged here: the limited run stays counted
 ```
 
 A made hop replaces the handoff write. The hop runs on the event loop, synchronously, like the write it replaces:
@@ -1555,10 +1667,14 @@ on_retry_timer(issue_id, state, release_held=false):
   if available_slots(state) == 0:
     if retry_entry.hold_rearmed:                         // a held retry keeps its attempt number until a slot frees; the same holds when no SSH host is free
       return rearm_retry(state, issue_id, retry_entry.attempt, state.poll_interval_ms, retry_entry, hold_rearmed=true)
-    return schedule_retry(state, issue_id, retry_entry.attempt + 1, {
+    // a full slot is no failed attempt: recheck one poll interval ahead at the same attempt;
+    // a worker exit that frees a slot makes the entry due at once (waits_for_capacity)
+    return schedule_retry(state, issue_id, retry_entry.attempt, {
       identifier: issue.identifier,
       error: "no available orchestrator slots",
-      session_id: retry_entry.session_id
+      session_id: retry_entry.session_id,
+      delay_ms: state.poll_interval_ms,
+      waits_for_capacity: true
     })
 
   frozen = (retry_entry.agent_kind, retry_entry.template_id, retry_entry.rule_name)

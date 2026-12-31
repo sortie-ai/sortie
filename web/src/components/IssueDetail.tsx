@@ -1,12 +1,12 @@
 import { useLocation } from "react-router";
 
 import { ApiError } from "@/api/client";
-import { useHistoryRunsQuery, useIssueQuery, useStateQuery } from "@/api/queries";
+import { useCanAct, useHistoryRunsQuery, useIssueQuery, useStateQuery } from "@/api/queries";
 import { keyTip } from "@/app/key-tips";
 import { useNow } from "@/app/live";
 import { Link } from "@/components/carried-links";
 import { ExternalLinkIcon } from "@/components/icons";
-import { IssueMargin, NextOutcomes } from "@/components/IssueMargin";
+import { IssueMargin, NextOutcomes, agentRecordOf, modelNameOf } from "@/components/IssueMargin";
 import { IssueStory, storyRunsOf } from "@/components/IssueStory";
 import { Lane } from "@/components/Lane";
 import { Panel } from "@/components/Panel";
@@ -158,6 +158,7 @@ interface ActionsProps {
 
 function Actions({ detail, attention = [] }: ActionsProps) {
   const actions = useAttentionActions();
+  const canAct = useCanAct();
   const location = useLocation();
   const trackerUrl = safeHttpUrl(detail.issue.url);
   const pullRequest = pullRequestOf(detail);
@@ -177,7 +178,7 @@ function Actions({ detail, attention = [] }: ActionsProps) {
       : sessionLinkOf(detail.issue_identifier, session.dispatchId, location);
   return (
     <div className="flex flex-wrap gap-xs">
-      {attention.map((item) => (
+      {(canAct ? attention : []).map((item) => (
         <Button
           key={item.id}
           variant="primary"
@@ -213,11 +214,8 @@ function Actions({ detail, attention = [] }: ActionsProps) {
 }
 
 function agentParts(detail: IssueDetailResponse): ReactNode[] {
-  const { running } = detail;
-  const last = detail.history?.runs?.[0];
-  const kind = running?.agent_kind ?? last?.agent_kind;
-  const model =
-    running?.model_name || running?.configured_model || last?.model_name || last?.configured_model;
+  const kind = agentRecordOf(detail)?.agent_kind;
+  const model = modelNameOf(detail);
   if (!kind) {
     return [];
   }

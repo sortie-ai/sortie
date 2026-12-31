@@ -55,7 +55,7 @@ Note:
 
 - The workflow front matter is extensible. Optional extensions may define additional top-level keys (for example `server`) without changing the core schema above.
 - Extensions should document their field schema, defaults, validation rules, and whether changes apply dynamically or require restart.
-- Common extensions: `server.port` (integer) overrides the default HTTP server port (7678); `server.host` (string, IP address) overrides the default bind address (`127.0.0.1`). The HTTP server starts unconditionally unless `server.port` or `--port` is `0`. See Section 13.7 for full semantics. `token_rates` (map) holds the operator's rates, keyed by agent kind or by model name; `price_table` (object) governs the shared price tables beneath them: `embedded` (boolean, default `true`) keeps the table embedded in the binary in force, `fetch` (boolean, default `true`) governs the runtime download of the shared table from `fetch_url`, and `replace_file` names an operator table that replaces both shared tables, and `replace_url` names one that replaces them once a download of it has passed validation. Both keys reload live and are parsed whether or not the HTTP server is enabled. See Section 13.5 for the layers, their precedence, and how a run is priced.
+- Common extensions: `server.port` (integer) overrides the default HTTP server port (7678); `server.host` (string, IP address) overrides the default bind address (`127.0.0.1`). Sortie opens the HTTP port unless `server.port` or `--port` is `0`; the host socket does not depend on it. See Section 13.7 for full semantics. The server keys `server.trust_network` (boolean, default `false`), `server.allowed_hosts` (list of host names), `server.trusted_proxies` (list of IP addresses or CIDR ranges), `server.public_url` (URL), `server.tls.cert_file` and `server.tls.key_file` (paths), `server.allow_insecure_transport` (boolean, default `false`), and `server.metrics_anonymous` (boolean, default `false`) configure operator authentication and transport, and `access` (map) declares service accounts, their bindings, and their tokens by `$VAR` reference. All of them require a restart, and Section 15.8 defines them. `token_rates` (map) holds the operator's rates, keyed by agent kind or by model name; `price_table` (object) governs the shared price tables beneath them: `embedded` (boolean, default `true`) keeps the table embedded in the binary in force, `fetch` (boolean, default `true`) governs the runtime download of the shared table from `fetch_url`, and `replace_file` names an operator table that replaces both shared tables, and `replace_url` names one that replaces them once a download of it has passed validation. Both keys reload live and are parsed whether or not the HTTP server is enabled. See Section 13.5 for the layers, their precedence, and how a run is priced.
 
 #### 5.3.1 `tracker` (object)
 
@@ -81,6 +81,8 @@ Fields:
   - The orchestrator passes this value to the tracker adapter without interpretation.
   - The adapter is responsible for safe integration into its native query language. The Jira adapter appends the fragment to its JQL string; the Linear adapter parses it as an `IssueFilter` JSON object and merges it into the GraphQL filter (Section 11.6.1).
   - Default: empty string (no additional filtering).
+- `issue_types` (list of strings, optional)
+  - GitLab only: the work item types the adapter serves, from `issue`, `incident`, `test_case`, and `task`. Unset or empty serves `issue` only. An unknown value is a configuration error. Other tracker kinds ignore it.
 - `handoff_state` (string, optional)
   - Target tracker state for orchestrator-initiated handoff transitions after a successful worker run (see ADR-0007).
   - Supports `$VAR` environment indirection.
@@ -176,11 +178,11 @@ Fields:
 
 - `kind` (string)
   - Specifies which agent adapter to use. Default: `claude-code`.
-  - Other supported values: `copilot-cli`, `codex`, `opencode`, `mock`, and `agent-client-protocol`.
+  - Other supported values: `codex`, `mock`, and `agent-client-protocol`.
   - Other kinds (for example, HTTP-based adapters) are available only if you register them separately.
   - Parallels `tracker.kind`.
   - This is the default agent kind used when no `dispatch.rules` entry overrides it; see §5.3.9 for the override mechanism.
-  - A retired kind has no adapter, and its registry declaration names a replacement kind. A configuration that names a retired kind in `agent.kind`, `dispatch.default.agent`, or a `dispatch.rules` entry's `agent` is converted at load onto the replacement kind, together with the settings block the retired kind read. The conversion runs on startup, on reload, and in `sortie validate`, rewrites the configuration in memory only, and leaves the workflow file untouched. Each conversion emits one `agent.kind.retired` advisory, and a setting the conversion cannot carry fails the load as a configuration error (§6.1, §6.3). A kind that is registered as a live adapter is never converted, even when the registry also declares it retired.
+  - A retired kind has no adapter, and its registry declaration names a replacement kind. A configuration that names a retired kind in `agent.kind`, `dispatch.default.agent`, or a `dispatch.rules` entry's `agent` is converted at load onto the replacement kind, together with the settings block the retired kind read. The conversion runs on startup, on reload, and in `sortie validate`, rewrites the configuration in memory only, and leaves the workflow file untouched. Each conversion emits one `agent.kind.retired` advisory, and a setting whose value the conversion refuses fails the load as a configuration error (§6.1, §6.3). A kind that is registered as a live adapter is never converted, even when the registry also declares it retired.
 - `command` (string or list of strings)
   - The command the default agent kind's adapter uses to launch the agent process. The default kind is `dispatch.default.agent` when set, and `agent.kind` otherwise. Adapter-defined default.
   - String form: a local subprocess adapter splits the string on whitespace into an argument vector; an SSH worker passes it to the remote shell unsplit.
@@ -211,7 +213,7 @@ Fields:
   - An entry outside the range an integer setting accepts, positive or negative, is rejected when the configuration is parsed; other invalid entries (non-positive or non-numeric) are ignored.
 - `max_sessions` (integer)
   - Default: `0` (unlimited; no effort budget enforced).
-  - Maximum number of completed worker sessions for a single issue before the orchestrator stops re-dispatching it. Counted from `run_history` entries, except a `usage_limited` entry: a run that a provider usage limit refused with a future reset time, and whose token figure records no output token, does not count. A refusal with no future reset time, after output, or on a run with no token figure, counts.
+  - Maximum number of completed worker sessions for a single issue before the orchestrator stops re-dispatching it. Counted from `run_history` entries, except a `usage_limited` entry. A run is recorded `usage_limited` when a provider usage limit refused it with a future reset time and nothing shows that a turn of it reached the model: no turn reported spend that no figure accounts for, the run recorded no output token, and either its token figure is measured or its runtime is known to show every model request it makes in a turn. Every other refused run counts, including one with no future reset time and one with no token figure on a runtime not known to show every model request.
   - When the count reaches `max_sessions`, a warning is logged. The retry handler releases the claim it holds; the poll tick's own rebuild of the exhausted-issue set writes the candidate into that set instead, because a held candidate never held a claim to release.
   - `0` disables the budget (unlimited retries).
   - Changes are re-applied at runtime and affect future retry timer evaluations.
@@ -285,11 +287,11 @@ Fields:
   - `0`, a negative value, and a value above the largest millisecond count whose conversion to a duration stays positive are rejected as a configuration error at parse time, so startup, `sortie validate`, and the reload fail-safe path all reject them.
   - Overridable through `SORTIE_AGENT_STOP_GRACE_MS`.
   - Takes effect for future worker attempts, not an in-flight session.
-  - In `claude-code`, `copilot-cli`, and `opencode`, the same value also bounds a cancelled turn's escalation to a force kill.
+  - In `claude-code`, the same value also bounds a cancelled turn's escalation to a force kill.
 
 Adapter-specific pass-through config:
 
-Each adapter may define its own configuration fields in a sub-object named after its `kind` value. These are pass-through values interpreted by the adapter and not by the orchestrator core. For example, a Codex adapter may accept `codex.approval_policy` and `codex.thread_sandbox`; a Claude Code adapter may accept `claude-code.permission_mode`; an OpenCode adapter may accept `opencode.variant` and `opencode.allowed_tools`. The orchestrator resolves the sub-object for each attempt and hands it to the adapter as a session input (§10.1); an adapter holds none of it between sessions. The keys `model` and `effort` mean the same in the block of every kind that reads them (§10.1): a string handed to the runtime as written, where an absent key, a null, and an empty string all leave the runtime's own default in charge. For `effort` the same holds except on a continued session of a kind that sets the level through the runtime's session configuration, which runs at the level its runtime holds for that session, and the kind logs that level when the session opens. The orchestrator reads only those two keys, for validation advisories and for recording, and never interprets their values. A change to a block applies from the next attempt without a restart, while a running session keeps the block it started with (§5.3.9). An adapter may declare a validator that preflight runs over its own sub-object, and an adapter may declare metadata that a core preflight rule reads to refuse, or to warn about, a value of that sub-object.
+Each adapter may define its own configuration fields in a sub-object named after its `kind` value. These are pass-through values interpreted by the adapter and not by the orchestrator core. For example, a Codex adapter may accept `codex.approval_policy` and `codex.thread_sandbox`; a Claude Code adapter may accept `claude-code.permission_mode`; an Agent Client Protocol adapter may accept `agent-client-protocol.args`. The orchestrator resolves the sub-object for each attempt and hands it to the adapter as a session input (§10.1); an adapter holds none of it between sessions. The keys `model` and `effort` mean the same in the block of every kind that reads them (§10.1): a string handed to the runtime as written, where an absent key, a null, and an empty string all leave the runtime's own default in charge. For `model` and `effort` the same holds except on a continued session of a kind that sets the value through the runtime's session configuration, which runs with the value its runtime holds for that session, and the kind logs that value when the session opens. The orchestrator reads only those two keys, for validation advisories and for recording, and never interprets their values. A change to a block applies from the next attempt without a restart, while a running session keeps the block it started with (§5.3.9). An adapter may declare a validator that preflight runs over its own sub-object, and an adapter may declare metadata that a core preflight rule reads to refuse, or to warn about, a value of that sub-object.
 
 #### 5.3.6 `db_path` (string, optional)
 
@@ -358,7 +360,7 @@ Remaining keys within a kind sub-object are collected into an `Extra` map for ki
 See Section 11A for the CI feedback contract. Extra fields:
 
 - `max_log_lines` (integer, via Extra): maximum number of log lines in the CI failure log excerpt (Section 11A.2). Default: `50`.
-- `watch_window_ms` (integer, via Extra): bounds a pending CI entry's age, measured from the last recorded head. Default: `86400000` (twenty-four hours). MUST be non-negative and MUST NOT exceed `9223372036854`. `0` removes the clock bound. A standing escalation is never aged out.
+- `watch_window_ms` (integer, via Extra): bounds a pending CI entry's age, measured from the last recorded head, or from the next check that a wait under a token-limit park set when that is later. Default: `86400000` (twenty-four hours). MUST be non-negative and MUST NOT exceed `9223372036854`. `0` removes the clock bound. A standing escalation is never aged out.
 
 **Reaction kind: `review_comments`**
 
@@ -369,7 +371,7 @@ Extra fields:
 - `poll_interval_ms` (integer, via Extra): polling interval for review comments. Default: `120000` (2 minutes). Minimum: `30000`.
 - `debounce_ms` (integer, via Extra): debounce window after the last detected comment before dispatching. Default: `60000` (60 seconds). MUST be non-negative.
 - `max_continuation_turns` (integer, via Extra): maximum review-fix continuation dispatches per issue before escalation. Default: `3`. MUST be positive.
-- `watch_window_ms` (integer, via Extra): bounds a pending review-comments entry's age, measured from the entry's creation. Default: `1800000` (thirty minutes). MUST be non-negative and MUST NOT exceed `9223372036854`. `0` removes the clock bound. A standing escalation is never aged out.
+- `watch_window_ms` (integer, via Extra): bounds a pending review-comments entry's age, measured from the entry's creation, or from the last restart of the watch: a retry-slot deferral, or the next check that a wait under a token-limit park set. A pass that defers the entry for the retry slot or a token-limit park restarts the clock. Default: `1800000` (thirty minutes). MUST be non-negative and MUST NOT exceed `9223372036854`. `0` removes the clock bound. A standing escalation is never aged out.
 
 Example:
 
@@ -420,7 +422,7 @@ Extra fields:
 - `bot_usernames` (list of strings, via Extra): allowlist of bot logins. A comment is bot-authored when the platform reports a bot user type or when its author login matches an entry here, case-insensitively. Default: empty. A value that is not a list, or a list holding a non-string element, is rejected with a configuration error.
 - `poll_interval_ms` (integer, via Extra): polling interval for bot comments. Default: `60000` (1 minute). Minimum: `30000`.
 - `max_continuation_turns` (integer, via Extra): maximum bot-fix continuation dispatches per issue before escalation. Default: `5`. MUST be positive.
-- `watch_window_ms` (integer, via Extra): bounds a pending bot-review entry's age, measured from the entry's creation. Default: `1800000` (thirty minutes). MUST be non-negative and MUST NOT exceed `9223372036854`. `0` removes the clock bound. A standing escalation is never aged out.
+- `watch_window_ms` (integer, via Extra): bounds a pending bot-review entry's age, measured from the entry's creation, or from the last restart of the watch: a retry-slot deferral, or the next check that a wait under a token-limit park set. A pass that defers the entry for the retry slot or a token-limit park restarts the clock. Default: `1800000` (thirty minutes). MUST be non-negative and MUST NOT exceed `9223372036854`. `0` removes the clock bound. A standing escalation is never aged out.
 
 The kind reads no `debounce_ms` field: bot comments arrive in bulk on push and dispatch immediately.
 
@@ -433,7 +435,7 @@ Merge-conflict detection and resolution. When configured, the orchestrator polls
 Extra fields:
 
 - `poll_interval_ms` (integer, via Extra): polling interval for the conflict-detection state machine. Default: `60000` (1 minute). Minimum: `30000`.
-- `watch_window_ms` (integer, via Extra): bounds a pending merge-conflict entry's age, measured from the entry's creation rather than from the last recorded head. Default: `1800000` (thirty minutes). MUST be non-negative and MUST NOT exceed `9223372036854`. `0` removes the clock bound. A standing escalation is never aged out.
+- `watch_window_ms` (integer, via Extra): bounds a pending merge-conflict entry's age, measured from the entry's creation rather than from the last recorded head, or from the last restart of the watch: a retry-slot deferral, or the next check that a wait under a token-limit park set. A pass that defers the entry for the retry slot or a token-limit park restarts the clock. Default: `1800000` (thirty minutes). MUST be non-negative and MUST NOT exceed `9223372036854`. `0` removes the clock bound. A standing escalation is never aged out.
 
 **Reaction kind: `merge_completion`**
 
@@ -491,7 +493,7 @@ The block an attempt runs with is the top-level block of the rule's kind with th
 - A kind with no top-level block inherits nothing, and the rule's block is the whole block.
 - A block is laid only over the top-level block of its own kind.
 
-No key is defaulted or coerced before the overlay. `$VAR` references in a rule's block resolve as they do in a top-level block. A block for a removed agent kind converts together with the kind; a conversion that would change the command the replacement kind launches fails the load, because a rule cannot set a command.
+No key is defaulted or coerced before the overlay. `$VAR` references in a rule's block resolve as they do in a top-level block. A block for a removed agent kind converts together with the kind. A rule cannot set a command, so the settings of a rule's block that convert into switches become the rule's `model` and `args` on the replacement kind (§6.1).
 
 **Stage labels**
 
@@ -659,8 +661,33 @@ Per-entry fields:
   - Each element MUST be a string naming a type in the catalog, and no type repeats. `agent.message` MUST NOT appear on `tracker_comment`.
 - `max_per_session` (integer, optional)
   - The `notify_operator` call cap for the whole agent run, shared by every tool server process of the dispatch (Section 10.4.5). It is not a per-entry default: an omitted, `null`, or `0` value contributes nothing to cap selection, which then falls back to the default of `20` only when every entry that receives `agent.message` is `0` or unset. `0` never means unlimited. A negative value is rejected at config parse time. The value has no effect on an entry that does not receive `agent.message`, and an orchestrator event never counts against it.
+- `templates` (map, optional)
+  - Operator-authored text for the entry's destination, keyed by event type. A value is a template string, or, for an event whose facts take variant shapes, a map from case name to template string (Section 10.4.8 defines the syntax, the variable catalog, and the cases). An event or case with no template renders the built-in text.
+  - Accepted on `slack`, `telegram`, `discord`, and `tracker_comment`. On a `tracker_comment` entry the template replaces the public rendering and sees the public view; on the other kinds it replaces the operator rendering and sees the operator view. A `webhook` entry carries a structured payload and rejects the key.
+  - Each key MUST be an event the entry receives, one it lists in `events`, or `agent.message` on an entry that omits `events` and receives it by default, and a map form is accepted only for an event that has cases.
+- `locale` (string, optional)
+  - A BCP 47 language tag, default `en`. It selects the CLDR plural rules that `plural` applies in this entry's templates and has no other effect. A value that does not parse as a language tag is rejected, and a language whose CLDR rules make no distinction, such as `ja`, selects `other` for every count.
+- `allowed_mentions` (map, optional, `discord` only)
+  - Optional `users` and `roles` lists of at most 100 Discord ids each, where an id is a string or an integer. When the key is absent, no mention pings. When present, exactly those users and roles can ping and `@everyone` and `@here` never do.
 - backend-specific fields
-  - Passed through to the backend constructor untyped, with `$VAR` references resolved. The `webhook` backend requires `url`; the `slack` backend requires `webhook_url`; the `telegram` backend requires `bot_token` and `chat_id`, which is an integer or a string; the `discord` backend requires `webhook_url`. A `tracker_comment` entry carries no key other than `kind` and `events`.
+  - Passed through to the backend constructor untyped, with `$VAR` references resolved. The `webhook` backend requires `url`; the `slack` backend requires `webhook_url`; the `telegram` backend requires `bot_token` and `chat_id`, which is an integer or a string; the `discord` backend requires `webhook_url`. A `tracker_comment` entry carries no key other than `kind`, `events`, `templates`, and `locale`.
+
+An entry that words its own messages, one in English with a mention and one in Russian on the issue itself:
+
+```yaml
+notifications:
+  - kind: slack
+    webhook_url: $SORTIE_SLACK_WEBHOOK_URL
+    events: [session.failed, session.completed]
+    templates:
+      session.failed: '<!here> {{ template "sortie.default" $ }}'
+      session.completed: '{{ .issue }} done in {{ duration .elapsed_seconds }}, {{ .turns }} {{ plural .turns "one" "turn" "other" "turns" }}'
+  - kind: tracker_comment
+    events: [session.completed]
+    locale: ru
+    templates:
+      session.completed: 'Готово за {{ duration .elapsed_seconds }}, {{ .turns }} {{ plural .turns "one" "ход" "few" "хода" "many" "ходов" "other" "хода" }}.'
+```
 
 **Event catalog.** The catalog is closed and lives in the domain model. Validation accepts exactly these names.
 
@@ -677,7 +704,7 @@ Per-entry fields:
 | `stage.not_advanced` | A stage hop was due and not made, because the next stage's label could not be added or the hop ceiling was reached; the event carries the reason |
 | `agent.message` | The agent called `notify_operator` |
 
-**The `tracker_comment` destination.** The destination posts an event's body as a comment on the event's issue through the tracker adapter, and renders nothing else of the event except the agent's reason on a `session.stopped` event, which it posts after the body, separated by a blank line (Section 10.4.7, Section 21.1). It is available only when `tracker.kind` is configured. At most one entry has this kind. The destination receives the union of three sets: the `events` of its explicit entry, the subscriptions synthesized from `tracker.comments` and from `escalation: comment` (Section 5.3.1, Section 5.3.8), and, while no explicit entry exists, implicit subscriptions to `auto_merge.merged` and `budget.held`. The union is monotone: writing the new form never withdraws a comment an old key enabled, and one event is delivered at most once to a destination however many subscriptions select it. An operator who keeps `tracker.comments.on_completion: true` and also lists `session.completed` on a `tracker_comment` entry gets one comment per completion.
+**The `tracker_comment` destination.** The destination posts an event's body as a comment on the event's issue through the tracker adapter, and renders nothing else of the event except the agent's reason on a `session.stopped` event, which it posts after the body, separated by a blank line (Section 10.4.7, Section 21.1). A template on the entry replaces that text for its event, and the template decides where the agent's reason goes. It is available only when `tracker.kind` is configured. At most one entry has this kind. The destination receives the union of three sets: the `events` of its explicit entry, the subscriptions synthesized from `tracker.comments` and from `escalation: comment` (Section 5.3.1, Section 5.3.8), and, while no explicit entry exists, implicit subscriptions to `auto_merge.merged` and `budget.held`. The union is monotone: writing the new form never withdraws a comment an old key enabled, and one event is delivered at most once to a destination however many subscriptions select it. An operator who keeps `tracker.comments.on_completion: true` and also lists `session.completed` on a `tracker_comment` entry gets one comment per completion.
 
 **An explicit entry is authoritative for the two formerly ungated comments.** The auto-merge success comment and the budget-hold comment were posted without any configuration gate. They keep posting through implicit subscriptions only while no `tracker_comment` entry exists. An entry is the operator's own statement of what the issue receives, so it receives `auto_merge.merged` and `budget.held` only when it lists them. With no tracker configured no implicit destination exists.
 
@@ -728,7 +755,8 @@ notifications:
 Validation and resolution:
 
 - The list is structurally validated when the config is parsed: a non-sequence value, an entry that is not a map, an entry with an empty `kind`, or a negative `max_per_session` aborts config construction (Section 6.3).
-- `events` is validated at the same point. A non-sequence value, a non-string element, a name outside the catalog, a repeated name, `agent.message` on `tracker_comment`, a `tracker_comment` entry without `events`, a second `tracker_comment` entry, a `tracker_comment` entry while `tracker.kind` is empty, and a `tracker_comment` entry carrying any key other than `kind` and `events` each abort config construction.
+- `events` is validated at the same point. A non-sequence value, a non-string element, a name outside the catalog, a repeated name, `agent.message` on `tracker_comment`, a `tracker_comment` entry without `events`, a second `tracker_comment` entry, a `tracker_comment` entry while `tracker.kind` is empty, and a `tracker_comment` entry carrying any key other than `kind`, `events`, `templates`, and `locale` each abort config construction.
+- `templates` and `locale` are checked by the destination check that workflow validation runs, never by config construction, because the `sortie mcp-server` sidecar runs config construction and a template mistake MUST NOT cost an agent its tools. Config construction lets the two keys through on every kind and reads neither, and the destination check rejects them on an entry whose kind sends no text, which is `webhook`. `allowed_mentions` is a backend-specific field of the `discord` kind and is validated by its constructor like that kind's other fields. The destination check covers every entry that carries `templates` or `locale`, including an entry that receives only `agent.message`. It first checks the entry, event, case, and locale rules, then parses and kind-checks every template, renders it against synthetic events, and rejects the load on the first error. A template mistake therefore fails startup, is rejected on reload with the previous configuration kept, and is reported by `sortie validate` under the check `config.notifications[<i>].templates[<event>]`, or `config.notifications[<i>].templates[<event>][<case>]` for a case. An error at a place in the template text carries its line and, except for a syntax error, its column, because the parser reports a syntax error by line alone.
 - Workflow validation constructs every destination for orchestrator events, so an unknown `kind` or a required secret that resolves to the empty string on such an entry fails startup and rejects a reload (Section 6.2).
 - When more than one entry receives `agent.message`, the effective cap is the maximum non-zero `max_per_session` across those entries, falling back to the default when each is `0` or unset. The cap belongs to the dispatch (Section 10.4.5): a runtime that starts a new tool server process for each turn shares the same count across every turn of the run rather than restarting it.
 - A backend secret SHOULD be given as a reference to a `SORTIE_`-prefixed environment variable (`$SORTIE_NAME` or `${SORTIE_NAME}`). The `notify_operator` tool runs in a separate `sortie mcp-server` process whose environment is constructed by the agent's MCP host. The orchestrator guarantees that only its `SORTIE_`-prefixed variables are propagated into that process for `$VAR` resolution; the host MAY additionally inherit other variables from its own environment, so a reference without the prefix is not guaranteed to resolve and MAY resolve to the empty string. References are expanded against the sidecar process environment with no prefix enforcement, so the `SORTIE_` prefix is the way to guarantee a secret resolves regardless of host. When a required secret resolves to the empty string, the backend rejects it, which surfaces as a fatal sidecar startup error rather than a notification posted nowhere. The prefix is mandatory for an entry that receives `agent.message`, because the sidecar builds it; an entry that receives only orchestrator events is built only in the main process.
@@ -856,7 +884,7 @@ Template input variables:
   - `previous` and `previous_outcome` are frozen with the dispatch selection, so a retry or reaction continuation renders the pair its first dispatch rendered, also after a restart.
 - `park` (object or null)
   - Always present as a key, so a template that references it never fails; null except on turn 1 of the first run after a person releases a park, which a label removal or a state change does.
-  - `reason` (string): `agent_blocked` or `handoff_absence`.
+  - `reason` (string): `agent_blocked`, `handoff_absence`, or `turn_token_limit`.
   - `statement` (string): the stop statement of the run the park follows; empty when that run declared none.
   - `parked_at` and `released_at` (strings): RFC 3339 times in UTC, whole seconds.
   - `gesture` (string): `label_removed` or `state_changed`.

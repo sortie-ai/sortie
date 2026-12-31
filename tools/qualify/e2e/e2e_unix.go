@@ -161,6 +161,8 @@ func (m *workflowManager) PromptTemplateByID(id string) *prompt.Template {
 
 func (m *workflowManager) Reload() error { return nil }
 
+func (m *workflowManager) LoadGeneration() uint64 { return 0 }
+
 // WorkflowAbsPath reports the fixture's workflow path. The orchestrator resolves
 // settings and MCP configuration against its directory, so a relative value
 // would resolve those against whatever working directory the test binary ran in.

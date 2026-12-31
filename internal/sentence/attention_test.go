@@ -76,6 +76,19 @@ func healthInput(health *orchestrator.SnapshotHealth) attentionInput {
 	return attentionInput{health: health}
 }
 
+func certificateInput(now, loadFailingSince time.Time) attentionInput {
+	certificate := &orchestrator.SnapshotCertificate{
+		WarnFrom: attentionAt, EndsAt: attentionAt.Add(24 * time.Hour), LoadFailingSince: loadFailingSince,
+	}
+	if !loadFailingSince.IsZero() {
+		certificate.LoadError = "key does not match the certificate"
+	}
+	return attentionInput{
+		snap:   orchestrator.RuntimeSnapshotResult{GeneratedAt: now},
+		health: &orchestrator.SnapshotHealth{Certificate: certificate},
+	}
+}
+
 func TestAttentionDerivesItemsByCause(t *testing.T) {
 	t.Parallel()
 
@@ -187,6 +200,11 @@ func TestAttentionID(t *testing.T) {
 	ceiling := func(n int) func(*orchestrator.SnapshotBudgetEntry) {
 		return func(r *orchestrator.SnapshotBudgetEntry) { r.BudgetSessions = n }
 	}
+	failingSince := attentionAt.Add(-2 * time.Hour)
+	loadFailed := certificateInput(attentionAt.Add(-time.Hour), failingSince)
+	expiring := certificateInput(later, time.Time{})
+	expiringUnloadable := certificateInput(later, failingSince)
+	expired := certificateInput(attentionAt.Add(48*time.Hour), time.Time{})
 
 	tests := []struct {
 		name     string
@@ -215,6 +233,10 @@ func TestAttentionID(t *testing.T) {
 			healthInput(failingHealth(time.Time{}, later, false)),
 			false,
 		},
+		{"certificate load failure and coming end", loadFailed, expiring, false},
+		{"certificate load failure reaching the coming end", loadFailed, expiringUnloadable, false},
+		{"certificate load failure beside the coming end", expiring, expiringUnloadable, false},
+		{"certificate coming end that has passed", expiring, expired, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -306,6 +328,12 @@ func TestAttentionTexts(t *testing.T) {
 			"The issue's runs ended without evidence of work as many times in a row as `agent.max_consecutive_absences` allows, so Sortie parked it under the label `needs-human` (not yet seen on the issue).",
 			"Clears when a poll tick finds `needs-human` removed from the issue after Sortie has seen it there.",
 		}},
+		{"turn_token_limit park with the label seen, parked in a state", parkedInput(func(r *orchestrator.SnapshotParkedEntry) { r.Reason, r.ParkedState = "turn_token_limit", "In Progress" }), nil, texts{
+			"Parked: model token limit reached",
+			"A run stopped because its prompt, its conversation, or an answer reached a token limit of the model, so Sortie parked the issue under the label `needs-human`.",
+			"Clears when a poll tick finds `needs-human` removed from the issue, or the issue moved out of In Progress; the next run starts a new session, and a prompt that was too long by itself stops it again unless the issue, the prompt template, or the model changes.",
+		}},
+		{"park for a reason without words", parkedInput(func(r *orchestrator.SnapshotParkedEntry) { r.Reason = "unlisted_reason" }), nil, texts{fallbackText, fallbackText, fallbackText}},
 		{"token hold with a lower-bound spend", budgetInput(func(r *orchestrator.SnapshotBudgetEntry) {
 			r.IssueID, r.Reason, r.UsedTokens, r.BudgetTokens = "id-651", "token_budget", new(int64(2_020_000)), 2_000_000
 			r.UnmeasuredSessions, r.StoppedInFlight = new(1), new(1)

@@ -14,6 +14,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/sortie-ai/sortie/internal/domain"
+	"github.com/sortie-ai/sortie/internal/registry"
 )
 
 const (
@@ -84,6 +85,7 @@ func TestNotifier_Send(t *testing.T) {
 		chatID    any
 		statement string
 		status    int
+		sendText  string
 		wantChat  string
 		wantText  string
 		wantErr   bool
@@ -95,6 +97,8 @@ func TestNotifier_Send(t *testing.T) {
 		{name: "5000 ASCII characters are cut to 4096", statement: strings.Repeat("a", 5000), wantText: (statementStart + strings.Repeat("a", 5000))[:4096]},
 		{name: "5000 Cyrillic characters are cut to 4096, not 2048", statement: strings.Repeat("ж", 5000), wantText: statementStart + strings.Repeat("ж", 4096-len(statementStart))},
 		{name: "an astral rune past 4096 units is dropped whole", statement: strings.Repeat("a", 4095-len(statementStart)) + "😀tail", wantText: statementStart + strings.Repeat("a", 4095-len(statementStart))},
+		{name: "SendText with the operator text posts what Send posts", sendText: operatorHeader},
+		{name: "SendText cuts a 5000 character text to 4096", sendText: strings.Repeat("a", 5000), wantText: strings.Repeat("a", 4096)},
 		{name: "exactly 4096 units stay unchanged", statement: strings.Repeat("a", 4096-len(statementStart)), wantText: statementStart + strings.Repeat("a", 4096-len(statementStart))},
 	}
 
@@ -112,7 +116,17 @@ func TestNotifier_Send(t *testing.T) {
 				Message:  domain.NotificationMessage{Severity: "info", Facts: domain.SessionStartedFacts{}, AgentText: tt.statement},
 			}
 
-			sendErr := n.Send(context.Background(), notification)
+			textNotifier, ok := n.(domain.TextNotifier)
+			if !ok {
+				t.Fatalf("newNotifierAt = %T, want a domain.TextNotifier", n)
+			}
+
+			var sendErr error
+			if tt.sendText != "" {
+				sendErr = textNotifier.SendText(context.Background(), notification, tt.sendText)
+			} else {
+				sendErr = textNotifier.Send(context.Background(), notification)
+			}
 
 			if (sendErr != nil) != tt.wantErr {
 				t.Fatalf("Send(status %d) error = %v, want error %t", tt.status, sendErr, tt.wantErr)
@@ -145,5 +159,15 @@ func TestNotifier_Send(t *testing.T) {
 				t.Errorf("Send(status %d) error or its log rendering holds the token: %q, %q", tt.status, sendErr, logged.String())
 			}
 		})
+	}
+}
+
+func TestRegisteredMeta_SendsTextWithoutEscaping(t *testing.T) {
+	t.Parallel()
+
+	meta, ok := registry.Notifiers.Meta("telegram")
+
+	if !ok || !meta.SendsText || meta.EscapeValue != nil {
+		t.Errorf("Notifiers.Meta(telegram) = %+v, %t, want SendsText and no EscapeValue", meta, ok)
 	}
 }

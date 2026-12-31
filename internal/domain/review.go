@@ -2,9 +2,12 @@ package domain
 
 import "time"
 
-// ReviewComment represents a single human review comment on a PR.
+// ReviewComment is one review comment on a pull request, written by a
+// person or an automated bot.
 type ReviewComment struct {
-	// ID is the SCM-platform comment identifier (e.g. GitHub comment ID).
+	// ID is unique among the comments of a pull request. It is the platform's
+	// comment identifier, or one derived from the review for a review's own
+	// body.
 	ID string
 
 	// FilePath is the file the comment is attached to. Empty for
@@ -24,20 +27,20 @@ type ReviewComment struct {
 	// Reviewer is the username of the comment author.
 	Reviewer string
 
-	// Body is the comment text.
 	Body string
 
-	// SubmittedAt is the UTC timestamp when the comment was created
-	// on the SCM platform. Used by the orchestrator to drive debounce
-	// gating. A platform timestamp that is absent or is not RFC 3339
-	// normalizes to the zero time and does not fail the read.
+	// SubmittedAt is the UTC time the reviewer published the comment. It
+	// drives debounce gating and orders the comment against a change of the
+	// code. A platform timestamp that is absent or is not RFC 3339
+	// normalizes to the zero time and does not fail the read, but an
+	// outdated comment carrying the zero time reaches no run.
 	SubmittedAt time.Time
 
-	// Outdated indicates the commented code has been modified by a
-	// subsequent push. An adapter with no platform signal for anchor
-	// invalidation leaves this false, so false means "not known to be
-	// outdated" rather than "known to be current"; a caller treating
-	// this field as a drop instruction inherits that meaning.
+	// Outdated is the platform's mark that the code a thread is attached to
+	// has changed since. It covers the whole thread, so a reply written after
+	// that change carries it too. An adapter with no platform signal for
+	// anchor invalidation leaves this false, so false means "not known to be
+	// outdated" rather than "known to be current".
 	Outdated bool
 }
 

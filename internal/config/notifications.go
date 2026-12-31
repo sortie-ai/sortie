@@ -39,8 +39,16 @@ type NotificationBackend struct {
 
 	// Config holds the entry's per-backend fields with $VAR references
 	// resolved. It is passed through to the backend constructor untyped.
-	// It excludes kind, max_per_session, and events.
+	// It excludes kind, max_per_session, events, templates, and locale.
 	Config map[string]any
+
+	// Templates is the templates value as decoded, never resolved for $VAR
+	// references; nil when absent or null.
+	Templates any
+
+	// Locale is the locale value as decoded, never resolved for $VAR
+	// references; nil when absent or null.
+	Locale any
 }
 
 // buildNotificationsConfig parses the top-level notifications sequence
@@ -136,14 +144,14 @@ func parseNotificationBackend(index int, elem any) (NotificationBackend, error) 
 		if key, extra := firstExtraTrackerCommentKey(entry); extra {
 			return NotificationBackend{}, &ConfigError{
 				Field:   field + "." + key,
-				Message: "kind tracker_comment takes only kind and events",
+				Message: "kind tracker_comment takes only kind, events, templates, and locale",
 			}
 		}
 	}
 
 	passthrough := make(map[string]any, len(entry))
 	for key, val := range entry {
-		if key == "kind" || key == "max_per_session" || key == "events" {
+		if key == "kind" || key == "max_per_session" || key == "events" || key == "templates" || key == "locale" {
 			continue
 		}
 		passthrough[key] = val
@@ -164,6 +172,8 @@ func parseNotificationBackend(index int, elem any) (NotificationBackend, error) 
 		Events:         events,
 		EventsDeclared: eventsDeclared,
 		Config:         passthrough,
+		Templates:      entry["templates"],
+		Locale:         entry["locale"],
 	}, nil
 }
 
@@ -237,12 +247,12 @@ func joinEventTypes(events []domain.EventType) string {
 }
 
 // firstExtraTrackerCommentKey returns the alphabetically first key of a
-// tracker_comment entry other than kind and events.
+// tracker_comment entry other than kind, events, templates, and locale.
 func firstExtraTrackerCommentKey(entry map[string]any) (string, bool) {
 	var first string
 	found := false
 	for key := range entry {
-		if key == "kind" || key == "events" {
+		if key == "kind" || key == "events" || key == "templates" || key == "locale" {
 			continue
 		}
 		if !found || key < first {

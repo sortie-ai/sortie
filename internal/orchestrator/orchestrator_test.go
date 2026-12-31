@@ -88,6 +88,8 @@ func (s *stubWorkflowManager) WorkflowAbsPath() string {
 
 func (s *stubWorkflowManager) LoadStatus() workflow.LoadStatus { return workflow.LoadStatus{} }
 
+func (s *stubWorkflowManager) LoadGeneration() uint64 { return 0 }
+
 func (s *stubWorkflowManager) Rates() *pricing.Rates { return nil }
 
 func (s *stubWorkflowManager) setConfig(cfg config.ServiceConfig) {
@@ -197,6 +199,9 @@ type stubStore struct {
 	deletedAcknowledgementIDs []string
 	saveAcknowledgementErr    error
 	deleteAcknowledgementsErr error
+
+	events     []storage.AuditEvent
+	requestErr error
 
 	// scopeBudgetToCandidates makes QueryBudgetExhaustedIssues answer only
 	// for the candidate IDs it receives, as the SQLite store does.
@@ -496,7 +501,7 @@ func (s *stubStore) ListBudgetHoldNotices(_ context.Context) ([]storage.BudgetHo
 	return out, nil
 }
 
-func (s *stubStore) SaveAttentionAcknowledgement(_ context.Context, ack storage.AttentionAcknowledgement) error {
+func (s *stubStore) SaveAttentionAcknowledgement(_ context.Context, ack storage.AttentionAcknowledgement, e storage.AuditEvent) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.saveAcknowledgementErr != nil {
@@ -507,7 +512,24 @@ func (s *stubStore) SaveAttentionAcknowledgement(_ context.Context, ack storage.
 	}
 	s.storedAcknowledgements[ack.ItemID] = ack
 	s.savedAcknowledgements = append(s.savedAcknowledgements, ack)
+	s.events = append(s.events, e)
 	return nil
+}
+
+func (s *stubStore) SaveRequestedRetry(ctx context.Context, entry storage.RetryEntry, e storage.AuditEvent) error {
+	if err := s.RecordRequest(ctx, e); err != nil {
+		return err
+	}
+	return s.SaveRetryEntry(ctx, entry)
+}
+
+func (s *stubStore) RecordRequest(_ context.Context, e storage.AuditEvent) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.requestErr == nil {
+		s.events = append(s.events, e)
+	}
+	return s.requestErr
 }
 
 func (s *stubStore) DeleteAttentionAcknowledgements(_ context.Context, itemIDs []string) error {
@@ -2154,6 +2176,7 @@ func TestMakeWorkerFn(t *testing.T) {
 			AgentAdapter:    agent,
 			WorkflowManager: wm,
 			Store:           &stubStore{},
+			PreflightParams: PreflightParams{AgentRegistry: passingPreflightRegistries().AgentRegistry},
 		})
 
 		issue := workerTestIssue()
@@ -2175,20 +2198,25 @@ func TestMakeWorkerFn(t *testing.T) {
 		<-exitDone
 
 		if exitResult.ExitKind == WorkerExitError {
-			t.Skipf("worker exited with error (environment limitation): %v", exitResult.Error)
+			t.Fatalf("worker exited with error: %v", exitResult.Error)
 		}
 
 		if !eventReceived.Load() {
 			t.Error("OnEvent was not invoked")
 		}
 
-		select {
-		case msg := <-o.agentEventCh:
+		delivered := false
+		for len(o.agentEventCh) > 0 {
+			msg := <-o.agentEventCh
 			if msg.IssueID != issue.ID {
 				t.Errorf("agentEventMsg.IssueID = %q, want %q", msg.IssueID, issue.ID)
 			}
-		default:
-			t.Error("agentEventCh is empty, expected an event")
+			if msg.Event.Type == domain.EventNotification && msg.Event.Message == "test event" {
+				delivered = true
+			}
+		}
+		if !delivered {
+			t.Error("agentEventCh does not hold the agent's event")
 		}
 	})
 
@@ -2209,6 +2237,7 @@ func TestMakeWorkerFn(t *testing.T) {
 			AgentAdapter:    &mockAgentAdapter{},
 			WorkflowManager: wm,
 			Store:           &stubStore{},
+			PreflightParams: PreflightParams{AgentRegistry: passingPreflightRegistries().AgentRegistry},
 		})
 
 		issue := workerTestIssue()
@@ -2258,6 +2287,7 @@ func TestMakeWorkerFn(t *testing.T) {
 			AgentAdapter:    agent,
 			WorkflowManager: wm,
 			Store:           &stubStore{},
+			PreflightParams: PreflightParams{AgentRegistry: passingPreflightRegistries().AgentRegistry},
 		})
 
 		issue := workerTestIssue()
@@ -2307,6 +2337,7 @@ func TestMakeWorkerFn(t *testing.T) {
 			AgentAdapter:    agent,
 			WorkflowManager: wm,
 			Store:           &stubStore{},
+			PreflightParams: PreflightParams{AgentRegistry: passingPreflightRegistries().AgentRegistry},
 		})
 
 		o.sshStrictHostKeyChecking = "yes"
@@ -2357,6 +2388,7 @@ func TestMakeWorkerFn(t *testing.T) {
 			AgentAdapter:    agent,
 			WorkflowManager: wm,
 			Store:           &stubStore{},
+			PreflightParams: PreflightParams{AgentRegistry: passingPreflightRegistries().AgentRegistry},
 		})
 
 		issue := workerTestIssue()
@@ -2429,6 +2461,7 @@ func TestMakeWorkerFn_DerivesPostureFromReactionKind(t *testing.T) {
 				AgentAdapter:    &mockAgentAdapter{},
 				WorkflowManager: &stubWorkflowManager{config: cfg, template: tmpl},
 				Store:           &stubStore{},
+				PreflightParams: PreflightParams{AgentRegistry: passingPreflightRegistries().AgentRegistry},
 			})
 
 			issue := workerTestIssue()
@@ -11617,5 +11650,26 @@ func TestRun_UsageLimitRefusalHoldsItsKindOnly(t *testing.T) {
 	}
 	if len(snap.BudgetExhausted) != 0 {
 		t.Errorf("budget_exhausted = %+v, want none after a refused run", snap.BudgetExhausted)
+	}
+}
+
+func TestRun_TokenLimitStartsNoFurtherSession(t *testing.T) {
+	t.Parallel()
+
+	ctx := waittest.Context(t)
+	h := newRunHarness(t, runConfig(t, map[string]any{"agent": map[string]any{"kind": "mock", "command": "mock-cmd"}}), "mock")
+	h.recorders["mock"].adapter.runTurnFn = func(context.Context, domain.Session, domain.RunTurnParams) (domain.TurnResult, error) {
+		return domain.TurnResult{}, errTurnTokenLimit
+	}
+	h.tracker.candidates = []domain.Issue{candidate("id-1", "A-1")}
+	h.build()
+
+	h.o.handleTick(ctx)
+	h.o.handleWorkerExit(ctx, waittest.Receive(t, h.o.workerExitCh, "exit of the limited run"))
+	h.o.handleTick(ctx)
+	h.state.WorkerWg.Wait()
+
+	if sessions, running := len(h.recorders["mock"].started()), len(h.state.Running); sessions != 1 || running != 0 {
+		t.Errorf("sessions started, running after the next tick = %d, %d, want 1, 0", sessions, running)
 	}
 }

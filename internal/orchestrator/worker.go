@@ -364,9 +364,11 @@ type WorkerDeps struct {
 	// the worker goroutine; must be concurrency-safe. Nil disables it.
 	OnTurnStarted func(issueID string, turnsStarted int)
 
-	// OnIssueRead reports the state and labels read right after the
-	// in-progress transition, with the instant the read started. Called from
-	// the worker goroutine; must be concurrency-safe. Nil disables the read.
+	// OnIssueRead reports, after a successful in-progress transition, the
+	// written state with the labels read right after it, and the instant that
+	// read started. A read that fails or omits the issue leaves the labels the
+	// worker holds. Called from the worker goroutine; must be
+	// concurrency-safe. Nil disables the read.
 	OnIssueRead func(issueID string, read domain.IssueStateAndLabels, startedAt time.Time)
 
 	// OnUnaccountedTurns reports the run's cumulative count of turns that
@@ -884,13 +886,17 @@ func RunWorkerAttempt(ctx context.Context, issue domain.Issue, attempt *int, dep
 				if deps.OnIssueRead != nil {
 					readStartedAt := time.Now()
 					reads, readErr := deps.TrackerAdapter.FetchIssueStatesAndLabelsByIDs(ctx, []string{issue.ID})
+					// Some trackers answer this read from a search that lags
+					// the write, so it supplies the labels alone.
+					written := domain.IssueStateAndLabels{State: cfg.Tracker.InProgressState, Labels: issue.Labels}
 					if readErr != nil {
 						logger.Warn("issue read after in-progress transition failed",
 							slog.Any("error", readErr),
 						)
 					} else if read, ok := reads[issue.ID]; ok {
-						deps.OnIssueRead(issue.ID, read, readStartedAt)
+						written.Labels = read.Labels
 					}
+					deps.OnIssueRead(issue.ID, written, readStartedAt)
 				}
 			}
 		}

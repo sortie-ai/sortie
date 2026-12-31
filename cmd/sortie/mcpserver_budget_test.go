@@ -182,6 +182,8 @@ func (m *budgetE2EWorkflowManager) WorkflowAbsPath() string { return m.absPath }
 
 func (m *budgetE2EWorkflowManager) LoadStatus() workflow.LoadStatus { return workflow.LoadStatus{} }
 
+func (m *budgetE2EWorkflowManager) LoadGeneration() uint64 { return 0 }
+
 func waitForSessionMetadataTotal(t *testing.T, store storage.SessionMetadataStore, issueID string, want int64) storage.SessionMetadata {
 	t.Helper()
 	var meta storage.SessionMetadata

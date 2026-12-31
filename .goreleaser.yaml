@@ -117,6 +117,8 @@ release:
   extra_files:
     - glob: docs/openapi.json
       name_template: openapi.json
+    - glob: docs/notification-templates.json
+      name_template: notification-templates.json
 
 snapshot:
   version_template: "{{ incpatch .Version }}-SNAPSHOT-{{ .ShortCommit }}"

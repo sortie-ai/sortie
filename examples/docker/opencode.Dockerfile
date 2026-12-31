@@ -6,7 +6,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates git wget && \
     rm -rf /var/lib/apt/lists/*
 
-# Sortie refuses an OpenCode major after 2 at session start.
 RUN npm install -g @opencode/cli@2 && npm cache clean --force
 
 # node:24-slim ships a "node" user at UID 1000.
@@ -17,6 +16,9 @@ COPY --from=sortie /usr/bin/sortie /usr/bin/sortie
 
 USER sortie
 WORKDIR /home/sortie
+
+# A new named volume takes the owner of the directory it is mounted on, else root.
+RUN mkdir /home/sortie/data
 
 # Wins over workspace.root, so workspaces land on the mounted volume.
 ENV SORTIE_WORKSPACE_ROOT=/home/sortie/workspaces

@@ -130,15 +130,6 @@ func TestNewGitHubCIProvider_MissingAPIKey(t *testing.T) {
 	assertCIErrorKind(t, err, domain.ErrCIAuth)
 }
 
-func TestNewGitHubCIProvider_MissingProject(t *testing.T) {
-	t.Parallel()
-
-	_, err := NewGitHubCIProvider(0, map[string]any{
-		"api_key": "tok",
-	})
-	assertCIErrorKind(t, err, domain.ErrCIPayload)
-}
-
 func TestNewGitHubCIProvider_TypeFaultVsAbsentKey(t *testing.T) {
 	t.Parallel()
 
@@ -156,31 +147,6 @@ func TestNewGitHubCIProvider_TypeFaultVsAbsentKey(t *testing.T) {
 	}
 	if ce.Message != "api_key: expected string, got integer" {
 		t.Errorf("CIError.Message = %q, want %q", ce.Message, "api_key: expected string, got integer")
-	}
-}
-
-func TestNewGitHubCIProvider_MalformedProject(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name    string
-		project string
-	}{
-		{"no slash", "noslash"},
-		{"empty owner", "/repo"},
-		{"empty repo", "owner/"},
-		{"too many slashes", "owner/repo/extra"},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			_, err := NewGitHubCIProvider(0, map[string]any{
-				"api_key": "tok",
-				"project": tt.project,
-			})
-			assertCIErrorKind(t, err, domain.ErrCIPayload)
-		})
 	}
 }
 
@@ -234,7 +200,7 @@ func TestFetchCIStatus_AllPassing(t *testing.T) {
 	defer srv.Close()
 
 	provider := newTestCIProvider(t, srv.URL, 50)
-	result, err := provider.FetchCIStatus(context.Background(), "main")
+	result, err := provider.FetchCIStatus(context.Background(), "owner", "repo", "main")
 	if err != nil {
 		t.Fatalf("FetchCIStatus: unexpected error: %v", err)
 	}
@@ -293,7 +259,7 @@ func TestFetchCIStatus_MixedRunsMatchesCore(t *testing.T) {
 	defer srv.Close()
 
 	provider := newTestCIProvider(t, srv.URL, 50)
-	result, err := provider.FetchCIStatus(context.Background(), "main")
+	result, err := provider.FetchCIStatus(context.Background(), "owner", "repo", "main")
 	if err != nil {
 		t.Fatalf("FetchCIStatus: unexpected error: %v", err)
 	}
@@ -319,7 +285,7 @@ func TestFetchCIStatus_Pending(t *testing.T) {
 	defer srv.Close()
 
 	provider := newTestCIProvider(t, srv.URL, 50)
-	result, err := provider.FetchCIStatus(context.Background(), "main")
+	result, err := provider.FetchCIStatus(context.Background(), "owner", "repo", "main")
 	if err != nil {
 		t.Fatalf("FetchCIStatus: unexpected error: %v", err)
 	}
@@ -343,7 +309,7 @@ func TestFetchCIStatus_EmptyCheckRuns(t *testing.T) {
 	defer srv.Close()
 
 	provider := newTestCIProvider(t, srv.URL, 50)
-	result, err := provider.FetchCIStatus(context.Background(), "main")
+	result, err := provider.FetchCIStatus(context.Background(), "owner", "repo", "main")
 	if err != nil {
 		t.Fatalf("FetchCIStatus: unexpected error: %v", err)
 	}
@@ -400,7 +366,7 @@ func TestFetchCIStatus_LogDisabledWhenZero(t *testing.T) {
 	defer srv.Close()
 
 	provider := newTestCIProvider(t, srv.URL, 0)
-	result, err := provider.FetchCIStatus(context.Background(), "main")
+	result, err := provider.FetchCIStatus(context.Background(), "owner", "repo", "main")
 	if err != nil {
 		t.Fatalf("FetchCIStatus: unexpected error: %v", err)
 	}
@@ -458,7 +424,7 @@ func TestFetchCIStatus_APIError(t *testing.T) {
 	defer srv.Close()
 
 	provider := newTestCIProvider(t, srv.URL, 0)
-	_, err := provider.FetchCIStatus(context.Background(), "main")
+	_, err := provider.FetchCIStatus(context.Background(), "owner", "repo", "main")
 	assertCIErrorKind(t, err, domain.ErrCIAuth)
 }
 
@@ -471,7 +437,7 @@ func TestFetchCIStatus_NotFound(t *testing.T) {
 	defer srv.Close()
 
 	provider := newTestCIProvider(t, srv.URL, 0)
-	_, err := provider.FetchCIStatus(context.Background(), "main")
+	_, err := provider.FetchCIStatus(context.Background(), "owner", "repo", "main")
 	assertCIErrorKind(t, err, domain.ErrCINotFound)
 }
 
@@ -490,7 +456,7 @@ func TestFetchCIStatus_ContextCancellation(t *testing.T) {
 
 	errCh := make(chan error, 1)
 	go func() {
-		_, err := provider.FetchCIStatus(ctx, "main")
+		_, err := provider.FetchCIStatus(ctx, "owner", "repo", "main")
 		errCh <- err
 	}()
 
@@ -539,7 +505,7 @@ func TestFetchCIStatus_NonActionsApp(t *testing.T) {
 	defer srv.Close()
 
 	provider := newTestCIProvider(t, srv.URL, 50)
-	result, err := provider.FetchCIStatus(context.Background(), "main")
+	result, err := provider.FetchCIStatus(context.Background(), "owner", "repo", "main")
 	if err != nil {
 		t.Fatalf("FetchCIStatus: unexpected error: %v", err)
 	}
@@ -598,7 +564,7 @@ func TestFetchCIStatus_Pagination(t *testing.T) {
 	srvURL = srv.URL
 
 	provider := newTestCIProvider(t, srv.URL, 50)
-	result, err := provider.FetchCIStatus(context.Background(), "main")
+	result, err := provider.FetchCIStatus(context.Background(), "owner", "repo", "main")
 	if err != nil {
 		t.Fatalf("FetchCIStatus: unexpected error: %v", err)
 	}
@@ -626,7 +592,7 @@ func TestFetchCIStatus_RefPassthrough(t *testing.T) {
 
 	const ref = "feature/my-branch"
 	provider := newTestCIProvider(t, srv.URL, 0)
-	result, err := provider.FetchCIStatus(context.Background(), ref)
+	result, err := provider.FetchCIStatus(context.Background(), "owner", "repo", ref)
 	if err != nil {
 		t.Fatalf("FetchCIStatus: unexpected error: %v", err)
 	}
@@ -672,7 +638,7 @@ func TestFetchCIStatus_MixedFirstAndThirdPartyFailing(t *testing.T) {
 	defer srv.Close()
 
 	provider := newTestCIProvider(t, srv.URL, 50)
-	result, err := provider.FetchCIStatus(context.Background(), "main")
+	result, err := provider.FetchCIStatus(context.Background(), "owner", "repo", "main")
 	if err != nil {
 		t.Fatalf("FetchCIStatus: unexpected error: %v", err)
 	}

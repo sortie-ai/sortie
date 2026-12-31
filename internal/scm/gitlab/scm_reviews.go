@@ -29,6 +29,17 @@ type gitlabApprovals struct {
 	ApprovalsLeft int  `json:"approvals_left"`
 }
 
+// gitlabDiffVersion is one entry from the merge-request diff versions
+// route. The commit SHAs are the refs a diff note's position is anchored
+// to, and CreatedAt is when GitLab recorded them, which can be well after
+// the push that produced them.
+type gitlabDiffVersion struct {
+	BaseCommitSHA  string `json:"base_commit_sha"`
+	StartCommitSHA string `json:"start_commit_sha"`
+	HeadCommitSHA  string `json:"head_commit_sha"`
+	CreatedAt      string `json:"created_at"`
+}
+
 // gitlabUserDetail is the GET /users/:id response, decoding only the
 // platform bot marker.
 type gitlabUserDetail struct {
@@ -72,6 +83,27 @@ func (a *GitLabSCMAdapter) fetchNotes(ctx context.Context, prNumber int, owner, 
 			return nil, &domain.SCMError{
 				Kind:    domain.ErrSCMPayload,
 				Message: "failed to parse notes response",
+				Err:     err,
+			}
+		}
+		return batch, nil
+	})
+}
+
+// fetchDiffVersions returns every diff version of the given merge request
+// via GET /projects/{projectPath}/merge_requests/{prNumber}/versions.
+//
+// A decode failure returns a [*domain.SCMError] of kind
+// [domain.ErrSCMPayload].
+func (a *GitLabSCMAdapter) fetchDiffVersions(ctx context.Context, prNumber int, owner, repo string) ([]gitlabDiffVersion, error) {
+	path := "/projects/" + projectPath(owner, repo) + "/merge_requests/" + strconv.Itoa(prNumber) + "/versions"
+
+	return paginateSCM(ctx, a.client, a.log, path, nil, func(body []byte) ([]gitlabDiffVersion, error) {
+		var batch []gitlabDiffVersion
+		if err := json.Unmarshal(body, &batch); err != nil {
+			return nil, &domain.SCMError{
+				Kind:    domain.ErrSCMPayload,
+				Message: "failed to parse merge request versions response",
 				Err:     err,
 			}
 		}

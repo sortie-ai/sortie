@@ -4,7 +4,7 @@ We would like to thank the following security researchers for their responsible 
 
 | Date | Reporter | Advisory | Severity | Fixed in |
 | ----  |----------|----------|----------| --------- |
-| Oct 17, 20226 | [@StephanSchuster](https://github.com/StephanSchuster) | [GHSA-hrwv-5v9g-qv57](https://github.com/sortie-ai/sortie/security/advisories/GHSA-hrwv-5v9g-qv57): HTTP API accepted cross-origin POST requests from any web page | Moderate | 1.28.1 |
+| Oct 17, 2026 | [@StephanSchuster](https://github.com/StephanSchuster) | [GHSA-hrwv-5v9g-qv57](https://github.com/sortie-ai/sortie/security/advisories/GHSA-hrwv-5v9g-qv57): HTTP API accepted cross-origin POST requests from any web page | Moderate | 1.28.1 |
 
 ## How to Get Listed
 

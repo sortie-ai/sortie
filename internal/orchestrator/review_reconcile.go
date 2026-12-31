@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -11,7 +12,6 @@ import (
 
 	"github.com/sortie-ai/sortie/internal/domain"
 	"github.com/sortie-ai/sortie/internal/logging"
-	"github.com/sortie-ai/sortie/internal/scm/scmcore"
 	"github.com/sortie-ai/sortie/internal/storage"
 	"github.com/sortie-ai/sortie/internal/workspace"
 )
@@ -108,7 +108,6 @@ func reconcileReviewComments(state *State, params ReconcileParams, log *slog.Log
 			continue
 		}
 
-		// Poll throttle: respect PendingRetryAt.
 		if reactionWaits(pending, now) {
 			state.PendingReactions[key] = pending
 			continue
@@ -143,8 +142,23 @@ func reconcileReviewComments(state *State, params ReconcileParams, log *slog.Log
 			read = readPullRequestURL(ctx, params.SCMAdapter, pending, entryLog)
 		}
 
-		// Fetch reviews from SCM.
-		comments, err := params.SCMAdapter.FetchPendingReviews(ctx, reviewData.PRNumber, reviewData.Owner, reviewData.Repo)
+		actionable, excluded, err := fetchActionableComments(ctx, state, params.SCMAdapter, params.Store, commentRequest{
+			kind:         ReactionKindReview,
+			issueID:      pending.IssueID,
+			prNumber:     reviewData.PRNumber,
+			owner:        reviewData.Owner,
+			repo:         reviewData.Repo,
+			botUsernames: params.BotReviewConfig.BotUsernames,
+		}, entryLog)
+		if errors.Is(err, errCommentStateUnread) {
+			entryLog.Warn("failed to read stored comment state, deferring",
+				slog.String("reaction_kind", ReactionKindReview),
+				slog.Any("error", err),
+			)
+			pending.PendingRetryAt = now.Add(pollInterval)
+			requeueReaction(state, key, pending, waitBackoff)
+			continue
+		}
 		if err != nil {
 			pending.PendingAttempts++
 			delay := max(computeReactionPendingDelay(pending.PendingAttempts), pollInterval)
@@ -159,15 +173,12 @@ func reconcileReviewComments(state *State, params ReconcileParams, log *slog.Log
 			continue
 		}
 
-		actionable := actionableComments(ReactionKindReview, comments, params.BotReviewConfig.BotUsernames)
-		excluded := countCurrentComments(comments) - len(actionable)
 		if excluded > 0 {
 			entryLog.Debug("review comments excluded by bot allowlist",
 				slog.Int("excluded_count", excluded),
 			)
 		}
 
-		// Compute maximum comment timestamp for debounce gating.
 		var maxTime time.Time
 		for _, c := range actionable {
 			if c.SubmittedAt.After(maxTime) {
@@ -178,7 +189,6 @@ func reconcileReviewComments(state *State, params ReconcileParams, log *slog.Log
 			reviewData.LastEventAt = maxTime
 		}
 
-		// No actionable comments; re-enqueue with poll interval delay.
 		if len(actionable) == 0 {
 			// The episode closes while the entry keeps watching, so the
 			// comment set a run answered for no longer describes
@@ -230,7 +240,6 @@ func reconcileReviewComments(state *State, params ReconcileParams, log *slog.Log
 			continue
 		}
 
-		// Build fingerprint from sorted actionable comment IDs.
 		fingerprint := buildReviewFingerprint(actionable)
 
 		if pending.escalationStands() {
@@ -250,7 +259,6 @@ func reconcileReviewComments(state *State, params ReconcileParams, log *slog.Log
 			delete(state.ReactionAttempts, rkey)
 		}
 
-		// Dedup check via reaction_fingerprints table.
 		if err := params.Store.UpsertReactionFingerprint(ctx, pending.IssueID, ReactionKindReview, fingerprint); err != nil {
 			entryLog.Warn("failed to upsert review reaction fingerprint",
 				slog.Any("error", err),
@@ -262,7 +270,6 @@ func reconcileReviewComments(state *State, params ReconcileParams, log *slog.Log
 				slog.Any("error", fpErr),
 			)
 		} else if storedFP == fingerprint && dispatched {
-			// Already dispatched for this exact set of comments.
 			pending.PendingRetryAt = now.Add(pollInterval)
 			pending.LastCheck = commentReactionCheck(now, len(actionable), 0)
 			requeueReaction(state, key, pending, waitPollInterval)
@@ -285,7 +292,6 @@ func reconcileReviewComments(state *State, params ReconcileParams, log *slog.Log
 		pending.LastCheck = commentReactionCheck(now, len(actionable),
 			newCommentCount(state, pending.IssueID, ReactionKindReview, actionable))
 
-		// Debounce: if LastEventAt is recent, defer dispatch.
 		if !reviewData.LastEventAt.IsZero() && now.Sub(reviewData.LastEventAt) < debounceDuration {
 			pending.PendingRetryAt = reviewData.LastEventAt.Add(debounceDuration)
 			requeueReaction(state, key, pending, waitDebounce)
@@ -293,7 +299,14 @@ func reconcileReviewComments(state *State, params ReconcileParams, log *slog.Log
 			continue
 		}
 
-		// Arbitrate the retry slot before dispatching.
+		if parkHoldsReactions(state, pending.IssueID) {
+			logParkDeferral(entryLog, ReactionKindReview)
+			pending.PendingRetryAt = now.Add(pollInterval)
+			pending.WatchRestartedAt = pending.PendingRetryAt
+			requeueReaction(state, key, pending, waitParked)
+			continue
+		}
+
 		if incumbent := retrySlotIncumbent(state, pending.IssueID); incumbent != nil {
 			logRetrySlotDeferral(entryLog, ReactionKindReview, incumbent)
 			pending.WatchRestartedAt = now
@@ -342,7 +355,6 @@ func reconcileReviewComments(state *State, params ReconcileParams, log *slog.Log
 			continue
 		}
 
-		// Dispatch.
 		metrics.IncReviewChecks("dispatched")
 
 		scheduleReactionContinuation(ctx, state, params.Store, ScheduleRetryParams{
@@ -528,9 +540,9 @@ func applyReviewEscalation(
 }
 
 // buildReviewFingerprint constructs a deterministic fingerprint from the
-// set of non-outdated review comments. The fingerprint is the lowercase
-// hex SHA-256 hash of sorted, newline-joined comment IDs. Returns an
-// empty string when the input is empty.
+// IDs of a set of review comments. The fingerprint is the lowercase hex
+// SHA-256 hash of sorted, newline-joined comment IDs. Returns an empty
+// string when the input is empty.
 func buildReviewFingerprint(comments []domain.ReviewComment) string {
 	if len(comments) == 0 {
 		return ""
@@ -557,36 +569,6 @@ func commentTemplateKey(kind string) string {
 	default:
 		return ""
 	}
-}
-
-// actionableComments returns the comments a reaction pass hands to an
-// agent: outdated comments are dropped and, for the review kind, so are
-// comments by an allowlisted bot author. The platform-marker half of bot
-// classification already ran inside the adapter, and a comment with no
-// known author is never treated as a bot.
-func actionableComments(kind string, comments []domain.ReviewComment, botUsernames []string) []domain.ReviewComment {
-	var actionable []domain.ReviewComment
-	for _, c := range comments {
-		if c.Outdated {
-			continue
-		}
-		if kind == ReactionKindReview && c.Reviewer != "" && scmcore.IsBotAuthor(c.Reviewer, false, botUsernames) {
-			continue
-		}
-		actionable = append(actionable, c)
-	}
-	return actionable
-}
-
-// countCurrentComments returns the number of comments that are not outdated.
-func countCurrentComments(comments []domain.ReviewComment) int {
-	n := 0
-	for _, c := range comments {
-		if !c.Outdated {
-			n++
-		}
-	}
-	return n
 }
 
 // loadHandedOffComments caches the stored handed-off set of the issue and
@@ -858,7 +840,7 @@ func freshRunSeed(ctx context.Context, state *State, p freshRunSeedParams, issue
 
 	var seed map[string]any
 	for _, kind := range kinds {
-		comments, err := fetchFreshRunComments(ctx, state, p, issue.ID, kind, meta)
+		comments, err := fetchFreshRunComments(ctx, state, p, issue.ID, kind, meta, log)
 		if err != nil {
 			warnFreshRunNotSeeded(log, kind, err)
 			continue
@@ -877,20 +859,18 @@ func freshRunSeed(ctx context.Context, state *State, p freshRunSeedParams, issue
 // fetchFreshRunComments returns the pull request's actionable comments of
 // the kind when at least one is new, loading the kind's handed-off set on
 // the way. It returns nil when none is new.
-func fetchFreshRunComments(ctx context.Context, state *State, p freshRunSeedParams, issueID, kind string, meta domain.SCMMetadata) ([]domain.ReviewComment, error) {
-	var comments []domain.ReviewComment
-	var err error
-	switch kind {
-	case ReactionKindReview:
-		comments, err = p.SCMAdapter.FetchPendingReviews(ctx, meta.PRNumber, meta.Owner, meta.Repo)
-	default:
-		comments, err = p.SCMAdapter.FetchBotReviewComments(ctx, meta.PRNumber, meta.Owner, meta.Repo, p.BotReviewConfig.BotUsernames)
-	}
+func fetchFreshRunComments(ctx context.Context, state *State, p freshRunSeedParams, issueID, kind string, meta domain.SCMMetadata, log *slog.Logger) ([]domain.ReviewComment, error) {
+	actionable, _, err := fetchActionableComments(ctx, state, p.SCMAdapter, p.Store, commentRequest{
+		kind:         kind,
+		issueID:      issueID,
+		prNumber:     meta.PRNumber,
+		owner:        meta.Owner,
+		repo:         meta.Repo,
+		botUsernames: p.BotReviewConfig.BotUsernames,
+	}, log)
 	if err != nil {
-		return nil, fmt.Errorf("fetch %s comments: %w", kind, err)
+		return nil, fmt.Errorf("read %s comments: %w", kind, err)
 	}
-
-	actionable := actionableComments(kind, comments, p.BotReviewConfig.BotUsernames)
 	if len(actionable) == 0 {
 		return nil, nil
 	}
@@ -911,7 +891,8 @@ func warnFreshRunNotSeeded(log *slog.Logger, kind string, err error) {
 }
 
 // buildReviewTemplateMap converts review comments to the map format
-// expected by the prompt template's review_comments variable.
+// expected by the prompt template's review_comments and bot_review_comments
+// variables.
 func buildReviewTemplateMap(comments []domain.ReviewComment) []map[string]any {
 	result := make([]map[string]any, len(comments))
 	for i, c := range comments {
@@ -922,6 +903,7 @@ func buildReviewTemplateMap(comments []domain.ReviewComment) []map[string]any {
 			"end_line":   c.EndLine,
 			"reviewer":   c.Reviewer,
 			"body":       c.Body,
+			"outdated":   c.Outdated,
 		}
 	}
 	return result

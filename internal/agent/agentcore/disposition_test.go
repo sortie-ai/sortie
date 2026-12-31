@@ -384,10 +384,10 @@ func TestDecideTurn_IncompleteRowMessageSuffix(t *testing.T) {
 
 		got := DecideTurn(TurnEvidence{
 			Terminal:        TerminalIncomplete,
-			TerminalMessage: "raise copilot-cli.max_autopilot_continues if the turn needs more steps",
+			TerminalMessage: "raise agent.max_turns if the turn needs more steps",
 		})
 
-		const want = incompleteMessageStem + ": raise copilot-cli.max_autopilot_continues if the turn needs more steps"
+		const want = incompleteMessageStem + ": raise agent.max_turns if the turn needs more steps"
 		if got.EventMessage != want {
 			t.Errorf("EventMessage = %q, want %q", got.EventMessage, want)
 		}

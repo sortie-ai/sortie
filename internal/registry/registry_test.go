@@ -783,7 +783,6 @@ func TestMCPDialect_DeliversTools(t *testing.T) {
 		{"mcp_servers_json", MCPDialectMCPServersJSON, true},
 		{"mcp_servers_json_always_load", MCPDialectMCPServersJSONAlwaysLoad, true},
 		{"mcp_servers_toml", MCPDialectMCPServersTOML, true},
-		{"mcp_member_json", MCPDialectMCPMemberJSON, true},
 		{"acp_session", MCPDialectACPSession, true},
 		{"unrecognized value", MCPDialect("bogus"), true},
 	}

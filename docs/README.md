@@ -7,14 +7,15 @@ These pages are for working on Sortie itself. To install, configure, and run Sor
   - [Agent-to-orchestrator protocol](agent-to-orchestrator-protocol.md) - out-of-band signaling from the agent to the orchestrator through sentinel files
   - [File-based tasks](file-based-tasks-spec.md) - informational RFC for tasks kept as files instead of tracker issues
   - [OpenAPI description](openapi.json) - the OpenAPI 3.2 description of every JSON API and health route, generated from the response types and the route table
+  - [Notification templates](notification-templates.md) - every name a notification template can use, generated from the contract table of the renderer
 - **Adapters**
   - **Agent adapters**
     - [Concepts](agent-adapter-concepts.md) - kinds, package boundaries, and the ACP qualification
     - [Add or refresh an agent adapter](agent-adapter-howto.md) - the ordered procedure for a new kind or a refresh of an existing one
     - [Claude Code](claude-code-adapter-notes.md) - model mismatches and known traps
     - [Codex](codex-adapter-notes.md) - process model and trust and approval collisions
-    - [Copilot CLI](copilot-adapter-notes.md) - session and cost model and hard-to-diagnose failures
-    - [OpenCode](opencode-adapter-notes.md) - launch contract, usage export, and session identity
+    - [Copilot CLI](copilot-adapter-notes.md) - Copilot through the generic ACP adapter, its usage records and quota pull
+    - [OpenCode](opencode-adapter-notes.md) - OpenCode through the generic ACP adapter and its usage export
     - [Agent Client Protocol](agent-client-protocol-adapter-notes.md) - the generic ACP adapter: pinned schema artifact and runtime selection
     - [Kiro CLI](kiro-adapter-notes.md) - Kiro through the generic ACP adapter
     - [Gemini CLI](gemini-adapter-notes.md) - Gemini through the generic ACP adapter and its token accounting
@@ -44,13 +45,13 @@ These pages are for working on Sortie itself. To install, configure, and run Sor
     - [Bot review comment feedback contract](architecture/15-bot-review-comment-feedback-contract.md) - bot-author classification and non-debounced bot review dispatch
     - [Merge conflict reaction contract](architecture/16-merge-conflict-reaction-contract.md) - conflict detection, episodic retry, and escalation
     - [Prompt construction and context assembly](architecture/17-prompt-construction-and-context-assembly.md) - template inputs, rendering rules, and retry and continuation semantics
-    - [Logging, status, and observability](architecture/18-logging-status-and-observability.md) - logging conventions, the runtime snapshot, metrics, and the HTTP status surface
+    - [Logging, status, and observability](architecture/18-logging-status-and-observability.md) - logging conventions, the runtime snapshot, metrics, and the HTTP status surface with the roles its routes require
     - [Failure model and recovery strategy](architecture/19-failure-model-and-recovery-strategy.md) - failure classes, restart recovery, and operator intervention points
-    - [Security and operational safety](architecture/20-security-and-operational-safety.md) - trust boundaries, filesystem safety, and secret handling
+    - [Security and operational safety](architecture/20-security-and-operational-safety.md) - trust boundaries, filesystem safety, secret handling, and operator authentication
     - [Reference algorithms](architecture/21-reference-algorithms.md) - pseudocode for startup, the poll tick, dispatch, and worker retry handling
     - [Test and validation matrix](architecture/22-test-and-validation-matrix.md) - expected test coverage per area and the integration profile
     - [Implementation checklist](architecture/23-implementation-checklist.md) - the definition of done: conformance requirements and operational validation
-    - [Persistence schema](architecture/24-persistence-schema.md) - the SQLite schema, table definitions, and migration strategy
+    - [Persistence schema](architecture/24-persistence-schema.md) - the SQLite schema, table definitions, migration strategy, store ownership, and identity records
     - [Webhook support](architecture/25-webhook-support.md) - the webhook-ingress design held as a future extension
     - [Agent-authored workspace files](architecture/26-agent-authored-workspace-files.md) - the `.sortie/status` and `.sortie/review_verdict.json` files the agent leaves
     - [SSH worker extension](architecture/27-appendix-a-ssh-worker-extension.md) - the optional remote-execution model for workers over SSH
@@ -100,6 +101,11 @@ These pages are for working on Sortie itself. To install, configure, and run Sor
     - [Keep the Codex and Claude Code kinds as the routes to their CLIs](decisions/0040-keep-the-codex-and-claude-code-kinds-as-the-routes-to-their-clis.md)
     - [Reset a usage-limit refusal at the latest reset of its gating windows](decisions/0041-reset-a-usage-limit-refusal-at-the-latest-reset-of-its-gating-windows.md)
     - [Hand the agent every unseen issue comment through one shared feed](decisions/0042-hand-the-agent-every-unseen-issue-comment-through-one-shared-feed.md)
+    - [Keep stable routes of the JSON API backward compatible within `v1`](decisions/0043-keep-stable-routes-of-the-json-api-backward-compatible-within-v1.md)
+    - [Let a dispatch rule set the model and launch arguments of a protocol runtime](decisions/0044-let-a-dispatch-rule-set-the-model-and-launch-arguments-of-a-protocol-runtime.md)
+    - [Run one coordinator over one store per trust boundary](decisions/0045-run-one-coordinator-over-one-store-per-trust-boundary.md)
+    - [Let operators replace notification text with templates over a versioned variable set](decisions/0046-let-operators-replace-notification-text-with-templates-over-a-versioned-variable-set.md)
+    - [Own operator accounts in the store and authenticate them on one listener](decisions/0047-own-operator-accounts-in-the-store-and-authenticate-them-on-one-listener.md)
 - **Process**
   - [Contributing](../CONTRIBUTING.md) - setup, making a change, code and testing conventions, commits and PRs
   - [Releasing](../RELEASING.md) - the ordered checklist for cutting a release

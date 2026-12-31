@@ -164,7 +164,7 @@ func (s *NotificationSlot) removeEntry(name string) {
 // ReserveNotificationSlot is safe for concurrent callers across any number
 // of goroutines and processes. The caller MUST end the returned slot.
 func ReserveNotificationSlot(workspacePath, dispatchID string, limit int, logger *slog.Logger) (slot *NotificationSlot, reserved bool, err error) {
-	return reserveNotificationSlot(workspacePath, dispatchID, limit, logger, tryLockFile)
+	return reserveNotificationSlot(workspacePath, dispatchID, limit, logger, workspacekit.TryLock)
 }
 
 func reserveNotificationSlot(workspacePath, dispatchID string, limit int, logger *slog.Logger, tryLock tryLockFunc) (*NotificationSlot, bool, error) {
@@ -410,6 +410,6 @@ func entryAt(slots *os.Root, name string) (found bool, err error) {
 // dropLock unlocks f before closing it, because Windows releases the lock of
 // a file closed without an unlock only after a delay it does not bound.
 func dropLock(f *os.File) {
-	unlockFile(f)
+	workspacekit.Unlock(f)
 	_ = f.Close() //nolint:errcheck // closing drops the lock; a failure changes nothing
 }

@@ -33,6 +33,9 @@ go.work.sum
 .sortie.db-shm
 .sortie.db-wal
 
+# Can hold the setup token in plain text.
+.sortie/
+
 # Python cache files.
 __pycache__
 *.pyc

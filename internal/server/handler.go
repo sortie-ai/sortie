@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sortie-ai/sortie/internal/auth"
 	"github.com/sortie-ai/sortie/internal/domain"
 	"github.com/sortie-ai/sortie/internal/orchestrator"
 	"github.com/sortie-ai/sortie/internal/redact"
@@ -48,6 +49,20 @@ type stateResponse struct {
 	Config *configResponse `json:"config,omitempty"`
 
 	Health *stateHealthResponse `json:"health,omitempty"`
+
+	Caller   callerResponse    `json:"caller"`
+	Exposure *exposureResponse `json:"exposure"` // null when no banner is due
+
+	SignInRemedy *string `json:"sign_in_remedy"` // null while the mode is on
+}
+
+type callerResponse struct {
+	UserName *string `json:"user_name"` // null unless the caller is a user
+	Role     string  `json:"role"`      // viewer, operator, or admin
+}
+
+type exposureResponse struct {
+	UnlistedHosts []string `json:"unlisted_hosts"` // ascending, never null
 }
 
 type stateCounts struct {
@@ -645,8 +660,10 @@ type errorResponse struct {
 }
 
 type errorDetail struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	Code     string `json:"code"`
+	Message  string `json:"message"`
+	Setup    string `json:"setup,omitempty"` // command or file
+	UserName string `json:"user_name,omitempty"`
 }
 
 func toRunningEntryResponse(e orchestrator.SnapshotRunningEntry, nowArgs ...time.Time) runningEntryResponse {
@@ -1363,6 +1380,7 @@ func (s *Server) sentenceContext(snap orchestrator.RuntimeSnapshotResult) senten
 }
 
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
+	logger := s.requestLogger(r)
 	start := time.Now()
 
 	snap := s.snapshotFn()
@@ -1383,9 +1401,13 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 		resp.Health = toStateHealthResponse(*health, words)
 	}
 	s.attachActivePRLoops(r, &resp, snap, words.Shape)
-	writeJSON(w, s.logger, http.StatusOK, resp)
+	if err := s.attachAccess(r, &resp); err != nil {
+		s.refuseUnresolved(w, r, err)
+		return
+	}
+	writeJSON(w, logger, http.StatusOK, resp)
 
-	s.logger.Debug("request served",
+	logger.Debug("request served",
 		slog.String("method", r.Method),
 		slog.String("path", r.URL.Path),
 		slog.Int("status", http.StatusOK),
@@ -1393,12 +1415,41 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 	)
 }
 
+// attachAccess sets what resp says about its caller and about who else can
+// reach Sortie.
+func (s *Server) attachAccess(r *http.Request, resp *stateResponse) error {
+	principal, _ := auth.PrincipalFrom(r.Context())
+	resp.Caller.Role = principal.Role.String()
+	if s.accounts != nil {
+		name, err := s.accounts.UserName(r.Context(), principal)
+		if err != nil {
+			return err
+		}
+		if name != "" {
+			resp.Caller.UserName = &name
+		}
+	}
+
+	openness, err := s.chain.Openness(r, s.setupByCommand())
+	if err != nil {
+		return err
+	}
+	if openness.Remedy != "" {
+		resp.SignInRemedy = new(string(openness.Remedy))
+	}
+	if openness.Exposure != nil {
+		resp.Exposure = &exposureResponse{UnlistedHosts: append([]string{}, openness.Exposure.ServedHosts...)}
+	}
+	return nil
+}
+
 func (s *Server) handleIssueDetail(w http.ResponseWriter, r *http.Request) {
+	logger := s.requestLogger(r)
 	start := time.Now()
 
 	identifier := r.PathValue("identifier")
 	if identifier == "" {
-		writeErrorJSON(w, s.logger, http.StatusNotFound,
+		writeErrorJSON(w, logger, http.StatusNotFound,
 			"issue_not_found",
 			"issue identifier is empty")
 		return
@@ -1417,7 +1468,7 @@ func (s *Server) handleIssueDetail(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if detail == nil {
-		writeErrorJSON(w, s.logger, http.StatusNotFound,
+		writeErrorJSON(w, logger, http.StatusNotFound,
 			"issue_not_found",
 			fmt.Sprintf("issue identifier %q not found in %s", identifier, notFoundIn))
 		return
@@ -1432,9 +1483,9 @@ func (s *Server) handleIssueDetail(w http.ResponseWriter, r *http.Request) {
 	for _, outcome := range sentence.NextOutcomes(detail.situation, words) {
 		detail.NextOutcomes = append(detail.NextOutcomes, nextOutcomeResponse(outcome))
 	}
-	writeJSON(w, s.logger, http.StatusOK, detail)
+	writeJSON(w, logger, http.StatusOK, detail)
 
-	s.logger.Debug("request served",
+	logger.Debug("request served",
 		slog.String("method", r.Method),
 		slog.String("path", r.URL.Path),
 		slog.Int("status", http.StatusOK),
@@ -1567,6 +1618,7 @@ func lastStageOf(runs []RunHistoryEntry, chains [][]string) *lastStageResponse {
 }
 
 func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
+	logger := s.requestLogger(r)
 	start := time.Now()
 
 	if s.drainingFlag.Load() {
@@ -1577,9 +1629,9 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 			Operations:  []string{},
 		}
 		resp.OutcomeText = sentence.RefreshOutcome(resp.Queued, resp.Coalesced)
-		writeJSON(w, s.logger, http.StatusConflict, resp)
+		writeJSON(w, logger, http.StatusConflict, resp)
 
-		s.logger.Debug("request served",
+		logger.Debug("request served",
 			slog.String("method", r.Method),
 			slog.String("path", r.URL.Path),
 			slog.Int("status", http.StatusConflict),
@@ -1598,9 +1650,9 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	}
 	resp.OutcomeText = sentence.RefreshOutcome(resp.Queued, resp.Coalesced)
 
-	writeJSON(w, s.logger, http.StatusAccepted, resp)
+	writeJSON(w, logger, http.StatusAccepted, resp)
 
-	s.logger.Debug("request served",
+	logger.Debug("request served",
 		slog.String("method", r.Method),
 		slog.String("path", r.URL.Path),
 		slog.Int("status", http.StatusAccepted),
@@ -1609,12 +1661,13 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRetryNow(w http.ResponseWriter, r *http.Request) {
+	logger := s.requestLogger(r)
 	start := time.Now()
 
 	status, body := s.retryNowAnswer(w, r, start.UTC())
-	writeJSON(w, s.logger, status, body)
+	writeJSON(w, logger, status, body)
 
-	s.logger.Debug("request served",
+	logger.Debug("request served",
 		slog.String("method", r.Method),
 		slog.String("path", r.URL.Path),
 		slog.Int("status", status),
@@ -1641,7 +1694,7 @@ func (s *Server) retryNowAnswer(w http.ResponseWriter, r *http.Request, requeste
 	}
 
 	identifier := r.PathValue("identifier")
-	result := s.retryNowFn(r.Context(), identifier)
+	result := s.retryNowFn(r.Context(), identifier, callerOf(r))
 
 	// The wait for the event loop is unbounded, so the server's own deadline
 	// may have lapsed by now.
@@ -1663,6 +1716,11 @@ func (s *Server) retryNowAnswer(w http.ResponseWriter, r *http.Request, requeste
 			Code:    "retry_not_found",
 			Message: fmt.Sprintf("no retry is scheduled for issue %q", identifier),
 		}}
+	case orchestrator.RetryNowFailed:
+		return http.StatusInternalServerError, errorResponse{Error: errorDetail{
+			Code:    "retry_not_saved",
+			Message: "Sortie could not save the request; nothing changed",
+		}}
 	case orchestrator.RetryNowDraining:
 		return http.StatusConflict, refused
 	default:
@@ -1671,12 +1729,13 @@ func (s *Server) retryNowAnswer(w http.ResponseWriter, r *http.Request, requeste
 }
 
 func (s *Server) handleCheckNow(w http.ResponseWriter, r *http.Request) {
+	logger := s.requestLogger(r)
 	start := time.Now()
 
 	status, body := s.checkNowAnswer(w, r, start.UTC())
-	writeJSON(w, s.logger, status, body)
+	writeJSON(w, logger, status, body)
 
-	s.logger.Debug("request served",
+	logger.Debug("request served",
 		slog.String("method", r.Method),
 		slog.String("path", r.URL.Path),
 		slog.Int("status", status),
@@ -1704,7 +1763,7 @@ func (s *Server) checkNowAnswer(w http.ResponseWriter, r *http.Request, requeste
 
 	identifier := r.PathValue("identifier")
 	kind := r.PathValue("kind")
-	result := s.checkNowFn(r.Context(), identifier, kind)
+	result := s.checkNowFn(r.Context(), identifier, kind, callerOf(r))
 
 	// The wait for the event loop is unbounded, so the server's own deadline
 	// may have lapsed by now.
@@ -1727,6 +1786,11 @@ func (s *Server) checkNowAnswer(w http.ResponseWriter, r *http.Request, requeste
 			Code:    "reaction_not_found",
 			Message: fmt.Sprintf("no pending %q reaction for issue %q", kind, identifier),
 		}}
+	case orchestrator.CheckNowFailed:
+		return http.StatusInternalServerError, errorResponse{Error: errorDetail{
+			Code:    "check_not_saved",
+			Message: "Sortie could not save the request; nothing changed",
+		}}
 	case orchestrator.CheckNowDraining:
 		return http.StatusConflict, refused
 	default:
@@ -1735,12 +1799,13 @@ func (s *Server) checkNowAnswer(w http.ResponseWriter, r *http.Request, requeste
 }
 
 func (s *Server) handleAcknowledge(w http.ResponseWriter, r *http.Request) {
+	logger := s.requestLogger(r)
 	start := time.Now()
 
 	status, body := s.acknowledgeAnswer(w, r, start.UTC())
-	writeJSON(w, s.logger, status, body)
+	writeJSON(w, logger, status, body)
 
-	s.logger.Debug("request served",
+	logger.Debug("request served",
 		slog.String("method", r.Method),
 		slog.String("path", r.URL.Path),
 		slog.Int("status", status),
@@ -1767,7 +1832,7 @@ func (s *Server) acknowledgeAnswer(w http.ResponseWriter, r *http.Request, reque
 	}
 
 	itemID := r.PathValue("id")
-	result := s.acknowledgeFn(r.Context(), itemID)
+	result := s.acknowledgeFn(r.Context(), itemID, callerOf(r))
 
 	// The wait for the event loop is unbounded, so the server's own deadline
 	// may have lapsed by now.
@@ -1806,6 +1871,12 @@ func (s *Server) acknowledgeAnswer(w http.ResponseWriter, r *http.Request, reque
 	}
 }
 
+// callerOf names the principal of r as the one an operator request acts for.
+func callerOf(r *http.Request) orchestrator.Caller {
+	principal, _ := auth.PrincipalFrom(r.Context())
+	return orchestrator.Caller{PrincipalID: principal.ID, AuthMethod: principal.Method}
+}
+
 // causeIssue returns the issue keys of the row a cause names, empty for a
 // process-wide cause.
 func causeIssue(cause orchestrator.AttentionCause) (issueID, identifier, displayID string) {
@@ -1821,14 +1892,15 @@ func causeIssue(cause orchestrator.AttentionCause) (issueID, identifier, display
 }
 
 func (s *Server) methodNotAllowed(w http.ResponseWriter, r *http.Request, allowed ...string) {
-	s.logger.Warn("method not allowed",
+	logger := s.requestLogger(r)
+	logger.Warn("method not allowed",
 		slog.String("method", r.Method),
 		slog.String("path", r.URL.Path),
 	)
 	if len(allowed) > 0 {
 		w.Header().Set("Allow", strings.Join(allowed, ", "))
 	}
-	writeErrorJSON(w, s.logger, http.StatusMethodNotAllowed,
+	writeErrorJSON(w, logger, http.StatusMethodNotAllowed,
 		"method_not_allowed",
 		fmt.Sprintf("method %s is not allowed on this endpoint", r.Method))
 }
@@ -1892,6 +1964,7 @@ func buildIssueDetail(identifier, issueID string, snap orchestrator.RuntimeSnaps
 
 	for _, e := range snap.Parked {
 		if matches(e.Identifier, e.IssueID) {
+			situation.ReactionsHeld = e.HoldsReactions
 			parkedEntry = new(toParkedEntryResponse(e))
 			parkedEntry.StatusText, parkedEntry.StatusTextFull = sentencesOf(sentence.Entry{Parked: &e}, words)
 			break
@@ -2114,15 +2187,17 @@ type readyResponse struct {
 	Checks        map[string]string `json:"checks"`
 }
 
-func (s *Server) handleLivez(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleLivez(w http.ResponseWriter, r *http.Request) {
+	logger := s.requestLogger(r)
 	if s.drainingFlag.Load() {
-		writeJSON(w, s.logger, http.StatusServiceUnavailable, healthResponse{Status: "fail"})
+		writeJSON(w, logger, http.StatusServiceUnavailable, healthResponse{Status: "fail"})
 		return
 	}
-	writeJSON(w, s.logger, http.StatusOK, healthResponse{Status: "pass"})
+	writeJSON(w, logger, http.StatusOK, healthResponse{Status: "pass"})
 }
 
 func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
+	logger := s.requestLogger(r)
 	var uptime float64
 	if !s.startedAt.IsZero() {
 		d := max(time.Since(s.startedAt), 0)
@@ -2130,7 +2205,7 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if s.drainingFlag.Load() {
-		writeJSON(w, s.logger, http.StatusServiceUnavailable, readyResponse{
+		writeJSON(w, logger, http.StatusServiceUnavailable, readyResponse{
 			Status:        "fail",
 			Version:       s.version,
 			UptimeSeconds: uptime,
@@ -2176,7 +2251,7 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 		httpStatus = http.StatusServiceUnavailable
 	}
 
-	writeJSON(w, s.logger, httpStatus, readyResponse{
+	writeJSON(w, logger, httpStatus, readyResponse{
 		Status:        status,
 		Version:       s.version,
 		UptimeSeconds: uptime,

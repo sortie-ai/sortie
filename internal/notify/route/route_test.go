@@ -1,10 +1,13 @@
 package route_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -13,6 +16,7 @@ import (
 
 	"github.com/sortie-ai/sortie/internal/config"
 	"github.com/sortie-ai/sortie/internal/domain"
+	"github.com/sortie-ai/sortie/internal/notify/render"
 	"github.com/sortie-ai/sortie/internal/notify/route"
 	"github.com/sortie-ai/sortie/internal/registry"
 )
@@ -59,6 +63,7 @@ func (c *countingRecorder) AddPostedComment(context.Context, string, string) err
 type recordingNotifier struct {
 	mu       sync.Mutex
 	received []domain.Notification
+	texts    []string
 	err      error
 	release  chan struct{}
 	entered  chan struct{}
@@ -79,6 +84,19 @@ func (n *recordingNotifier) Send(_ context.Context, notification domain.Notifica
 	return n.err
 }
 
+func (n *recordingNotifier) SendText(_ context.Context, _ domain.Notification, text string) error {
+	n.mu.Lock()
+	n.texts = append(n.texts, text)
+	n.mu.Unlock()
+	return n.err
+}
+
+func (n *recordingNotifier) sentTexts() []string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return slices.Clone(n.texts)
+}
+
 func (n *recordingNotifier) notifications() []domain.Notification {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -92,6 +110,7 @@ type fakeLookup struct {
 	lookups      []string
 	constructErr map[string]error
 	lookupErr    map[string]error
+	meta         map[string]registry.NotifierMeta
 }
 
 func newFakeLookup(kinds ...string) *fakeLookup {
@@ -100,6 +119,7 @@ func newFakeLookup(kinds ...string) *fakeLookup {
 		constructed:  make(map[string]int),
 		constructErr: make(map[string]error),
 		lookupErr:    make(map[string]error),
+		meta:         make(map[string]registry.NotifierMeta),
 	}
 	for _, kind := range kinds {
 		lookup.notifiers[kind] = &recordingNotifier{}
@@ -107,7 +127,7 @@ func newFakeLookup(kinds ...string) *fakeLookup {
 	return lookup
 }
 
-func (l *fakeLookup) lookup(kind string) (registry.NotifierConstructor, error) {
+func (l *fakeLookup) Get(kind string) (registry.NotifierConstructor, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
@@ -125,6 +145,22 @@ func (l *fakeLookup) lookup(kind string) (registry.NotifierConstructor, error) {
 		}
 		return l.notifiers[kind], nil
 	}, nil
+}
+
+func (l *fakeLookup) Meta(kind string) (registry.NotifierMeta, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	meta, ok := l.meta[kind]
+	return meta, ok
+}
+
+func sendsText(kinds ...string) func(*fakeLookup) {
+	return func(l *fakeLookup) {
+		for _, kind := range kinds {
+			l.meta[kind] = registry.NotifierMeta{SendsText: true}
+		}
+	}
 }
 
 func (l *fakeLookup) constructions(kind string) int {
@@ -146,6 +182,30 @@ func entry(kind string, events ...domain.EventType) config.NotificationBackend {
 		EventsDeclared: true,
 		Config:         map[string]any{"url": "https://example.com/" + kind},
 	}
+}
+
+func withTemplates(e config.NotificationBackend, templates map[string]any) config.NotificationBackend {
+	if templates != nil {
+		e.Templates = templates
+	}
+	return e
+}
+
+type lockedLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
 }
 
 func notificationOf(eventType domain.EventType) domain.Notification {
@@ -339,7 +399,7 @@ func TestRouter_Route_Targets(t *testing.T) {
 			if tt.tracker {
 				tracker = &commentRecorder{}
 			}
-			router := route.NewRouter(tracker, nil, lookup.lookup, nil)
+			router := route.NewRouter(tracker, nil, lookup, nil)
 			mustUpdate(t, router, tt.in)
 
 			delivery := router.Route(notificationOf(tt.event))
@@ -381,7 +441,7 @@ func TestRouter_Route_StampsEnvelope(t *testing.T) {
 
 	host, hostErr := os.Hostname()
 	lookup := newFakeLookup("webhook")
-	router := route.NewRouter(nil, nil, lookup.lookup, nil)
+	router := route.NewRouter(nil, nil, lookup, nil)
 	mustUpdate(t, router, route.Inputs{Entries: []config.NotificationBackend{entry("webhook", domain.EventBudgetHeld)}})
 
 	router.Route(notificationOf(domain.EventBudgetHeld)).Deliver(context.Background())
@@ -493,7 +553,7 @@ func TestDelivery_SplitTrackerComment(t *testing.T) {
 			if tt.tracker {
 				tracker = recorder
 			}
-			router := route.NewRouter(tracker, nil, lookup.lookup, nil)
+			router := route.NewRouter(tracker, nil, lookup, nil)
 			mustUpdate(t, router, route.Inputs{Entries: tt.entries})
 
 			trackerPart, others := router.Route(notificationOf(domain.EventBudgetHeld)).SplitTrackerComment()
@@ -516,7 +576,7 @@ func TestDelivery_SplitTrackerComment_SharesOneStampedNotification(t *testing.T)
 	t.Parallel()
 
 	lookup := newFakeLookup("webhook")
-	router := route.NewRouter(&commentRecorder{}, nil, lookup.lookup, nil)
+	router := route.NewRouter(&commentRecorder{}, nil, lookup, nil)
 	mustUpdate(t, router, route.Inputs{Entries: []config.NotificationBackend{entry("webhook", domain.EventBudgetHeld)}})
 
 	trackerPart, others := router.Route(notificationOf(domain.EventBudgetHeld)).SplitTrackerComment()
@@ -557,7 +617,7 @@ func TestRouter_Update_Failure(t *testing.T) {
 			t.Parallel()
 
 			lookup := newFakeLookup("webhook", "slack")
-			router := route.NewRouter(nil, nil, lookup.lookup, nil)
+			router := route.NewRouter(nil, nil, lookup, nil)
 			installed := route.Inputs{Entries: []config.NotificationBackend{entry("webhook", domain.EventBudgetHeld)}}
 			mustUpdate(t, router, installed)
 			tt.setup(lookup)
@@ -589,7 +649,7 @@ func TestRouter_Update_RebuildsDestinationsOnlyWhenEntriesDiffer(t *testing.T) {
 	t.Parallel()
 
 	lookup := newFakeLookup("webhook")
-	router := route.NewRouter(nil, nil, lookup.lookup, nil)
+	router := route.NewRouter(nil, nil, lookup, nil)
 	entries := func(events ...domain.EventType) route.Inputs {
 		return route.Inputs{Entries: []config.NotificationBackend{entry("webhook", events...)}}
 	}
@@ -626,7 +686,7 @@ func TestDelivery_Deliver_JoinsEverySend(t *testing.T) {
 	failing := lookup.notifiers["webhook"]
 	failing.err = errors.New("endpoint refused")
 	tracker := &commentRecorder{posted: make(chan struct{}, 1)}
-	router := route.NewRouter(tracker, nil, lookup.lookup, nil)
+	router := route.NewRouter(tracker, nil, lookup, nil)
 	mustUpdate(t, router, route.Inputs{Entries: []config.NotificationBackend{
 		entry("slack", domain.EventBudgetHeld),
 		entry("webhook", domain.EventBudgetHeld),
@@ -775,7 +835,7 @@ func TestRouter_RouteDuringUpdate(t *testing.T) {
 	t.Parallel()
 
 	lookup := newFakeLookup("webhook")
-	router := route.NewRouter(&commentRecorder{}, nil, lookup.lookup, nil)
+	router := route.NewRouter(&commentRecorder{}, nil, lookup, nil)
 	mustUpdate(t, router, route.Inputs{})
 
 	var wg sync.WaitGroup
@@ -796,4 +856,141 @@ func TestRouter_RouteDuringUpdate(t *testing.T) {
 		}
 	}
 	wg.Wait()
+}
+
+func TestDelivery_Deliver_TemplatedText(t *testing.T) {
+	t.Parallel()
+
+	templates := map[string]any{"session.failed": "custom {{ .issue }}"}
+	tests := []struct {
+		name          string
+		event         domain.EventType
+		facts         domain.MessageFacts
+		wantTemplated bool
+	}{
+		{name: "event with a template sends its output through SendText", event: domain.EventSessionFailed, facts: domain.SessionFailedFacts{}, wantTemplated: true},
+		{name: "event without a template sends built-in text through Send only", event: domain.EventBudgetHeld},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			lookup := newFakeLookup("slack")
+			sendsText("slack")(lookup)
+			tracker := &commentRecorder{}
+			router := route.NewRouter(tracker, nil, lookup, nil)
+			mustUpdate(t, router, route.Inputs{Entries: []config.NotificationBackend{
+				withTemplates(entry("slack", domain.EventSessionFailed, domain.EventBudgetHeld), templates),
+				withTemplates(entry(domain.TrackerCommentKind, domain.EventSessionFailed, domain.EventBudgetHeld), templates),
+			}})
+			n := notificationOf(tt.event)
+			n.Message.Facts = tt.facts
+
+			router.Route(n).Deliver(context.Background())
+
+			slack := lookup.notifiers["slack"]
+			comments := tracker.recorded()
+			if len(comments) != 1 {
+				t.Fatalf("tracker comments after %s = %+v, want one", tt.event, comments)
+			}
+			if tt.wantTemplated {
+				if got, want := slack.sentTexts(), []string{"custom PROJ-1"}; !slices.Equal(got, want) {
+					t.Errorf("slack SendText texts for %s = %q, want %q", tt.event, got, want)
+				}
+				if got := len(slack.notifications()); got != 0 {
+					t.Errorf("slack Send calls for %s = %d, want 0", tt.event, got)
+				}
+				if got, want := comments[0].text, "custom PROJ-1"; got != want {
+					t.Errorf("tracker comment text for %s = %q, want %q", tt.event, got, want)
+				}
+				return
+			}
+			if got := slack.sentTexts(); len(got) != 0 {
+				t.Errorf("slack SendText texts for %s = %q, want none", tt.event, got)
+			}
+			if got := len(slack.notifications()); got != 1 {
+				t.Errorf("slack Send calls for %s = %d, want 1", tt.event, got)
+			}
+			if got, want := comments[0].text, render.Notification(n).Public; got != want {
+				t.Errorf("tracker comment text for %s = %q, want built-in %q", tt.event, got, want)
+			}
+		})
+	}
+}
+
+func TestRouter_Update_FallbackWarningOncePerLoadedConfiguration(t *testing.T) {
+	t.Parallel()
+
+	slack := func(template string, events ...domain.EventType) config.NotificationBackend {
+		return withTemplates(entry("slack", events...), map[string]any{"session.completed": template})
+	}
+	inputs := func(generation uint64, e config.NotificationBackend) route.Inputs {
+		return route.Inputs{Entries: []config.NotificationBackend{e}, LoadGeneration: generation}
+	}
+	type update struct {
+		in      route.Inputs
+		wantErr bool
+	}
+	tests := []struct {
+		name       string
+		updates    []update
+		wantSecond bool
+	}{
+		{
+			name:    "same entries and same generation keep the fallback armed state",
+			updates: []update{{in: inputs(1, slack("{{ .turns }}", domain.EventSessionCompleted))}},
+		},
+		{
+			name:       "same entries and a new generation log the fallback again",
+			updates:    []update{{in: inputs(2, slack("{{ .turns }}", domain.EventSessionCompleted))}},
+			wantSecond: true,
+		},
+		{
+			name:       "changed entries recompile and log the fallback again",
+			updates:    []update{{in: inputs(1, slack("{{ .turns }}", domain.EventSessionCompleted, domain.EventBudgetHeld))}},
+			wantSecond: true,
+		},
+		{
+			name: "a rejected template leaves the generation untouched",
+			updates: []update{
+				{in: inputs(2, slack("{{ .nope }}", domain.EventSessionCompleted)), wantErr: true},
+				{in: inputs(1, slack("{{ .turns }}", domain.EventSessionCompleted))},
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var logs lockedLog
+			lookup := newFakeLookup("slack")
+			sendsText("slack")(lookup)
+			router := route.NewRouter(nil, nil, lookup, slog.New(slog.NewTextHandler(&logs, nil)))
+			failing := func(identifier string) {
+				n := notificationOf(domain.EventSessionCompleted)
+				n.Envelope.Identifier = identifier
+				n.Message.Facts = domain.SessionFailedFacts{}
+				router.Route(n).Deliver(context.Background())
+			}
+			mustUpdate(t, router, inputs(1, slack("{{ .turns }}", domain.EventSessionCompleted)))
+			failing("FIRST-1")
+
+			for i, u := range tt.updates {
+				if err := router.Update(u.in); (err != nil) != u.wantErr {
+					t.Fatalf("Update #%d error = %v, want error %v", i, err, u.wantErr)
+				}
+			}
+			failing("SECOND-2")
+
+			got := logs.String()
+			if !strings.Contains(got, "FIRST-1") {
+				t.Errorf("log after the first fallback = %q, want a record for FIRST-1", got)
+			}
+			if logged := strings.Contains(got, "SECOND-2"); logged != tt.wantSecond {
+				t.Errorf("second fallback logged = %v, want %v; log = %q", logged, tt.wantSecond, got)
+			}
+		})
+	}
 }

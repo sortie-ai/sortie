@@ -88,8 +88,13 @@ type Declaration struct {
 	// session update before each model request of a turn and may write agent
 	// message text of its own before the first one. Agent message text that
 	// arrives before the turn's first usage_update then does not show the turn
-	// reaching the model.
+	// reaching the model. After a token-limit report, text likewise stays the
+	// runtime's own until the next usage_update.
 	UsageUpdateBeforeRequest bool
+
+	// OwnRequest reports whether a session update shows a model request the
+	// runtime makes itself and no source records. Nil when none does.
+	OwnRequest func(update json.RawMessage) bool
 
 	// InitializeMeta is the clientCapabilities._meta object the initialize
 	// request carries when this declaration's Launches matches the launch.
@@ -102,8 +107,9 @@ type Declaration struct {
 
 	// TurnNotification reads a notification of session sessionID whose method
 	// is neither session/update nor session/request_permission, in a turn or
-	// outside one. Nil when the runtime sends none the declaration reads.
-	TurnNotification func(sessionID, method string, params json.RawMessage) TurnSignal
+	// outside one. occupancy is the turn's context report, zero outside a turn.
+	// Nil when the runtime sends none the declaration reads.
+	TurnNotification func(sessionID, method string, params json.RawMessage, occupancy ContextReport) TurnSignal
 
 	// SessionUpdateAmounts reads the amounts the update object of one
 	// session/update of the session carries, whatever its variant, under the
@@ -111,6 +117,11 @@ type Declaration struct {
 	// Nil when the declaration reads its amounts off turn notifications only,
 	// and never set while Live.Spend declares none.
 	SessionUpdateAmounts func(update json.RawMessage) []usage.AmountReading
+
+	// OtherToolCall names a tool call whose protocol kind is other from the
+	// call's title and raw input. It returns the zero ToolCall for a call it
+	// does not recognize. Nil leaves every such call unnamed.
+	OtherToolCall func(title string, rawInput json.RawMessage) agentcore.ToolCall
 }
 
 // Refusal is a provider usage-limit refusal a declaration read off a
@@ -124,19 +135,27 @@ type Refusal struct {
 	// Empty otherwise.
 	Message string
 
-	// Limit is the model scope of the refusal. ResetsAt stays zero: the records
-	// read and the pulled windows supply it.
+	// Limit is the model scope of the refusal and what the runtime shows of
+	// its requests. ResetsAt stays zero: RetryAfter, the records read, and the
+	// pulled windows supply it.
 	Limit domain.UsageLimit
 
 	// WindowReset reports that the reset is read from the exhausted windows of
 	// the turn-end pull.
 	WindowReset bool
+
+	// RetryAfter is the delay the report itself carries; zero when none.
+	RetryAfter time.Duration
 }
 
 // PromptVerdict is what a declaration reads off one session/prompt error.
 type PromptVerdict struct {
 	// Refusal is non-nil when the error is a provider usage-limit refusal.
 	Refusal *Refusal
+
+	// TokenLimit is true when the error is the runtime's report that the
+	// turn ended because a token limit was reached.
+	TokenLimit bool
 
 	// Transient is true when the runtime classifies the error as a transient
 	// provider failure.
@@ -154,9 +173,29 @@ type TurnSignal struct {
 	// request of the turn.
 	Retrying bool
 
+	// TokenLimit is true when the notification reports that the turn ended
+	// because a token limit was reached. TokenLimitMessage carries the
+	// runtime's own text for that report, empty when it kept none.
+	TokenLimit        bool
+	TokenLimitMessage string
+
+	// CompactionFailed is non-nil when the notification ends a compaction.
+	CompactionFailed *bool
+
 	// Amounts are the amounts the notification reports, under the amounts
 	// Live.Spend declares. Nil when it reports none.
 	Amounts []usage.AmountReading
+}
+
+// ContextReport is what the runtime last reported about its context in the
+// turn. It is zero before the first report.
+type ContextReport struct {
+	Used int64
+	Size int64
+
+	// CompactionFailed reports that the turn's newest compaction failed for a
+	// cause other than the context limit.
+	CompactionFailed bool
 }
 
 // Records is what one read of a session's records returned.

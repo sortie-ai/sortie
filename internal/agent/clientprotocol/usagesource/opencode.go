@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/sortie-ai/sortie/internal/agent/agentcore"
 	"github.com/sortie-ai/sortie/internal/agent/jsonrpc"
@@ -63,6 +64,7 @@ func init() {
 			return commandNamesRuntime(target, opencodeExecutableName, opencodePackageNames...)
 		},
 		PromptError: opencodePromptError,
+		OwnRequest:  opencodeOwnRequest,
 	})
 }
 
@@ -75,11 +77,25 @@ func opencodePromptError(e jsonrpc.Error) PromptVerdict {
 	if !ok {
 		return PromptVerdict{}
 	}
+	if name == OpenCodeOutputLimitError {
+		return PromptVerdict{TokenLimit: true}
+	}
 	limit, ok := OpenCodeRefusal(name)
 	if !ok {
 		return PromptVerdict{}
 	}
-	return PromptVerdict{Refusal: &Refusal{Name: name, Limit: limit, WindowReset: OpenCodeConsoleMetered(name)}}
+	refusal := &Refusal{Name: name, Limit: limit, WindowReset: OpenCodeConsoleMetered(name)}
+	var delayMS int64
+	if json.Unmarshal(jsonMember(e.Data, "retryAfterMs"), &delayMS) == nil && delayMS > 0 {
+		refusal.RetryAfter = time.Duration(delayMS) * time.Millisecond
+	}
+	return PromptVerdict{Refusal: refusal}
+}
+
+// opencodeOwnRequest reports whether update announces a compaction, whose
+// summary request none of the runtime's figures covers.
+func opencodeOwnRequest(update json.RawMessage) bool {
+	return jsonMember(jsonMember(update, "_meta"), "opencode/compaction") != nil
 }
 
 // opencodeReadRecords returns the records of the session's export, in message

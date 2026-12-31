@@ -41,7 +41,7 @@ func (p *scriptedProvider) DeleteBranch(context.Context, string, string, string)
 	return p.err
 }
 
-func (p *scriptedProvider) FetchCIStatus(context.Context, string) (domain.CIResult, error) {
+func (p *scriptedProvider) FetchCIStatus(context.Context, string, string, string) (domain.CIResult, error) {
 	p.calls.Add(1)
 	return domain.CIResult{}, p.err
 }
@@ -192,7 +192,7 @@ func TestObserveReadClassification(t *testing.T) {
 		return err
 	}
 	fetchCIStatus := func(ctx context.Context, _ domain.SCMAdapter, ci domain.CIStatusProvider) error {
-		_, err := ci.FetchCIStatus(ctx, "main")
+		_, err := ci.FetchCIStatus(ctx, "acme", "widgets", "main")
 		return err
 	}
 	deleteBranch := func(ctx context.Context, scm domain.SCMAdapter, _ domain.CIStatusProvider) error {

@@ -1,0 +1,1 @@
+Acknowledged incompatible changes to the JSON API description, one per line after this one, each opening with a reason word: deprecated: marks the removal of an optional member deprecated at the latest release, and defect: marks a break that fixes a security or correctness defect in the contract.

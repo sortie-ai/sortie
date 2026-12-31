@@ -141,7 +141,7 @@ func BuildSessionToolRegistry(ctx context.Context, logger *slog.Logger, params S
 		DispatchID: params.DispatchID,
 		Attempt:    params.Attempt,
 		Agent:      params.AgentKind,
-	}, sessionIDFunc, reserveSlot)
+	}, sessionIDFunc, reserveSlot, logger)
 	if err != nil {
 		if store != nil {
 			store.Close() //nolint:errcheck,gosec // There is no recovery path during cleanup.

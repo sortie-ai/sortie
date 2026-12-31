@@ -1,7 +1,7 @@
 {
   "schema_version": 5,
-  "profile_digest": "3ede34acc4acd008dbcf4ca2ce80354155e4c5be8d23fcada0c476da793ad607",
-  "measured_at": "2026-11-03",
+  "profile_digest": "39743adc216c71b659ac444d557b576444244f5a2b839ad04e1bd7b77574168a",
+  "measured_at": "2026-12-28",
   "expectation": {
     "Verdict": "qualified",
     "Conformance": "qualified",
@@ -73,13 +73,12 @@
       "retry_classification non_retryable_refusal: declared outcome_never_produced",
       "retry_classification unknown_outcome: no deterministic inducer on any runtime, so the case carries no obligation",
       "turn_disposition cancellation: induced, and the surface reported no outcome (terminal_written_at_exit_only), so the case keeps its obligation",
-      "turn_disposition limit_reached: declared outcome_folded_into_another",
       "turn_disposition runtime_refusal: declared outcome_never_produced"
     ],
     "Unobserved": null
   },
-  "requested_model": "google/gemini-3.5-flash",
+  "requested_model": "google/gemini-3.6-flash",
   "observed_model": null,
-  "provenance_digest": "996161f76f96a13b26fd76c503bb37c6f514c6065b3d89b32f2830b8ae286ccb",
+  "provenance_digest": "8cd08ec8b14c1dbda8d111e1e838372973e4f9f62b684d250083ea7446bb4be0",
   "evaluator_version": 2
 }

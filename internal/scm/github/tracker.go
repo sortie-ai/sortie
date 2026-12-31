@@ -6,8 +6,8 @@
 // Start with [NewGitHubAdapter] for tracker integration or
 // [NewGitHubCIProvider] for CI status queries.
 //
-// GitHub has no native workflow states, only open and closed, so the
-// adapter derives Sortie states from labels through
+// The adapter does not read GitHub issue statuses. It derives Sortie
+// states from labels through
 // [issuekit.LabelStateModel]. An open issue that carries no configured
 // state label reads no state and is never a candidate; a closed issue
 // reads a terminal state.

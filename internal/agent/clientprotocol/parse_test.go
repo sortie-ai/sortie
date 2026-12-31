@@ -209,7 +209,7 @@ func TestToolCallLifecycleSurvivesMalformedName(t *testing.T) {
 			if !found {
 				t.Fatalf("parseSessionUpdate(%s) found = false, want true", beginRaw)
 			}
-			if got := applySessionUpdate(tracker, beginEvent); got.hasEvent {
+			if got := applySessionUpdate(tracker, beginEvent, nil); got.hasEvent {
 				t.Fatalf("applySessionUpdate(tool_call) = %+v, want hasEvent=false", got)
 			}
 
@@ -218,7 +218,7 @@ func TestToolCallLifecycleSurvivesMalformedName(t *testing.T) {
 			if !found {
 				t.Fatalf("parseSessionUpdate(%s) found = false, want true", updateRaw)
 			}
-			got := applySessionUpdate(tracker, updateEvent)
+			got := applySessionUpdate(tracker, updateEvent, nil)
 			if !got.hasEvent || got.event.Type != domain.EventToolResult {
 				t.Fatalf("applySessionUpdate(tool_call_update) = %+v, want a tool_result event", got)
 			}

@@ -86,6 +86,9 @@ const (
 	WorkPresent
 )
 
+// TokenLimitMessage is the message of a turn that a token limit ended.
+const TokenLimitMessage = "turn token limit reached"
+
 // TurnEvidence is everything the shared decision needs to know about how
 // one turn ended. Adapters populate it from their own wire format; it has
 // no adapter-shaped field, so an adapter that cannot express its situation

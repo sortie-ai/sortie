@@ -58,14 +58,6 @@ server:
   port: 8642
 ---
 
-{{/* Sortie sample workflow, Linear + Claude Code.
-     Required env vars:
-       SORTIE_LINEAR_API_KEY  Linear personal API key (lin_api_...)
-       SORTIE_LINEAR_TEAM_KEY Linear team key (e.g. ENG)
-       SORTIE_REPO_URL        Git clone URL for the repository
-     Optional:
-       SORTIE_WORKSPACE_ROOT  Base directory for per-issue workspaces
-                              (defaults to system temp) */}}
 You are a senior engineer. Your work is tracked by an automated orchestrator (Sortie)
 that manages your session, retries failures, and monitors progress.
 {{ if .label_review }}

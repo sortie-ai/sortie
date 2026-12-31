@@ -529,7 +529,7 @@ func TestTokenUsageByIssue(t *testing.T) {
 		}
 
 		wantTotals := storage.IssueTokenUsage{
-			TotalTokens: 215, UncachedTokens: 145, Sessions: 4, UnmeasuredSessions: 1,
+			TotalTokens: 215, UncachedTokens: 145, Sessions: 4, Runs: 4, UnmeasuredSessions: 1,
 			InputTokens: 110, OutputTokens: 15, CacheReadTokens: 70, CacheWriteTokens: 20,
 			UnpricedSessions: 3,
 		}
@@ -746,6 +746,7 @@ func TestTokenUsageByIssue_QueryTokenBudgetUsage_StoppedInFlightParity(t *testin
 		{totalTokens: 100, cacheReadTokens: 150, agentAdapter: "claude", status: "budget_stopped", measured: true},
 		{totalTokens: 2500, cacheReadTokens: 1400, agentAdapter: "codex", status: "cancelled", measured: true, cost: cost(0.25), costStatus: "partial"},
 		{agentAdapter: "mock", status: "succeeded"},
+		{agentAdapter: "claude", status: "usage_limited", measured: true},
 	}
 	for i, row := range fixture {
 		run := tokenRun(i+1, issueID, row.totalTokens)
@@ -774,12 +775,16 @@ func TestTokenUsageByIssue_QueryTokenBudgetUsage_StoppedInFlightParity(t *testin
 		TotalTokens:        4100,
 		UncachedTokens:     1700,
 		Sessions:           4,
+		Runs:               5,
 		UnmeasuredSessions: 1,
 		StoppedInFlight:    2,
 		RecordedCostUSD:    0.75,
 		PricedSessions:     2,
 		PartialSessions:    1,
 		UnpricedSessions:   1,
+	}
+	if got, err := s.CountRunHistoryByIssue(ctx, issueID); err != nil || got != want.Sessions {
+		t.Errorf("CountRunHistoryByIssue(%s) = %d, %v, want %d, nil", issueID, got, err, want.Sessions)
 	}
 	wantByIssue := want
 	wantByIssue.CacheReadTokens = 2450
@@ -957,6 +962,56 @@ func TestCountWorkerRunsCompletedSince(t *testing.T) {
 	})
 }
 
+func TestRunLiveAt(t *testing.T) {
+	t.Parallel()
+
+	at := mustParseRFC3339(t, "2026-04-01T12:00:00Z")
+
+	tests := []struct {
+		name, status, startedAt, completedAt string
+		want                                 bool
+	}{
+		{name: "spans the time", status: "succeeded", startedAt: "2026-04-01T11:50:00Z", completedAt: "2026-04-01T12:10:00Z", want: true},
+		{name: "ended exactly one minute before", status: "succeeded", startedAt: "2026-04-01T11:50:00Z", completedAt: "2026-04-01T11:59:00Z", want: true},
+		{name: "ended 61 seconds before", status: "succeeded", startedAt: "2026-04-01T11:50:00Z", completedAt: "2026-04-01T11:58:59Z"},
+		{name: "started after", status: "succeeded", startedAt: "2026-04-01T12:00:01Z", completedAt: "2026-04-01T12:10:00Z"},
+		{name: "ci_failed row spanning", status: "ci_failed", startedAt: "2026-04-01T11:50:00Z", completedAt: "2026-04-01T12:10:00Z"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := openTestStore(t)
+			migrateOrFatal(t, s)
+			run := countRun(1, "ISS-LIVE", tt.status, tt.completedAt)
+			run.StartedAt = tt.startedAt
+			appendOrFatal(t, s, run)
+
+			got, err := s.RunLiveAt(context.Background(), "ISS-LIVE", at, time.Minute)
+
+			if err != nil || got != tt.want {
+				t.Errorf("RunLiveAt(run %s to %s, %s, at %v) = %t, %v, want %t, nil", tt.startedAt, tt.completedAt, tt.status, at, got, err, tt.want)
+			}
+		})
+	}
+}
+
+func TestOutdatedCommentCutover(t *testing.T) {
+	t.Parallel()
+
+	s := openTestStore(t)
+	before := time.Now().Truncate(time.Second)
+	migrateOrFatal(t, s)
+	after := time.Now()
+
+	got, err := s.OutdatedCommentCutover(context.Background())
+
+	if err != nil || got.Before(before) || got.After(after) {
+		t.Errorf("OutdatedCommentCutover() = %v, %v, want the upgrade time between %v and %v, nil", got, err, before, after)
+	}
+}
+
 func TestLoadLatestSuccessfulRunsForReactionRecovery_ExcludesNeedsPerson(t *testing.T) {
 	t.Parallel()
 
@@ -1114,7 +1169,7 @@ func TestUsageCompletedBetween(t *testing.T) {
 		run.TokensMeasured, run.EstimatedCostUSD, run.CostStatus, run.CompletedAt = true, new(float64(int(1)<<i)), "estimated", completedAt
 		appendOrFatal(t, s, run)
 	}
-	inWindow := storage.IssueTokenUsage{TotalTokens: 200, UncachedTokens: 200, Sessions: 2, RecordedCostUSD: 6, PricedSessions: 2}
+	inWindow := storage.IssueTokenUsage{TotalTokens: 200, UncachedTokens: 200, Sessions: 2, Runs: 2, RecordedCostUSD: 6, PricedSessions: 2}
 
 	tests := []struct {
 		name         string

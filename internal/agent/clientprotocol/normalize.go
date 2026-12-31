@@ -33,8 +33,9 @@ type normalizedUpdate struct {
 // applySessionUpdate normalizes one decoded session/update variant,
 // mutating tracker for the two variants that begin or end a tool call.
 // tracker is the session's own tool tracker; the pump is its only
-// caller, so no synchronization is needed here.
-func applySessionUpdate(tracker *agentcore.ToolTracker, ev sessionUpdateEvent) normalizedUpdate {
+// caller, so no synchronization is needed here. other names a call of kind
+// other; nil leaves every such call unnamed.
+func applySessionUpdate(tracker *agentcore.ToolTracker, ev sessionUpdateEvent, other func(string, json.RawMessage) agentcore.ToolCall) normalizedUpdate {
 	now := time.Now().UTC()
 
 	switch ev.kind {
@@ -72,7 +73,7 @@ func applySessionUpdate(tracker *agentcore.ToolTracker, ev sessionUpdateEvent) n
 		return normalizedUpdate{}
 
 	case updateToolCall:
-		tracker.Begin(string(ev.toolCallBegin.ToolCallID), toolCallOf(ev.toolCallBegin))
+		tracker.Begin(string(ev.toolCallBegin.ToolCallID), toolCallOf(ev.toolCallBegin, other))
 		return normalizedUpdate{}
 
 	case updateToolCallUpdate:
@@ -158,14 +159,17 @@ func normalizeToolKind(kind *toolKind) string {
 }
 
 // toolCallOf maps a tool_call begin payload to a tool call. The call is named
-// by its normalized ACP kind, except other and switch_mode, which name none.
-// The main argument is the first location's path for a file kind and the
-// title for execute, because the protocol defines no command member.
-func toolCallOf(begin toolCall) agentcore.ToolCall {
+// by its normalized ACP kind, except other and switch_mode, which name none;
+// a call of kind other takes the name other gives it, when other is set and
+// returns one. The main argument is the first location's path for a file kind
+// and the title for execute, because the protocol defines no command member.
+func toolCallOf(begin toolCall, other func(string, json.RawMessage) agentcore.ToolCall) agentcore.ToolCall {
 	kind := normalizeToolKind(begin.Kind)
 	call := agentcore.ToolCall{Name: kind}
 	switch toolKind(kind) {
-	case toolKindOther, toolKindSwitchMode:
+	case toolKindOther:
+		call = namedOtherCall(begin, other)
+	case toolKindSwitchMode:
 		call.Name = ""
 	case toolKindRead:
 		call.Kind = domain.ToolKindRead
@@ -178,6 +182,20 @@ func toolCallOf(begin toolCall) agentcore.ToolCall {
 		call.Argument = begin.Title
 	}
 	return call
+}
+
+func namedOtherCall(begin toolCall, other func(string, json.RawMessage) agentcore.ToolCall) agentcore.ToolCall {
+	if other == nil {
+		return agentcore.ToolCall{}
+	}
+	var rawInput json.RawMessage
+	if begin.RawInput != nil {
+		rawInput = *begin.RawInput
+	}
+	if named := other(begin.Title, rawInput); named.Name != "" {
+		return named
+	}
+	return agentcore.ToolCall{}
 }
 
 func firstLocationPath(locations *[]toolCallLocation) string {

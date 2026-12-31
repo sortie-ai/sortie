@@ -49,3 +49,7 @@ This directory contains architecturally significant decisions for Sortie, docume
 | [0041](0041-reset-a-usage-limit-refusal-at-the-latest-reset-of-its-gating-windows.md) | Reset a Usage-Limit Refusal at the Latest Reset of Its Gating Windows | Accepted |
 | [0042](0042-hand-the-agent-every-unseen-issue-comment-through-one-shared-feed.md) | Hand the Agent Every Unseen Issue Comment Through One Shared Feed | Accepted |
 | [0043](0043-keep-stable-routes-of-the-json-api-backward-compatible-within-v1.md) | Keep Stable Routes of the JSON API Backward Compatible Within `v1` | Accepted |
+| [0044](0044-let-a-dispatch-rule-set-the-model-and-launch-arguments-of-a-protocol-runtime.md) | Let a Dispatch Rule Set the Model and Launch Arguments of a Protocol Runtime | Accepted |
+| [0045](0045-run-one-coordinator-over-one-store-per-trust-boundary.md) | Run One Coordinator Over One Store per Trust Boundary | Accepted |
+| [0046](0046-let-operators-replace-notification-text-with-templates-over-a-versioned-variable-set.md) | Let Operators Replace Notification Text with Templates over a Versioned Variable Set | Accepted |
+| [0047](0047-own-operator-accounts-in-the-store-and-authenticate-them-on-one-listener.md) | Own Operator Accounts in the Store and Authenticate Them on One Listener | Accepted |

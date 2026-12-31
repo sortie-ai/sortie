@@ -447,6 +447,7 @@ func TestValidateConfig(t *testing.T) {
 			ActiveStates:   []string{" backlog", "done"},
 			TerminalStates: []string{"Done"},
 			QueryFilter:    "state=closed",
+			IssueTypes:     []string{"epic"},
 		}
 
 		first := validateConfig(fields)
@@ -459,6 +460,7 @@ func TestValidateConfig(t *testing.T) {
 			"tracker.active_states.untrimmed_element",
 			"tracker.states.overlap",
 			"tracker.query_filter.invalid",
+			"tracker.issue_types.invalid",
 		}
 
 		if len(first) != len(wantChecks) {

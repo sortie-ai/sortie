@@ -399,6 +399,8 @@ func TestCheckDestinations(t *testing.T) {
 		setup     func(l *fakeLookup)
 		wantField string
 		wantKinds []string
+
+		skipLookups bool
 	}{
 		{
 			name: "entries that receive only agent message never reach the lookup",
@@ -453,6 +455,45 @@ func TestCheckDestinations(t *testing.T) {
 			wantField: "notifications[0]",
 			wantKinds: []string{"webhook"},
 		},
+		{
+			name:        "unknown template name names the entry and event",
+			entries:     []config.NotificationBackend{withTemplates(entry("slack", domain.EventSessionFailed), map[string]any{"session.failed": "{{ .nope }}"})},
+			setup:       sendsText("slack"),
+			wantField:   "notifications[0].templates[session.failed]",
+			skipLookups: true,
+		},
+		{
+			name:        "template on an entry that receives only agent message is checked",
+			entries:     []config.NotificationBackend{withTemplates(entry("slack", domain.EventAgentMessage), map[string]any{"agent.message": "{{ .nope }}"})},
+			setup:       sendsText("slack"),
+			wantField:   "notifications[0].templates[agent.message]",
+			skipLookups: true,
+		},
+		{
+			name:        "template on a kind that sends no text is rejected",
+			entries:     []config.NotificationBackend{withTemplates(entry("webhook", domain.EventSessionFailed), map[string]any{"session.failed": "failed"})},
+			wantField:   "notifications[0].templates",
+			skipLookups: true,
+		},
+		{
+			name:    "construction fails before the entry's templates are compiled",
+			entries: []config.NotificationBackend{withTemplates(entry("slack", domain.EventSessionFailed), map[string]any{"session.failed": "{{ .nope }}"})},
+			setup: func(l *fakeLookup) {
+				sendsText("slack")(l)
+				l.constructErr["slack"] = errors.New("empty webhook url")
+			},
+			wantField:   "notifications[0]",
+			skipLookups: true,
+		},
+		{
+			name:    "tracker comment template compiles without a lookup",
+			entries: []config.NotificationBackend{withTemplates(entry(domain.TrackerCommentKind, domain.EventSessionFailed), map[string]any{"session.failed": "{{ .issue }} failed"})},
+		},
+		{
+			name:      "tracker comment template cannot name the operator view",
+			entries:   []config.NotificationBackend{withTemplates(entry(domain.TrackerCommentKind, domain.EventSessionFailed), map[string]any{"session.failed": "{{ .run.agent }} failed"})},
+			wantField: "notifications[0].templates[session.failed]",
+		},
 	}
 
 	for _, tt := range tests {
@@ -464,7 +505,7 @@ func TestCheckDestinations(t *testing.T) {
 				tt.setup(lookup)
 			}
 
-			err := route.CheckDestinations(tt.entries, lookup.lookup)
+			err := route.CheckDestinations(tt.entries, lookup)
 
 			if tt.wantField == "" {
 				if err != nil {
@@ -479,13 +520,62 @@ func TestCheckDestinations(t *testing.T) {
 					t.Errorf("ConfigError.Field = %q, want %q", ce.Field, tt.wantField)
 				}
 			}
-			if got := lookup.looked(); !slices.Equal(got, tt.wantKinds) {
+			if got := lookup.looked(); !tt.skipLookups && !slices.Equal(got, tt.wantKinds) {
 				t.Errorf("CheckDestinations() looked up %v, want %v", got, tt.wantKinds)
 			}
 			for kind, notifier := range lookup.notifiers {
 				if got := notifier.notifications(); len(got) != 0 {
 					t.Errorf("CheckDestinations() sent %d notifications through %s, want none", len(got), kind)
 				}
+			}
+		})
+	}
+}
+
+func TestTemplateAdvisories(t *testing.T) {
+	t.Parallel()
+
+	stopped := func(template string) []config.NotificationBackend {
+		return []config.NotificationBackend{withTemplates(entry("slack", domain.EventSessionStopped), map[string]any{"session.stopped": template})}
+	}
+	tests := []struct {
+		name    string
+		entries []config.NotificationBackend
+		want    []string
+	}{
+		{
+			name:    "stopped template without the agent statement",
+			entries: stopped("stopped {{ .issue }}"),
+			want:    []string{"notifications[0].templates[session.stopped].agent_text"},
+		},
+		{
+			name:    "stopped template that prints the agent statement",
+			entries: stopped("{{ .agent_text }}"),
+		},
+		{
+			name:    "entry that fails to compile yields none",
+			entries: stopped("{{ .nope }}"),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			lookup := newFakeLookup("slack")
+			sendsText("slack")(lookup)
+
+			got := route.TemplateAdvisories(tt.entries, lookup)
+
+			checks := make([]string, len(got))
+			for i, advisory := range got {
+				checks[i] = advisory.Check
+				if setting := attrString(advisory, "setting"); setting != strings.TrimSuffix(advisory.Check, ".agent_text") {
+					t.Errorf("TemplateAdvisories()[%d] setting = %q, want the template field", i, setting)
+				}
+			}
+			if !slices.Equal(checks, tt.want) {
+				t.Errorf("TemplateAdvisories() checks = %v, want %v", checks, tt.want)
 			}
 		})
 	}

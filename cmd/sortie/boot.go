@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/sortie-ai/sortie/internal/auth"
 	"github.com/sortie-ai/sortie/internal/blockers"
 	"github.com/sortie-ai/sortie/internal/config"
 	"github.com/sortie-ai/sortie/internal/domain"
@@ -28,16 +29,23 @@ const (
 
 // workflowValidate is the shared promotion-validation hook every
 // [workflow.Manager] the program constructs wires through
-// [workflow.WithValidateFunc]. It adds the notification destination check
-// to the orchestrator's own rules, so a reload whose destinations cannot
-// be constructed is rejected and the previous configuration stays in
-// force.
+// [workflow.WithValidateFunc]. It adds the server authentication and TLS keys
+// and the notification destination check to the orchestrator's own rules, so a
+// reload with a wrong key, a destination that cannot be constructed, or a template
+// that fails the template check is rejected and the previous configuration
+// stays in force.
 var workflowValidate workflow.ValidateFunc = func(cfg config.ServiceConfig) error {
 	trackerMeta, _ := registry.Trackers.Meta(cfg.Tracker.Kind)
 	if err := orchestrator.ValidateConfigForPromotion(cfg, trackerMeta); err != nil {
 		return err
 	}
-	return route.CheckDestinations(cfg.Notifications.Backends, registry.Notifiers.Get)
+	if _, err := resolveServerAuth(cfg.ExtensionSection("server")); err != nil {
+		return err
+	}
+	if _, err := resolveServerTLS(cfg.ExtensionSection("server")); err != nil {
+		return err
+	}
+	return route.CheckDestinations(cfg.Notifications.Backends, registry.Notifiers)
 }
 
 // workflowAdvisories is the shared advisory hook every [workflow.Manager]
@@ -46,13 +54,21 @@ var workflowValidate workflow.ValidateFunc = func(cfg config.ServiceConfig) erro
 // that forwards none, a rule that changes the model but keeps an inherited
 // effort level, or a stage chain needing more runs than agent.max_sessions
 // allows draws the same advisory on every load path. It also reports each
-// deprecated notification setting the workflow relies on.
+// deprecated notification setting the workflow relies on and each
+// notification template that omits the agent's statement.
 var workflowAdvisories workflow.AdvisoryFunc = func(cfg config.ServiceConfig) []config.Advisory {
 	advisories := orchestrator.AgentKindDeprecations(cfg, registry.Agents.Meta)
 	advisories = append(advisories, orchestrator.AgentKindEffortAdvisories(cfg, registry.Agents.Meta)...)
 	advisories = append(advisories, orchestrator.DispatchRuleEffortAdvisories(cfg)...)
 	advisories = append(advisories, orchestrator.StageChainAdvisories(cfg)...)
-	return append(advisories, route.Advisories(cfg)...)
+	advisories = append(advisories, route.Advisories(cfg)...)
+	return append(advisories, route.TemplateAdvisories(cfg.Notifications.Backends, registry.Notifiers)...)
+}
+
+// A variable, so that a test can answer for a writer that is no terminal.
+var isTerminal = func(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	return ok && isTerminalFile(f)
 }
 
 type bootParams struct {
@@ -71,6 +87,8 @@ type bootResult struct {
 	blockerResolver orchestrator.BlockerResolver
 	serverPort      int
 	serverHost      string
+	serverAuth      auth.Settings
+	serverTLS       serverTLS
 	serverEnabled   bool
 	portIsImplicit  bool
 	dryRun          bool
@@ -96,6 +114,9 @@ func boot(ctx context.Context, p bootParams) (bootResult, int) {
 	}
 	if len(p.args) > 0 && p.args[0] == "stats" {
 		return bootResult{}, runStats(ctx, p.args[1:], p.stdout, p.stderr)
+	}
+	if len(p.args) > 0 && p.args[0] == "admin" {
+		return bootResult{}, runAdmin(ctx, p.args[1:], p.stdout, p.stderr)
 	}
 	if len(p.args) > 0 && p.args[0] == "mcp-server" {
 		return bootResult{}, runMCPServer(ctx, p.args[1:], p.stdout, p.stderr)
@@ -268,6 +289,16 @@ func boot(ctx context.Context, p bootParams) (bootResult, int) {
 		logger.Error("server host configuration error", slog.Any("error", hostErr))
 		return bootResult{}, 1
 	}
+	serverAuth, authErr := resolveServerAuth(cfg.ExtensionSection("server"))
+	if authErr != nil {
+		logger.Error("server authentication configuration error", slog.Any("error", authErr))
+		return bootResult{}, 1
+	}
+	tlsFiles, tlsErr := resolveServerTLS(cfg.ExtensionSection("server"))
+	if tlsErr != nil {
+		logger.Error("server TLS configuration error", slog.Any("error", tlsErr))
+		return bootResult{}, 1
+	}
 
 	trackerCtor, err := registry.Trackers.Get(cfg.Tracker.Kind)
 	if err != nil {
@@ -317,6 +348,8 @@ func boot(ctx context.Context, p bootParams) (bootResult, int) {
 		blockerResolver: blockerResolver,
 		serverPort:      serverPort,
 		serverHost:      serverHost,
+		serverAuth:      serverAuth,
+		serverTLS:       tlsFiles,
 		serverEnabled:   serverEnabled,
 		portIsImplicit:  !portFlagSet && !hasServerPortExtension(cfg.ExtensionSection("server")),
 		dryRun:          *dryRun,

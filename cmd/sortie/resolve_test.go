@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -12,6 +14,7 @@ import (
 	"testing"
 	"unicode"
 
+	"github.com/sortie-ai/sortie/internal/auth"
 	"github.com/sortie-ai/sortie/internal/config"
 	"github.com/sortie-ai/sortie/internal/logging"
 )
@@ -952,6 +955,114 @@ func TestResolveServerHost(t *testing.T) {
 			}
 			if (gotErr != nil) != tt.wantErr {
 				t.Errorf("resolveServerHost() err = %v, wantErr %v", gotErr, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestResolveServerAuth(t *testing.T) {
+	t.Parallel()
+
+	allowed := func(entries ...any) map[string]any { return map[string]any{"allowed_hosts": entries} }
+	publicURL := func(value any) map[string]any { return map[string]any{"public_url": value} }
+	proxies := func(entries ...any) map[string]any { return map[string]any{"trusted_proxies": entries} }
+	tests := []struct {
+		name      string
+		section   map[string]any
+		wantField string
+		want      auth.Settings
+	}{
+		{name: "data_dir", section: map[string]any{"data_dir": "/var/lib/sortie"}, wantField: "server.data_dir"},
+		{name: "trust_network string", section: map[string]any{"trust_network": "true"}, wantField: "server.trust_network"},
+		{name: "trust_network number", section: map[string]any{"trust_network": 1}, wantField: "server.trust_network"},
+		{name: "allowed_hosts not a list", section: map[string]any{"allowed_hosts": "sortie.example.com"}, wantField: "server.allowed_hosts"},
+		{name: "allowed host not a string", section: allowed("sortie.example.com", 42), wantField: "server.allowed_hosts[1]"},
+		{name: "allowed host with a port", section: allowed("sortie.example.com:443"), wantField: "server.allowed_hosts[0]"},
+		{name: "allowed host with a colon that parses", section: allowed("[::1]"), wantField: "server.allowed_hosts[0]"},
+		{name: "allowed host with a path", section: allowed("sortie.example.com/ui"), wantField: "server.allowed_hosts[0]"},
+		{name: "public_url not a string", section: publicURL(42), wantField: "server.public_url"},
+		{name: "public_url empty", section: publicURL(""), wantField: "server.public_url"},
+		{name: "public_url without a scheme", section: publicURL("sortie.example.com"), wantField: "server.public_url"},
+		{name: "public_url of another scheme", section: publicURL("ftp://sortie.example.com"), wantField: "server.public_url"},
+		{name: "public_url without a host", section: publicURL("https://"), wantField: "server.public_url"},
+		{name: "public_url with a malformed host", section: publicURL("https://sortie..example.com"), wantField: "server.public_url"},
+		{name: "empty allowed_hosts counts as set", section: map[string]any{"allowed_hosts": []any{}}, want: auth.Settings{AllowedHostsSet: true}},
+		{
+			name:    "names of an allowed host and of public_url",
+			section: map[string]any{"trust_network": true, "allowed_hosts": []any{"proxy.example.com"}, "public_url": "https://sortie.example.com/ui"},
+			want:    auth.Settings{TrustNetwork: true, Hosts: []string{"proxy.example.com", "sortie.example.com"}, AllowedHostsSet: true, PublicURL: "https://sortie.example.com"},
+		},
+		{name: "public_url of an address with a port", section: publicURL("http://192.0.2.10:8080"), want: auth.Settings{PublicURL: "http://192.0.2.10:8080"}},
+		{name: "trusted_proxies not a list", section: map[string]any{"trusted_proxies": "10.0.0.1"}, wantField: "server.trusted_proxies"},
+		{name: "trusted proxy not a string", section: proxies("10.0.0.1", 42), wantField: "server.trusted_proxies[1]"},
+		{name: "trusted proxy host name", section: proxies("proxy.example.com"), wantField: "server.trusted_proxies[0]"},
+		{name: "trusted proxy with a port", section: proxies("10.0.0.1:443"), wantField: "server.trusted_proxies[0]"},
+		{name: "trusted proxy range with a zone", section: proxies("fe80::%eth0/64"), wantField: "server.trusted_proxies[0]"},
+		{name: "trusted proxy empty", section: proxies(""), wantField: "server.trusted_proxies[0]"},
+		{name: "allow_insecure_transport string", section: map[string]any{"allow_insecure_transport": "true"}, wantField: "server.allow_insecure_transport"},
+		{
+			name:    "mapped address and host bits",
+			section: proxies("::ffff:192.0.2.1", "10.0.0.5/8"),
+			want:    auth.Settings{TrustedProxies: []netip.Prefix{netip.MustParsePrefix("192.0.2.1/32"), netip.MustParsePrefix("10.0.0.0/8")}},
+		},
+		{
+			name:    "mapped range",
+			section: proxies("::ffff:10.0.0.0/104"),
+			want:    auth.Settings{TrustedProxies: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := resolveServerAuth(tt.section)
+
+			if tt.wantField != "" {
+				var configErr *config.ConfigError
+				if !errors.As(err, &configErr) || configErr.Field != tt.wantField {
+					t.Fatalf("resolveServerAuth(%v) = %+v, %v, want *config.ConfigError on %q", tt.section, got, err, tt.wantField)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolveServerAuth(%v) unexpected error: %v", tt.section, err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("resolveServerAuth(%v) = %+v, want %+v", tt.section, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestResolveServerTLS(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		tls       any
+		wantField string
+	}{
+		{name: "not a map", tls: "on", wantField: "server.tls"},
+		{name: "certificate without a key", tls: map[string]any{"cert_file": "c.pem"}, wantField: "server.tls.key_file"},
+		{name: "key without a certificate", tls: map[string]any{"key_file": "k.pem"}, wantField: "server.tls.cert_file"},
+		{name: "path not a string", tls: map[string]any{"cert_file": 42, "key_file": "k.pem"}, wantField: "server.tls.cert_file"},
+		{name: "empty paths", tls: map[string]any{"cert_file": "", "key_file": ""}, wantField: "server.tls.cert_file"},
+		{name: "empty map", tls: map[string]any{}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := resolveServerTLS(map[string]any{"tls": tt.tls})
+
+			var field string
+			if configErr, ok := errors.AsType[*config.ConfigError](err); ok {
+				field = configErr.Field
+			}
+			if got != (serverTLS{}) || field != tt.wantField || (err == nil) != (tt.wantField == "") {
+				t.Errorf("resolveServerTLS(tls: %v) = %+v, %v, want no files and an error on %q", tt.tls, got, err, tt.wantField)
 			}
 		})
 	}

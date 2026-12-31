@@ -20,6 +20,10 @@ type RetiredAgent struct {
 	// access, no process launch, and no mutation of in.Settings. It
 	// returns a conversion or a fault, never both.
 	Convert func(in AgentConversionInput) (AgentConversion, *AgentConversionFault)
+
+	// ReplacedBy maps a settings key Convert never carries to the
+	// configuration key an operator sets in its place. Nil maps none.
+	ReplacedBy map[string]string
 }
 
 // AgentConversionInput is what [RetiredAgent.Convert] reads.
@@ -38,8 +42,10 @@ type AgentConversionInput struct {
 
 // AgentConversion is what [RetiredAgent.Convert] returns on success.
 type AgentConversion struct {
-	// Command is non-zero: what the replacement kind's sessions launch
-	// in the input's launch mode when the conversion governs them.
+	// Command is non-zero: the replacement runtime's protocol invocation
+	// alone, in the input's launch mode. It depends only on the input's
+	// Command and Remote, never on Settings, because a dispatch rule holds
+	// no command. A switch the settings convert into belongs in Settings.
 	Command domain.AgentCommand
 
 	// Args lists the arguments the conversion added to the command, in

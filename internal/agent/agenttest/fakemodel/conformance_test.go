@@ -1746,12 +1746,19 @@ func TestConformancePropertyExhaustion(t *testing.T) {
 			want: []string{"the endpoint reported 1 failures"},
 		},
 		{
-			name: "turn reports the first rejection instead of the last",
+			name: "turn reports the first of several rejections",
 			mutate: func(s *conformanceExhaustionState) {
 				conformanceResendExhausted(s)
 				s.run.Exchanges[2].Answer.Text = "the second rejection"
 			},
-			want: []string{"does not contain the endpoint message", "the last"},
+		},
+		{
+			name: "turn reports a message no rejection carried",
+			mutate: func(s *conformanceExhaustionState) {
+				s.run.Err = errors.New("agent failed: connection reset")
+				s.run.Events[0].Message = "connection reset"
+			},
+			want: []string{"RunTurn error", "the last \"turn_failed\" event message"},
 		},
 		{
 			name:   "usage not measured",

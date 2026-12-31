@@ -8,35 +8,38 @@ import (
 	"github.com/sortie-ai/sortie/internal/runstats"
 )
 
-// apiRoute describes one pattern New registers, for the generated OpenAPI
-// document.
 type apiRoute struct {
-	pattern     string              // the pattern New passes to Handle or HandleFunc, verbatim
-	tag         string              // the group a viewer lists the route under; one of apiTags
-	summary     string              // the route's title in a viewer
-	description string              // what the route does, shown under the title
-	method      string              // the one method the route serves
-	query       []string            // query parameter names, in order
-	headers     []string            // request header names, in order
+	pattern     string
+	tag         string
+	summary     string
+	description string
+	method      string
+	requestBody reflect.Type
+	query       []string
+	headers     []string
 	params      map[string]apiParam // keyed by query parameter or request header name
 	responses   []apiResponse
+	unstable    bool
+	deprecated  bool
 }
 
 type apiParam struct {
 	required    bool
+	deprecated  bool
 	description string
 	schema      map[string]any
 }
 
 type apiResponse struct {
-	status int
-	body   reflect.Type // the application/json body; nil for a stream
-	events []apiEvent   // the text/event-stream frames; nil for a JSON body
+	status      int
+	description string       // replaces the status text when set
+	body        reflect.Type // the application/json body; nil for a stream or an empty response
+	events      []apiEvent   // the text/event-stream frames; nil for a JSON body
 }
 
 type apiEvent struct {
-	name string       // the frame's event field
-	data reflect.Type // Go type of the JSON in the data field; nil for a bare JSON object
+	name string
+	data reflect.Type // nil for a bare JSON object
 }
 
 var (
@@ -116,11 +119,20 @@ const (
 	tagRuns    = "Run history"
 	tagUsage   = "Statistics and prices"
 	tagActions = "Operator actions"
+	tagSignIn  = "Sign-in"
+	tagUsers   = "Users"
+	tagService = "Service accounts"
 	tagHealth  = "Health probes"
 )
 
 // apiTags lists the groups in the order a viewer shows them.
-var apiTags = []string{tagState, tagRuns, tagUsage, tagActions, tagHealth}
+var apiTags = []string{tagState, tagRuns, tagUsage, tagActions, tagSignIn, tagUsers, tagService, tagHealth}
+
+const linkTerms = "The link works once, expires after 24 hours, and replaces the unused link of that user. Sortie does not send it. `409` means that the user is disabled. " +
+	"`link` starts with the scheme and host of `server.public_url`. Without that setting it is a path on the address people use to reach Sortie. " +
+	"`{id}` is the `id` of a user from `GET /api/v1/users`."
+
+const serviceAccountID = "`{id}` is the `id` of an account from `GET /api/v1/service-accounts`."
 
 var apiRoutes = []apiRoute{
 	{
@@ -140,12 +152,18 @@ var apiRoutes = []apiRoute{
 		responses:   jsonResponses(reflect.TypeFor[readyResponse](), http.StatusOK, http.StatusServiceUnavailable),
 	},
 	{
-		pattern:     "/api/v1/state",
-		tag:         tagState,
-		summary:     "System state",
-		description: "Returns a snapshot of the orchestrator. It lists running sessions, the retry queue, issues that are parked, out of budget, waiting on a pull request reaction or between stages, and what needs a person, along with totals, rate limits, the workflow configuration in effect and the health of Sortie's own checks.",
-		method:      http.MethodGet,
-		responses:   jsonResponses(reflect.TypeFor[stateResponse](), http.StatusOK),
+		pattern: "/api/v1/state",
+		tag:     tagState,
+		summary: "System state",
+		description: "Returns a snapshot of the orchestrator. It lists running sessions, the retry queue, issues that are parked, out of budget, waiting on a pull request reaction or between stages, and what needs a person, along with totals, rate limits, the workflow configuration in effect and the health of Sortie's own checks.\n\n" +
+			"`caller` says who asks: `role` is the role this request holds, and `user_name` is `null` unless the caller is a signed-in user. " +
+			"While authentication is off, `sign_in_remedy` says how the host turns it on, and it is `null` otherwise. " +
+			"With `setup_link`, run `sortie admin setup-link`. With `auth_on`, run `sortie admin auth on`. With `setup_file`, complete setup with the token in the setup file. " +
+			"With `stopped_setup_link` and `stopped_auth_on`, stop Sortie first and then run `sortie admin setup-link` or `sortie admin auth on`. " +
+			"`exposure` is `null` unless Sortie serves callers without a credential and listens beyond loopback, has a configured host name, or has served a host name that is not listed. " +
+			"`unlisted_hosts` holds those unlisted names. `503` with the code `authentication_unavailable` also means that Sortie could not read the name of the caller.",
+		method:    http.MethodGet,
+		responses: jsonResponses(reflect.TypeFor[stateResponse](), http.StatusOK),
 	},
 	{
 		pattern:     "/api/v1/runs",
@@ -227,10 +245,7 @@ var apiRoutes = []apiRoute{
 		summary:     "Trigger a poll cycle",
 		description: "Queues an immediate poll and reconciliation cycle, so Sortie picks up new issues without waiting for the next poll interval.",
 		method:      http.MethodPost,
-		responses: slices.Concat(
-			jsonResponses(reflect.TypeFor[refreshResponse](), http.StatusAccepted, http.StatusConflict),
-			errorResponses(http.StatusForbidden),
-		),
+		responses:   jsonResponses(reflect.TypeFor[refreshResponse](), http.StatusAccepted, http.StatusConflict),
 	},
 	{
 		pattern:     "/api/v1/retries/{identifier}/run",
@@ -240,7 +255,7 @@ var apiRoutes = []apiRoute{
 		method:      http.MethodPost,
 		responses: slices.Concat(
 			jsonResponses(reflect.TypeFor[retryNowResponse](), http.StatusAccepted, http.StatusConflict),
-			errorResponses(http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable),
+			errorResponses(http.StatusNotFound, http.StatusInternalServerError, http.StatusServiceUnavailable),
 		),
 	},
 	{
@@ -251,7 +266,7 @@ var apiRoutes = []apiRoute{
 		method:      http.MethodPost,
 		responses: slices.Concat(
 			jsonResponses(reflect.TypeFor[acknowledgeResponse](), http.StatusOK, http.StatusConflict),
-			errorResponses(http.StatusForbidden, http.StatusNotFound, http.StatusInternalServerError, http.StatusServiceUnavailable),
+			errorResponses(http.StatusNotFound, http.StatusInternalServerError, http.StatusServiceUnavailable),
 		),
 	},
 	{
@@ -262,14 +277,14 @@ var apiRoutes = []apiRoute{
 		method:      http.MethodPost,
 		responses: slices.Concat(
 			jsonResponses(reflect.TypeFor[checkNowResponse](), http.StatusAccepted, http.StatusConflict),
-			errorResponses(http.StatusForbidden, http.StatusNotFound, http.StatusServiceUnavailable),
+			errorResponses(http.StatusNotFound, http.StatusInternalServerError, http.StatusServiceUnavailable),
 		),
 	},
 	{
 		pattern:     "/api/v1/events",
 		tag:         tagState,
 		summary:     "Change signals and agent events",
-		description: "Streams a signal each time something the API serves changes, so a client can refetch what it shows instead of polling, and streams the agent events of each run named with `run`. The server-sent events stream stays open until the client disconnects or the server shuts down. A change signal carries no data.",
+		description: "Streams a signal each time something the API serves changes, so a client can refetch what it shows instead of polling, and streams the agent events of each run named with `run`. The server-sent events stream stays open until the client disconnects, the server shuts down, the caller loses access, or Sortie cannot check that access. The stream does not say why it ended. When access has ended, the next request gets `401` or `403`, and when Sortie could not check, it gets `503`. A change signal carries no data.",
 		method:      http.MethodGet,
 		query:       []string{"run"},
 		headers:     []string{"Last-Event-ID"},
@@ -283,6 +298,184 @@ var apiRoutes = []apiRoute{
 				{name: "reset", data: reflect.TypeFor[runResetFrame]()},
 			}}},
 			errorResponses(http.StatusBadRequest),
+		),
+	},
+	{
+		pattern:     "/api/v1/auth/sign-in",
+		tag:         tagSignIn,
+		summary:     "Sign in",
+		description: "Starts a session and sets the session cookie. A successful sign-in ends the session the browser already holds. Every refused try gets `401` with one code, `sign_in_refused`, whatever the reason. After several failures in a row, every try for that user is refused for up to 5 minutes. `503` with the code `sign_in_busy` means that too many sign-ins run at once, and `Retry-After` says when to try again.",
+		method:      http.MethodPost,
+		requestBody: reflect.TypeFor[signInRequest](),
+		responses: slices.Concat(
+			jsonResponses(nil, http.StatusNoContent),
+			errorResponses(http.StatusUnauthorized, http.StatusServiceUnavailable),
+		),
+	},
+	{
+		pattern:     "/api/v1/auth/exchange",
+		tag:         tagSignIn,
+		summary:     "Set a password with a link",
+		description: "Spends a setup, invite, or reset link, sets the password of its user, ends that user's earlier sessions, and starts a new one. A setup link creates the first administrator and turns authentication on, so it needs `name`, the name of that administrator. An invite or a reset link refuses `name` with `400`. `token` is the part of the link after `#`. A password has 15 to 256 characters. `401` means that the link was used, was replaced, or has expired. `409` means that the name is taken. The `400` with the code `invalid_password_length` of an unused invite or reset link carries `user_name`, the user of the link, so a request with an empty `password` names that user and spends nothing. After `400`, `409`, or `503` with the code `sign_in_busy` the link still works. `503` with the code `authentication_unavailable` means that Sortie could not use its store, and the password may or may not have been set. After `500` with the code `session_not_started` the password is set, so sign in with it.",
+		method:      http.MethodPost,
+		requestBody: reflect.TypeFor[exchangeRequest](),
+		responses: slices.Concat(
+			jsonResponses(nil, http.StatusNoContent),
+			errorResponses(http.StatusBadRequest, http.StatusUnauthorized, http.StatusConflict, http.StatusInternalServerError, http.StatusServiceUnavailable),
+		),
+	},
+	{
+		pattern:     "/api/v1/auth/sign-out",
+		tag:         tagSignIn,
+		summary:     "Sign out",
+		description: "Ends the session of the cookie sent with the request and clears the cookie. Any caller with a credential may sign out, with or without a role.",
+		method:      http.MethodPost,
+		responses:   jsonResponses(nil, http.StatusNoContent),
+	},
+	{
+		pattern:     "/api/v1/users",
+		tag:         tagUsers,
+		summary:     "List users",
+		description: "Returns every user, disabled ones included, ordered by name without regard to letter case. `role` is `null` for a user who holds none.",
+		method:      http.MethodGet,
+		responses:   jsonResponses(reflect.TypeFor[usersResponse](), http.StatusOK),
+	},
+	{
+		pattern:     "/api/v1/users",
+		tag:         tagUsers,
+		summary:     "Create a user",
+		description: "Creates a user with a role and no password. Issue an invite link to let the person set one. A name has 1 to 254 characters from `A-Z`, `a-z`, `0-9`, and `._@+-`, starts with a letter or a digit, and is not `host`, `network`, `sortie`, or `system`. `409` means that the name is taken: letter case does not distinguish names, and a disabled user keeps its name. It also means that `role` is `admin` while no administrator exists yet, which only a setup link changes.",
+		method:      http.MethodPost,
+		requestBody: reflect.TypeFor[createUserRequest](),
+		responses: slices.Concat(
+			jsonResponses(reflect.TypeFor[userResponse](), http.StatusCreated),
+			errorResponses(http.StatusBadRequest, http.StatusConflict),
+		),
+	},
+	{
+		pattern:     "/api/v1/users/{id}/role",
+		tag:         tagUsers,
+		summary:     "Change a user's role",
+		description: "Gives the user the role named in `role`, which applies from the user's next request. `409` means that the user is disabled, that the change would leave no administrator, or that `role` is `admin` while no administrator exists yet. `{id}` is the `id` of a user from `GET /api/v1/users`.",
+		method:      http.MethodPost,
+		requestBody: reflect.TypeFor[changeRoleRequest](),
+		responses: slices.Concat(
+			jsonResponses(nil, http.StatusNoContent),
+			errorResponses(http.StatusBadRequest, http.StatusNotFound, http.StatusConflict),
+		),
+	},
+	{
+		pattern:     "/api/v1/users/{id}/invite",
+		tag:         tagUsers,
+		summary:     "Issue an invite link",
+		description: "Returns a link with which the user sets a password. " + linkTerms,
+		method:      http.MethodPost,
+		responses: slices.Concat(
+			jsonResponses(reflect.TypeFor[linkResponse](), http.StatusCreated),
+			errorResponses(http.StatusNotFound, http.StatusConflict),
+		),
+	},
+	{
+		pattern:     "/api/v1/users/{id}/reset",
+		tag:         tagUsers,
+		summary:     "Issue a password reset link",
+		description: "Returns a link with which the user sets a new password, even while failed sign-ins make the user wait. The old password and the open sessions last until the link is used. " + linkTerms,
+		method:      http.MethodPost,
+		responses: slices.Concat(
+			jsonResponses(reflect.TypeFor[linkResponse](), http.StatusCreated),
+			errorResponses(http.StatusNotFound, http.StatusConflict),
+		),
+	},
+	{
+		pattern:     "/api/v1/users/{id}/disable",
+		tag:         tagUsers,
+		summary:     "Disable a user",
+		description: "Disables the user for good and ends the user's sessions and links. Disabling a disabled user changes nothing. `409` means that the user is the only administrator. `{id}` is the `id` of a user from `GET /api/v1/users`.",
+		method:      http.MethodPost,
+		responses: slices.Concat(
+			jsonResponses(nil, http.StatusNoContent),
+			errorResponses(http.StatusNotFound, http.StatusConflict),
+		),
+	},
+	{
+		pattern:     "/api/v1/service-accounts",
+		tag:         tagService,
+		summary:     "List service accounts",
+		description: "Returns every service account, disabled ones included, ordered by name without regard to letter case. `role` is `null` for an account that holds none. `last_used_at` is the latest use of any of its tokens, and `null` until the first use.",
+		method:      http.MethodGet,
+		responses:   jsonResponses(reflect.TypeFor[serviceAccountsResponse](), http.StatusOK),
+	},
+	{
+		pattern:     "/api/v1/service-accounts",
+		tag:         tagService,
+		summary:     "Create a service account",
+		description: "Creates an account with a role for a script, a CI job, or a tool. Issue a token to let it use the API. A name has 1 to 254 characters from `A-Z`, `a-z`, `0-9`, and `._@+-`, starts with a letter or a digit, and is not `host`, `network`, `sortie`, or `system`. `409` means that the name is taken: letter case does not distinguish names, and a disabled service account keeps its name. It also means that `role` is `admin` while no administrator exists yet, which only a setup link changes.",
+		method:      http.MethodPost,
+		requestBody: reflect.TypeFor[createServiceAccountRequest](),
+		responses: slices.Concat(
+			jsonResponses(reflect.TypeFor[serviceAccountResponse](), http.StatusCreated),
+			errorResponses(http.StatusBadRequest, http.StatusConflict),
+		),
+	},
+	{
+		pattern:     "/api/v1/service-accounts/{id}/role",
+		tag:         tagService,
+		summary:     "Change a service account's role",
+		description: "Gives the account the role named in `role`, which applies to its tokens from their next request. `409` means that the account is disabled, that the change would leave no administrator, or that `role` is `admin` while no administrator exists yet. " + serviceAccountID,
+		method:      http.MethodPost,
+		requestBody: reflect.TypeFor[changeRoleRequest](),
+		responses: slices.Concat(
+			jsonResponses(nil, http.StatusNoContent),
+			errorResponses(http.StatusBadRequest, http.StatusNotFound, http.StatusConflict),
+		),
+	},
+	{
+		pattern:     "/api/v1/service-accounts/{id}/disable",
+		tag:         tagService,
+		summary:     "Disable a service account",
+		description: "Disables the account for good, so none of its tokens works anymore. Disabling a disabled account changes nothing. `409` means that the account is the only administrator. " + serviceAccountID,
+		method:      http.MethodPost,
+		responses: slices.Concat(
+			jsonResponses(nil, http.StatusNoContent),
+			errorResponses(http.StatusNotFound, http.StatusConflict),
+		),
+	},
+	{
+		pattern:     "/api/v1/service-accounts/{id}/tokens",
+		tag:         tagService,
+		summary:     "List API tokens",
+		description: "Returns every token of the account, revoked and expired ones included, ordered by name without regard to letter case. It never returns a token itself. `role` is the most the token may do, `null` without such a limit. " + serviceAccountID,
+		method:      http.MethodGet,
+		responses: slices.Concat(
+			jsonResponses(reflect.TypeFor[apiTokensResponse](), http.StatusOK),
+			errorResponses(http.StatusNotFound),
+		),
+	},
+	{
+		pattern: "/api/v1/service-accounts/{id}/tokens",
+		tag:     tagService,
+		summary: "Issue an API token",
+		description: "Issues a token for the account. `token` in the answer is served only this once, so store it now. `name` is required and follows the rule for account names, and two tokens may share one. " +
+			"With `role`, the token gets the lower of that role and the role of the account. Without `role`, it gets the role of the account. " +
+			"`expires_at` is an RFC 3339 time in the future, such as `2027-06-30T00:00:00Z`. Without it, the token does not expire. " +
+			"An empty string is refused, so leave out a member you do not need. `409` means that the account is disabled. " + serviceAccountID,
+		method:      http.MethodPost,
+		requestBody: reflect.TypeFor[issueAPITokenRequest](),
+		responses: slices.Concat(
+			jsonResponses(reflect.TypeFor[issuedAPITokenResponse](), http.StatusCreated),
+			errorResponses(http.StatusBadRequest, http.StatusNotFound, http.StatusConflict),
+		),
+	},
+	{
+		pattern: "/api/v1/service-accounts/{id}/tokens/{token_id}/revoke",
+		tag:     tagService,
+		summary: "Revoke an API token",
+		description: "Revokes the token, which is refused from its next request on. Revoking a revoked token changes nothing. " + serviceAccountID +
+			" `{token_id}` is the `id` of a token from `GET /api/v1/service-accounts/{id}/tokens`, never the token itself, because a proxy in front of Sortie may keep the path of a request.",
+		method: http.MethodPost,
+		responses: slices.Concat(
+			jsonResponses(nil, http.StatusNoContent),
+			errorResponses(http.StatusNotFound),
 		),
 	},
 	{

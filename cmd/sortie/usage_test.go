@@ -77,6 +77,7 @@ func TestInterceptShortFlags(t *testing.T) {
 		{name: "-V after other flags", args: []string{"--dry-run", "-V"}, wantAction: "version"},
 		{name: "validate before -h", args: []string{"validate", "-h"}, wantAction: ""},
 		{name: "mcp-server before -h", args: []string{"mcp-server", "-h"}, wantAction: ""},
+		{name: "admin before -h", args: []string{"admin", "-h"}, wantAction: ""},
 		{name: "-- before -h", args: []string{"--", "-h"}, wantAction: ""},
 		{name: "positional arg only", args: []string{"WORKFLOW.md"}, wantAction: ""},
 		{name: "empty args", args: []string{}, wantAction: ""},

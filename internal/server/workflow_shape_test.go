@@ -175,6 +175,7 @@ func newShapeHarness(t *testing.T, frontMatter string) *shapeHarness {
 	orch := orchestrator.NewOrchestrator(params)
 
 	srv := New(Params{
+		Auth: legacyChain(),
 		SnapshotFn: func() orchestrator.RuntimeSnapshotResult {
 			return orchestrator.RuntimeSnapshotResult{Rates: mgr.Rates()}
 		},
@@ -182,7 +183,7 @@ func newShapeHarness(t *testing.T, frontMatter string) *shapeHarness {
 		Logger:          logger,
 		WorkflowShapeFn: orch.WorkflowShape,
 	})
-	ts := httptest.NewServer(srv.Mux())
+	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 
 	return &shapeHarness{url: ts.URL, path: path, mgr: mgr}

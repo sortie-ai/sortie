@@ -153,6 +153,9 @@ func TestFor(t *testing.T) {
 
 		{"parked by the agent", parked("agent_blocked"), "Parked: the agent needs a person", ""},
 		{"parked without evidence of work", parked("handoff_absence"), "Parked: no evidence of work", ""},
+		{"parked at a token limit", parked("turn_token_limit"), "Parked: model token limit reached", "Parked: a run stopped because its prompt, its conversation, or an answer reached a token limit of the model. Parking label: `sortie-parked` (not yet seen on the issue)."},
+		{"parked for a reason without words", parked("unlisted_reason"), fallback, fallback},
+		{"reaction waiting under a park", waiting("parked", reaction("ci", nil)), "Waiting on CI for #7", "Waiting on CI for PR #7; the issue is parked; next check in 40s."},
 
 		{"escalated CI", escalated(reaction("ci", nil)), "CI escalated on #7", ""},
 		{"escalated other reaction", escalated(reaction("review", nil)), "Review comments escalated on #7", ""},
@@ -238,6 +241,9 @@ func TestFor(t *testing.T) {
 			}
 			if tt.long != "" && got.Long != tt.long {
 				t.Errorf("For(%s).Long = %q, want %q", tt.name, got.Long, tt.long)
+			}
+			if tt.short == fallback {
+				return
 			}
 			if got.Short == fallback || got.Long == fallback {
 				t.Errorf("For(%s) = %+v, want no fallback text", tt.name, got)

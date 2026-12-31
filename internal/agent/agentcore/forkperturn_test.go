@@ -1561,26 +1561,31 @@ func TestForkPerTurnSession_FirstEventTimeout(t *testing.T) {
 	const ms = time.Millisecond
 	tests := []struct {
 		name        string
+		timeout     time.Duration
 		steps       []timedLine
 		wantTimeout bool
 	}{
-		{"no line", []timedLine{{time.Hour, ""}}, true},
-		{"rejected line restarts the wait", []timedLine{{300 * ms, "bad"}, {350 * ms, "good"}, {700 * ms, ""}}, false},
-		{"accepted line ends the wait", []timedLine{{100 * ms, "good"}, {900 * ms, ""}}, false},
+		{"no line", 500 * ms, []timedLine{{time.Hour, ""}}, true},
+		{"rejected line restarts the wait", time.Hour, []timedLine{{0, "bad"}, {waittest.HangGuard, ""}}, true},
+		{"accepted line ends the wait", time.Hour, []timedLine{{0, "good"}, {0, "bad"}, {200 * ms, ""}}, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
+			var sess *ForkPerTurnSession
 			hooks := noopHooks()
-			hooks.FirstEventTimeout = 500 * ms
+			hooks.FirstEventTimeout = tt.timeout
 			hooks.ParseLine = func(line []byte, _ func(domain.AgentEvent), _ string, _ *TurnSpend) (any, error) {
 				if string(line) == "bad" {
+					// A restarted wait rereads the timeout, so only that
+					// wait is short and process startup races no deadline.
+					sess.hooks.FirstEventTimeout = ms
 					return nil, errors.New("rejected")
 				}
 				return nil, nil
 			}
-			sess := NewForkPerTurnSession(fakeTarget(t, false, "timedLines", tt.steps), hooks, slog.Default(), 0)
+			sess = NewForkPerTurnSession(fakeTarget(t, false, "timedLines", tt.steps), hooks, slog.Default(), 0)
 
 			emit, _ := sinkEvents()
 			_, err := sess.RunTurn(context.Background(), turnPrompt, emit)

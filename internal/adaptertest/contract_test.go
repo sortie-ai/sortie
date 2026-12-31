@@ -190,24 +190,23 @@ type contractSharedPackage struct {
 // packages under its own path. An entry whose coreImportable is false
 // stays importable across family roots but not by the orchestrator.
 var contractSharedFamilyPackages = map[string]contractSharedPackage{
-	"github.com/sortie-ai/sortie/internal/scm/scmcore":                      {reason: "shared forge decision core; registers no kind and holds no adapter", coreImportable: true},
-	"github.com/sortie-ai/sortie/internal/scm/cilog":                        {reason: "shared CI log excerpt assembly for the forge CI providers; registers no kind and holds no adapter", coreImportable: false},
-	"github.com/sortie-ai/sortie/internal/agent/procutil":                   {reason: "shared subprocess group handling, Windows process containment, and bounded output capture; registers no kind and holds no adapter", coreImportable: true},
-	"github.com/sortie-ai/sortie/internal/agent/agentcore":                  {reason: "shared agent session, event, and disposition core; registers no kind and holds no adapter", coreImportable: true},
-	"github.com/sortie-ai/sortie/internal/agent/usage":                      {reason: "shared usage normalization and merge for provider usage windows, and spend accounting; registers no kind and holds no adapter", coreImportable: true},
-	"github.com/sortie-ai/sortie/internal/agent/clientprotocol/usagesource": {reason: "the protocol kind's per-runtime seam, keyed because the copilot-cli and opencode kinds import its Copilot CLI and OpenCode readers; registers no kind and holds no adapter", coreImportable: false},
-	"github.com/sortie-ai/sortie/internal/agent/mcpconfig":                  {reason: "shared MCP configuration parsing; registers no kind and holds no adapter", coreImportable: true},
-	"github.com/sortie-ai/sortie/internal/agent/sshutil":                    {reason: "shared SSH invocation helpers; registers no kind and holds no adapter", coreImportable: true},
-	"github.com/sortie-ai/sortie/internal/agent/toolrelay":                  {reason: "shared HTTP tool-server relay lifecycle and delivery decision; registers no kind and holds no adapter", coreImportable: false},
-	"github.com/sortie-ai/sortie/internal/agent/jsonrpc":                    {reason: "shared JSON-RPC framing (newline-delimited and Content-Length) and message delivery; registers no kind and holds no adapter", coreImportable: true},
-	"github.com/sortie-ai/sortie/internal/agent/agenttest":                  {reason: "shared agent-adapter test support; registers no kind and holds no adapter; its non-test files import testing, so production code must not reach it", coreImportable: false},
-	"github.com/sortie-ai/sortie/internal/agent/agenttest/dispositiontest":  {reason: "shared turn-disposition conformance assertion, keyed separately because keys match exactly; registers no kind and holds no adapter; its non-test files import testing, so production code must not reach it", coreImportable: false},
-	"github.com/sortie-ai/sortie/internal/agent/agenttest/credentialtest":   {reason: "shared credential-verification conformance assertion, keyed separately because keys match exactly; registers no kind and holds no adapter; its non-test files import testing, so production code must not reach it", coreImportable: false},
-	"github.com/sortie-ai/sortie/internal/agent/agenttest/launchtest":       {reason: "shared launch-record bind, kill and release verdict for tests and the qualification tool, keyed separately because keys match exactly; registers no kind and holds no adapter; its non-test files import testing, so production code must not reach it", coreImportable: false},
-	"github.com/sortie-ai/sortie/internal/agent/agenttest/fakemodel":        {reason: "shared scripted model endpoint and scripted-model conformance driver; registers no kind and holds no adapter; its non-test files import testing, so production code must not reach it", coreImportable: false},
-	"github.com/sortie-ai/sortie/internal/notify/route":                     {reason: "shared notification routing for orchestrator events; registers no kind and holds no adapter", coreImportable: true},
-	"github.com/sortie-ai/sortie/internal/notify/notifyhttp":                {reason: "shared JSON-over-HTTP transport for the notifier kinds; registers no kind and holds no adapter", coreImportable: false},
-	"github.com/sortie-ai/sortie/internal/notify/render":                    {reason: "shared notification text rendering for every destination; registers no kind and holds no adapter", coreImportable: false},
+	"github.com/sortie-ai/sortie/internal/scm/scmcore":                     {reason: "shared forge decision core; registers no kind and holds no adapter", coreImportable: true},
+	"github.com/sortie-ai/sortie/internal/scm/cilog":                       {reason: "shared CI log excerpt assembly for the forge CI providers; registers no kind and holds no adapter", coreImportable: false},
+	"github.com/sortie-ai/sortie/internal/agent/procutil":                  {reason: "shared subprocess group handling, Windows process containment, and bounded output capture; registers no kind and holds no adapter", coreImportable: true},
+	"github.com/sortie-ai/sortie/internal/agent/agentcore":                 {reason: "shared agent session, event, and disposition core; registers no kind and holds no adapter", coreImportable: true},
+	"github.com/sortie-ai/sortie/internal/agent/usage":                     {reason: "shared usage normalization and merge for provider usage windows, and spend accounting; registers no kind and holds no adapter", coreImportable: true},
+	"github.com/sortie-ai/sortie/internal/agent/mcpconfig":                 {reason: "shared MCP configuration parsing; registers no kind and holds no adapter", coreImportable: true},
+	"github.com/sortie-ai/sortie/internal/agent/sshutil":                   {reason: "shared SSH invocation helpers; registers no kind and holds no adapter", coreImportable: true},
+	"github.com/sortie-ai/sortie/internal/agent/toolrelay":                 {reason: "shared HTTP tool-server relay lifecycle and delivery decision; registers no kind and holds no adapter", coreImportable: false},
+	"github.com/sortie-ai/sortie/internal/agent/jsonrpc":                   {reason: "shared JSON-RPC framing (newline-delimited and Content-Length) and message delivery; registers no kind and holds no adapter", coreImportable: true},
+	"github.com/sortie-ai/sortie/internal/agent/agenttest":                 {reason: "shared agent-adapter test support; registers no kind and holds no adapter; its non-test files import testing, so production code must not reach it", coreImportable: false},
+	"github.com/sortie-ai/sortie/internal/agent/agenttest/dispositiontest": {reason: "shared turn-disposition conformance assertion, keyed separately because keys match exactly; registers no kind and holds no adapter; its non-test files import testing, so production code must not reach it", coreImportable: false},
+	"github.com/sortie-ai/sortie/internal/agent/agenttest/credentialtest":  {reason: "shared credential-verification conformance assertion, keyed separately because keys match exactly; registers no kind and holds no adapter; its non-test files import testing, so production code must not reach it", coreImportable: false},
+	"github.com/sortie-ai/sortie/internal/agent/agenttest/launchtest":      {reason: "shared launch-record bind, kill and release verdict for tests and the qualification tool, keyed separately because keys match exactly; registers no kind and holds no adapter; its non-test files import testing, so production code must not reach it", coreImportable: false},
+	"github.com/sortie-ai/sortie/internal/agent/agenttest/fakemodel":       {reason: "shared scripted model endpoint and scripted-model conformance driver; registers no kind and holds no adapter; its non-test files import testing, so production code must not reach it", coreImportable: false},
+	"github.com/sortie-ai/sortie/internal/notify/route":                    {reason: "shared notification routing for orchestrator events; registers no kind and holds no adapter", coreImportable: true},
+	"github.com/sortie-ai/sortie/internal/notify/notifyhttp":               {reason: "shared JSON-over-HTTP transport for the notifier kinds; registers no kind and holds no adapter", coreImportable: false},
+	"github.com/sortie-ai/sortie/internal/notify/render":                   {reason: "shared notification text rendering for every destination; registers no kind and holds no adapter", coreImportable: false},
 }
 
 // contractPackageBannedImports maps one package's import path to the
@@ -260,12 +259,6 @@ var contractAllowlist = map[string]map[contractRule]string{
 	},
 	"workspacekit": {
 		ruleANCHOR: "owns the workspace-anchoring mechanism",
-	},
-	"copilot": {
-		ruleIDENTITY: "declares its own registered deprecation, naming its replacement kind",
-	},
-	"opencode": {
-		ruleIDENTITY: "declares its own registered deprecation, naming its replacement kind",
 	},
 }
 
@@ -1969,7 +1962,7 @@ func contractIdentityKindExcludedTokens(pkg contractPackage, kindImportPaths map
 func contractIdentityExcludedTokens(pkg contractPackage, kindImportPaths map[string][]string) map[string]bool {
 	excluded := contractIdentityKindExcludedTokens(pkg, kindImportPaths)
 	if contractIdentitySeamImportPath(pkg.importPath) {
-		for _, tok := range contractSeamLegalTokens(contractAgentIdentitySnapshotData()) {
+		for _, tok := range contractWideScopedTokens(contractAgentIdentitySnapshotData()) {
 			excluded[strings.ToLower(tok)] = true
 		}
 	}
@@ -2119,9 +2112,7 @@ func checkContractIdentity(fset *token.FileSet, pkg contractPackage) []contractV
 }
 
 // contractTokenIsKindAnchored reports whether some kindImportPaths entry
-// anchors token (its base directory name or a registered kind). That is
-// the set contractIdentityExcludedTokens can exempt, so an unanchored
-// token has no directory where its name is legal.
+// anchors token (its base directory name or a registered kind).
 func contractTokenIsKindAnchored(token string, kindImportPaths map[string][]string) bool {
 	lower := strings.ToLower(token)
 	for kindImportPath, kinds := range kindImportPaths {
@@ -2150,30 +2141,15 @@ func contractWideScopedTokens(snapshot contractAgentIdentitySnapshot) []string {
 	return wide
 }
 
-func contractAnchoredTokens(snapshot contractAgentIdentitySnapshot) []string {
-	var anchored []string
-	for _, tok := range snapshot.tokens {
-		if contractTokenIsKindAnchored(tok, snapshot.kindImportPaths) {
-			anchored = append(anchored, tok)
-		}
-	}
-	return anchored
-}
-
-func contractSeamLegalTokens(snapshot contractAgentIdentitySnapshot) []string {
-	return append(contractWideScopedTokens(snapshot), contractAnchoredTokens(snapshot)...)
-}
-
 // contractWideIdentityRoots are the roots the wide scope walks beyond the
 // per-family walks the two contract tests already cover.
 var contractWideIdentityRoots = []string{filepath.Join("..", "..", "cmd"), filepath.Join("..", "..", "internal")}
 
-// contractIdentityMeasurementSeam is the one directory where both a
-// profile-declared token no kind package anchors and a token a kind package
-// anchors are legal: the transport's per-runtime usage declarations and
-// verification additions read a runtime's own output and settings, so they are
-// vendor-specific by construction. Every other directory under the wide roots
-// stays bound by the rule.
+// contractIdentityMeasurementSeam is the one directory where a
+// profile-declared token no kind package anchors is legal: the transport's
+// per-runtime usage declarations and verification additions read a runtime's
+// own output and settings, so they are vendor-specific by construction. Every
+// other directory under the wide roots stays bound by the rule.
 var contractIdentityMeasurementSeam = filepath.Join("internal", "agent", "clientprotocol", "usagesource")
 
 // contractIdentitySeamImportPath reports whether importPath is the
@@ -2388,41 +2364,7 @@ func TestContractIdentitySeamIsNarrow(t *testing.T) {
 	}
 }
 
-func TestContractIdentitySeamAnchoredExemptionIsNarrow(t *testing.T) {
-	fset := token.NewFileSet()
-	snapshot := contractAgentIdentitySnapshotData()
-	anchored := contractAnchoredTokens(snapshot)
-	if len(anchored) == 0 {
-		t.Fatal("contractAnchoredTokens() returned none, want the kind-anchored tokens the seam exemption widens to")
-	}
-
-	walked, _ := contractWalkRoot(t, fset, filepath.Join("..", "agent"), contractAgentFamilyPath)
-
-	var inSeam, outsideSeam []contractViolation
-	for _, w := range walked {
-		if contractExempt(w.pkg.dirName, ruleIDENTITY) {
-			continue
-		}
-		excluded := contractIdentityKindExcludedTokens(w.pkg, snapshot.kindImportPaths)
-		for _, file := range w.pkg.files {
-			violations := contractIdentityArm1Violations(fset, file, anchored, excluded)
-			if contractIdentitySeamImportPath(w.pkg.importPath) {
-				inSeam = append(inSeam, violations...)
-			} else {
-				outsideSeam = append(outsideSeam, violations...)
-			}
-		}
-	}
-
-	if len(inSeam) == 0 {
-		t.Fatal("removing the seam exemption for anchored tokens produced no violation, so the widened exemption is dead and this check proves nothing")
-	}
-	for _, v := range outsideSeam {
-		t.Errorf("%s: %s, outside the one exempted seam", v.pos, v.text)
-	}
-}
-
-func TestContractIdentityRule_SeamScopeOfAnchoredTokens(t *testing.T) {
+func TestContractIdentityRule_SeamScope(t *testing.T) {
 	t.Parallel()
 
 	const src = `package fixture
@@ -2443,7 +2385,7 @@ const runtime = "cursor"
 		wantAny    bool
 	}{
 		{
-			name:       "the seam may name an anchored runtime",
+			name:       "the seam may name a profile-declared runtime",
 			dirName:    "usagesource",
 			importPath: seamImportPath,
 			src:        src,
@@ -2456,21 +2398,21 @@ const runtime = "cursor"
 			wantAny:    true,
 		},
 		{
-			name:       "a package beside the seam may not name an anchored runtime",
+			name:       "a package beside the seam may not name a profile-declared runtime",
 			dirName:    "procutil",
 			importPath: "github.com/sortie-ai/sortie/internal/agent/procutil",
 			src:        src,
 			wantAny:    true,
 		},
 		{
-			name:       "clientprotocol itself may not name an anchored runtime",
+			name:       "clientprotocol itself may not name a profile-declared runtime",
 			dirName:    "clientprotocol",
 			importPath: "github.com/sortie-ai/sortie/internal/agent/clientprotocol",
 			src:        src,
 			wantAny:    true,
 		},
 		{
-			name:       "a package nested under the seam may not name an anchored runtime",
+			name:       "a package nested under the seam may not name a profile-declared runtime",
 			dirName:    "nested",
 			importPath: seamImportPath + "/nested",
 			src:        src,
@@ -2981,13 +2923,15 @@ func contractEnclosingFuncName(file *ast.File, pos token.Pos) string {
 // workspacekit.
 var contractAnchorSortieDirSites = []contractSiteEntry{
 	{importPath: "github.com/sortie-ai/sortie/internal/workspace", name: "handoffEvidencePathspecs", reason: "Git pathspec"},
+	{importPath: "github.com/sortie-ai/sortie/internal/workspace", name: "ListWorkspaceKeys", reason: "reserved name left out of the listing"},
+	{importPath: "github.com/sortie-ai/sortie/internal/workspace", name: "SanitizeKey", reason: "reserved name refused as a key"},
+	{importPath: "github.com/sortie-ai/sortie/internal/hostaccess", name: "sortieDirPath", reason: "returned path"},
 	{importPath: "github.com/sortie-ai/sortie/internal/orchestrator", name: "GenerateMCPConfig", reason: "returned path"},
 	{importPath: "github.com/sortie-ai/sortie/internal/agent/mcpconfig", name: "Parse", reason: "location check"},
 	{importPath: "github.com/sortie-ai/sortie/internal/orchestrator", name: "RunWorkerAttempt", reason: "exported summary path"},
 	{importPath: "github.com/sortie-ai/sortie/tools/qualify/probe", name: "writeToolServerMCPConfig", reason: "fixture path"},
 	{importPath: "github.com/sortie-ai/sortie/internal/agent/agenttest", name: "NewSortieTools", reason: "returned path"},
 	{importPath: "github.com/sortie-ai/sortie/internal/agent/claude", name: "writeDerivedConfig", reason: "returned path"},
-	{importPath: "github.com/sortie-ai/sortie/internal/agent/copilot", name: "writeDerivedConfig", reason: "returned path"},
 	{importPath: "github.com/sortie-ai/sortie/internal/agent/agenttest", name: "WriteSeededMCPConfig", reason: "returned path"},
 	{importPath: "github.com/sortie-ai/sortie/internal/agent/agenttest", name: "assertMalformedMCPConfigRejected", reason: "fixture path"},
 }
@@ -3001,9 +2945,7 @@ var contractWorkdirSites = []contractSiteEntry{
 	{importPath: "github.com/sortie-ai/sortie/internal/orchestrator", name: "runSingleVerification", reason: "workspace verified before launch"},
 }
 
-var contractLifecycleSites = []contractSiteEntry{
-	{importPath: "github.com/sortie-ai/sortie/internal/agent/copilot", name: "deleteVerificationSession", reason: "auxiliary launch answering one framed request on standard input"},
-}
+var contractLifecycleSites = []contractSiteEntry{}
 
 // contractAnchorOwner is the package rule ANCHOR directs every .sortie
 // access through.
@@ -6541,19 +6483,6 @@ func launch(cmd *exec.Cmd) {
 			wantCount: 1,
 		},
 		{
-			name:       "a site-table function is exempt",
-			importPath: "github.com/sortie-ai/sortie/internal/agent/copilot",
-			src: `package copilot
-
-import "github.com/sortie-ai/sortie/internal/agent/procutil"
-
-func deleteVerificationSession(cmd *exec.Cmd) {
-	procutil.StartReaper(cmd, nil)
-}
-`,
-			wantCount: 0,
-		},
-		{
 			name:       "a dot import is rejected at the import",
 			importPath: "github.com/sortie-ai/sortie/internal/agent/fixture",
 			src: `package fixture
@@ -7024,7 +6953,7 @@ func init() {
 import "github.com/sortie-ai/sortie/internal/registry"
 
 func init() {
-	registry.Notifiers.RegisterWithMeta("fixture", newFixtureNotifier, struct{}{})
+	registry.Notifiers.RegisterWithMeta("fixture", newFixtureNotifier, registry.NotifierMeta{})
 }
 `,
 			want: true,

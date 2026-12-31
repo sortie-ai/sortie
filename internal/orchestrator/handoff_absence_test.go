@@ -30,6 +30,10 @@ type recordingHandoffTracker struct {
 	addLabelErr error
 }
 
+func readsDone(context.Context, string) (domain.Issue, error) {
+	return domain.Issue{State: "Done"}, nil
+}
+
 func newRecordingHandoffTracker() *recordingHandoffTracker {
 	return &recordingHandoffTracker{mockTrackerAdapter: &mockTrackerAdapter{}}
 }
@@ -1007,6 +1011,8 @@ func TestHandleTickAbsenceReleaseOrdering(t *testing.T) {
 		{ID: issueID, Identifier: "PROJ-ORD", Title: "T", State: "Done"},
 	}
 
+	tracker.fetchIssueByIDFn = readsDone
+
 	orchestrator.refreshParkedIssues(ctx, candidates, nil)
 	orchestrator.parkExhaustedAbsences(ctx, config.ServiceConfig{}, candidates)
 	state.TrackerOpsWg.Wait()
@@ -1077,10 +1083,6 @@ func TestParkExhaustedAbsencesOffPolicyHoldsExistingParkAndSkipsNewPark(t *testi
 	}
 }
 
-// TestParkRetryLaneBackfillAndRelease verifies that a retry-lane absence
-// park records an empty parked_state, the next release pass backfills it
-// without releasing, and a state change observed after the backfill
-// releases the park.
 func TestParkRetryLaneBackfillAndRelease(t *testing.T) {
 	t.Parallel()
 
@@ -1144,6 +1146,7 @@ func TestParkRetryLaneBackfillAndRelease(t *testing.T) {
 	tickTracker.fetchStatesFn = func(_ context.Context, _ []string) (map[string]string, error) {
 		return map[string]string{issueID: "Done"}, nil
 	}
+	tickTracker.fetchIssueByIDFn = readsDone
 	orchestrator.refreshParkedIssues(context.Background(), nil, nil)
 
 	if _, ok := state.Parked[issueID]; ok {
@@ -1245,11 +1248,6 @@ func TestParkSingleLogRecordPerTrigger(t *testing.T) {
 	})
 }
 
-// TestHandleWorkerExitAbsenceParkRecordsObservedStateAndReleasesWithoutBackfill
-// verifies that the worker-exit absence park records the resolved
-// terminal observation as parked_state rather than an empty string, and
-// that the resulting park is released by a later state change with no
-// intervening backfill tick.
 func TestHandleWorkerExitAbsenceParkRecordsObservedStateAndReleasesWithoutBackfill(t *testing.T) {
 	t.Parallel()
 
@@ -1294,6 +1292,7 @@ func TestHandleWorkerExitAbsenceParkRecordsObservedStateAndReleasesWithoutBackfi
 		Store:           tickStore,
 	})
 	candidates := []domain.Issue{{ID: issueID, Identifier: "PROJ-OBS", Title: "T", State: "Done"}}
+	tracker.fetchIssueByIDFn = readsDone
 
 	orchestrator.refreshParkedIssues(context.Background(), candidates, nil)
 

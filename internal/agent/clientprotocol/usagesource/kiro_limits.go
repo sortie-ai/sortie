@@ -45,6 +45,8 @@ const (
 	kiroOverageError    = "OverageLimitReachedError"
 
 	kiroThrottlingRetryType = "THROTTLING"
+
+	kiroContextWindowError = "ContextWindowExceededError"
 )
 
 func init() {
@@ -91,6 +93,9 @@ func kiroPromptError(e jsonrpc.Error) PromptVerdict {
 	if errorType == kiroUsageLimitError || errorType == kiroOverageError {
 		return PromptVerdict{Refusal: kiroRefusal("")}
 	}
+	if errorType == kiroContextWindowError {
+		return PromptVerdict{TokenLimit: true}
+	}
 	if retryType, _ := jsonString(members["retryErrorType"]); retryType == kiroThrottlingRetryType {
 		return PromptVerdict{Transient: true}
 	}
@@ -101,7 +106,7 @@ func kiroPromptError(e jsonrpc.Error) PromptVerdict {
 // frame, and the retry and rate-limit notifications. The engine retries a
 // throttled or capacity-short request and announces each retry, so a
 // rate-limit notification with no retry announced before it is a usage limit.
-func kiroTurnNotification(sessionID, method string, params json.RawMessage) TurnSignal {
+func kiroTurnNotification(sessionID, method string, params json.RawMessage, _ ContextReport) TurnSignal {
 	members, ok := jsonObject(params)
 	if !ok {
 		return TurnSignal{}

@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useRef, useState } from "react";
 
 import { ApiError, postAcknowledge } from "@/api/client";
-import { queryKeys } from "@/api/queries";
+import { queryKeys, useCanAct } from "@/api/queries";
 import { toast } from "@/components/toaster";
 import { safeHttpUrl } from "@/lib/links";
 import { attentionKey, markRead } from "@/lib/unread";
@@ -56,15 +56,16 @@ export interface AttentionActions {
   runAction: (item: AttentionItemResponse) => void;
 }
 
-/** Acknowledging refetches the state after the response, paused or not, and toasts the outcome. */
+/** Acknowledging refetches the state after the response, paused or not, and toasts the outcome; it does nothing for a caller who may not act. */
 export function useAttentionActions(): AttentionActions {
   const client = useQueryClient();
+  const canAct = useCanAct();
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
   const inFlight = useRef(new Set<string>());
 
   const acknowledge = useCallback(
     async (item: AttentionItemResponse) => {
-      if (inFlight.current.has(item.id)) {
+      if (!canAct || inFlight.current.has(item.id)) {
         return;
       }
       inFlight.current.add(item.id);
@@ -88,7 +89,7 @@ export function useAttentionActions(): AttentionActions {
         setPending(new Set(inFlight.current));
       }
     },
-    [client],
+    [canAct, client],
   );
 
   const runAction = useCallback(

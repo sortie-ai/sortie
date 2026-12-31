@@ -22,6 +22,7 @@
   --color-line-solid: color-mix(in srgb, var(--color-ink) 12%, var(--color-canvas));
   --color-line-medium: rgb(26 28 29 / 0.2);
   --color-line-strong: #7d7f81;
+  --color-line-error: #c63737;
   --color-line-active: #1f2937;
   --color-success: #0d6a30;
   --color-success-fill: #189646;
@@ -128,8 +129,9 @@
   --radius-2xl: 16px;
   --radius-full: 9999px;
 
-  --shadow-lg: 0 2px 4px -1px rgb(var(--color-shadow-tint) / 0.15);
-  --shadow-2xl: 0 8px 12px rgb(var(--color-shadow-tint) / 0.15);
+  /* The depth is a variable, because the utilities copy these values and would miss a later override. */
+  --shadow-lg: 0 2px 4px -1px rgb(var(--color-shadow-tint) / var(--shadow-depth));
+  --shadow-2xl: 0 8px 12px rgb(var(--color-shadow-tint) / var(--shadow-depth));
   --blur-scrim: 4px;
 
   --duration-enter: 200ms;
@@ -157,6 +159,7 @@
 }
 
 :root {
+  --shadow-depth: 0.15;
   color-scheme: light;
 }
 
@@ -182,6 +185,7 @@
     --color-line-solid: color-mix(in srgb, var(--color-ink) 16%, var(--color-canvas));
     --color-line-medium: rgb(237 238 238 / 0.32);
     --color-line-strong: #97999b;
+    --color-line-error: #f4968e;
     --color-line-active: #ced6e2;
     --color-success: #5adf7e;
     --color-success-fill: #34d46a;
@@ -217,8 +221,7 @@
     --color-chart-b: #b5900a;
     --color-chart-c: #af4d80;
     --color-chart-d: #20a7ba;
-    --shadow-lg: 0 2px 4px -1px rgb(var(--color-shadow-tint) / 0.36);
-    --shadow-2xl: 0 8px 12px rgb(var(--color-shadow-tint) / 0.36);
+    --shadow-depth: 0.36;
   }
 }
 
@@ -243,6 +246,7 @@
   --color-line-solid: color-mix(in srgb, var(--color-ink) 16%, var(--color-canvas));
   --color-line-medium: rgb(237 238 238 / 0.32);
   --color-line-strong: #97999b;
+  --color-line-error: #f4968e;
   --color-line-active: #ced6e2;
   --color-success: #5adf7e;
   --color-success-fill: #34d46a;
@@ -278,8 +282,7 @@
   --color-chart-b: #b5900a;
   --color-chart-c: #af4d80;
   --color-chart-d: #20a7ba;
-  --shadow-lg: 0 2px 4px -1px rgb(var(--color-shadow-tint) / 0.36);
-  --shadow-2xl: 0 8px 12px rgb(var(--color-shadow-tint) / 0.36);
+  --shadow-depth: 0.36;
 }
 
 @media (prefers-reduced-motion: reduce) {

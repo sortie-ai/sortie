@@ -92,7 +92,7 @@ This is safe for four reasons:
 
 ### MCP config merging with operator-provided servers
 
-Operators MAY declare custom MCP servers via the `mcp_config` passthrough field in WORKFLOW.md (e.g., `claude-code.mcp_config` or `copilot-cli.mcp_config`). Claude Code accepts only one `--mcp-config` flag, and Copilot CLI accepts only one `--additional-mcp-config` value. If the worker generates its own config file and the operator also specifies one, one silently overwrites the other.
+Operators MAY declare custom MCP servers via the `mcp_config` passthrough field in WORKFLOW.md (e.g., `claude-code.mcp_config`). Claude Code accepts only one `--mcp-config` flag, and Copilot CLI accepts only one `--additional-mcp-config` value. If the worker generates its own config file and the operator also specifies one, one silently overwrites the other.
 
 The worker MUST merge both configurations into a single file:
 

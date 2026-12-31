@@ -1,8 +1,11 @@
 package main
 
 import (
+	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -10,7 +13,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sortie-ai/sortie/internal/auth"
 	"github.com/sortie-ai/sortie/internal/orchestrator"
 	"github.com/sortie-ai/sortie/internal/server"
 	"github.com/sortie-ai/sortie/internal/storage"
@@ -19,6 +24,36 @@ import (
 
 type runRef struct {
 	RunID int64 `json:"run_id"`
+}
+
+type legacyStates struct{}
+
+func (legacyStates) GetAuthState(context.Context) (storage.AuthState, error) {
+	return storage.AuthState{Mode: storage.AuthModeOff, LegacyTrust: true}, nil
+}
+
+func (legacyStates) GetAuthSession(context.Context, [sha256.Size]byte, time.Time) (storage.AuthSession, bool, error) {
+	return storage.AuthSession{}, false, nil
+}
+
+func (legacyStates) ListRoleBindings(context.Context, string) ([]storage.RoleBinding, error) {
+	return nil, nil
+}
+
+func (legacyStates) GetAPIToken(context.Context, [sha256.Size]byte, time.Time) (storage.APIToken, bool, error) {
+	return storage.APIToken{}, false, nil
+}
+
+func (legacyStates) TouchAPIToken(context.Context, string, time.Time, time.Time) error {
+	return nil
+}
+
+func (legacyStates) TouchAuthSession(context.Context, [sha256.Size]byte, time.Time, time.Time) error {
+	return nil
+}
+
+func legacyChain() *auth.Chain {
+	return auth.NewChain(legacyStates{}, legacyStates{}, auth.Settings{}, slog.New(slog.DiscardHandler))
 }
 
 type runsHarness struct {
@@ -40,8 +75,9 @@ func newRunsHarness(t *testing.T, snap orchestrator.RuntimeSnapshotResult) *runs
 		SnapshotFn: func() orchestrator.RuntimeSnapshotResult { return snap },
 		RefreshFn:  func() bool { return true },
 		RunHistory: runHistoryReader{store: store},
+		Auth:       legacyChain(),
 	})
-	ts := httptest.NewServer(srv.Mux())
+	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return &runsHarness{store: store, url: ts.URL}
 }

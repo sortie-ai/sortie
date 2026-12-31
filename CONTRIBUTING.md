@@ -19,7 +19,7 @@ For larger work - new features, new adapters, architectural changes - open an is
 
 ## Setup
 
-**Requirements:** Go 1.26.2 (see [go.mod](go.mod)), golangci-lint, gopls, and [lychee](https://github.com/lycheeverse/lychee) for documentation changes.
+**Requirements:** Go 1.26.12 (see [go.mod](go.mod)), golangci-lint, gopls, and [lychee](https://github.com/lycheeverse/lychee) for documentation changes.
 
 ```bash
 git clone https://github.com/sortie-ai/sortie.git
@@ -52,6 +52,8 @@ make ui-check      # lint, format check, and the build output check
 ```
 
 The response types of the JSON API reach the application through generated files: `web/src/api/types.gen.ts` and `docs/openapi.json`, the OpenAPI description of the API. A change to a JSON response type fails `go test ./internal/server` until the files are regenerated with `go test ./internal/server -run TestAPIContract -update`. The same test fails when the mux and the route table in `internal/server/api_routes_test.go` (`apiRoutes`) disagree, and CI runs oasdiff on `docs/openapi.json`. The command needs no Node, and no generated file is edited by hand.
+
+CI compares `docs/openapi.json` with its copy at the latest release tag and fails on an incompatible change to a stable route, naming the route and the element. Regenerating the files never satisfies it. `make openapi-compat`, which `make check` runs, does the same on the working tree, downloads the pinned oasdiff on first use, and fails in a clone without release tags until `git fetch --tags` fetches them. An incompatible change goes one of the ways below. A route that is not yet stable takes `unstable` in `apiRoutes`. Deprecating takes `deprecated` in `apiRoutes` or on `apiParam`, or an entry in `contractDeprecated` in `internal/server/api_contract_test.go`, and the later removal of an optional member also takes one `deprecated:` line per finding in `accepted-breaking-changes.txt`. An acknowledged break takes one `defect:` line per finding in the same file. Each line is its reason word followed by the line the comparison prints, and once a release ships the difference the line matches nothing and fails the comparison until it is deleted. Marking a route the latest release has unmarked fails as that route's removal. The changelog entry of the release that first carries `deprecated` names the element and what replaces it, and every removal from a stable route except a `defect:` one, with or without `deprecated:` lines, waits at least 60 days after that release and appears in the changelog as a removal. A `defect:` line is reserved for a security or correctness defect in the contract, and the changelog announces it as a break. Review checks the notice period, the reason word, the announcements, and changes of meaning.
 
 A change under `web/` passes `make ui-check`, which `make check` also runs. `internal/server/ui/dist` is the build output the binary embeds. It comes from `make ui-build`, is committed with the sources it was built from, and is never edited by hand. A conflict in it is resolved by rebuilding. The Dashboard CI job runs on every pull request and fails when the committed output differs from a fresh build.
 
@@ -111,6 +113,10 @@ The linter config in [.golangci.yml](.golangci.yml) catches most issues. Beyond 
 - **Logging:** `log/slog` with typed `slog.Attr` constructors. Derive loggers via `logging.WithIssue` and `logging.WithSession`.
 - **Templates:** `Option("missingkey=error")` on every `text/template` - strict mode is mandatory.
 - **Shared adapter helpers:** don't re-implement a helper already extracted to a shared package (`internal/httpkit`, `internal/typeutil`, `internal/issuekit`, or an adapter-family package like `internal/scm/scmcore` or the agent family's `internal/agent/agentcore` and `internal/agent/procutil`). A contract test in `internal/adaptertest` fails `make test` if a tracker, SCM, agent, or notifier package re-declares one of the listed names under a local name. For agent packages it also fails a private per-turn subprocess lifecycle (rule `LIFECYCLE`), a direct read of `ReadTimeoutMS` (rule `READTIMEOUT`), and token counters added by hand (rule `USAGESUM`). A kind that runs one process per turn builds on `agentcore.NewForkPerTurnSession` and adds what it lacks as a hook.
+- **Comments:** explain why, never what. If a block needs a comment to say what it does, rewrite the code instead: extract a well-named function, rename variables, flatten nesting, split a long function. This applies to every file type, and most of all to tests, which should be simple enough to read without comments.
+  - Keep a comment only when it records a non-obvious reason (a workaround, a protocol requirement, a business rule), documents a public contract (inputs, outputs, errors), or warns of something the caller can't see (call order, a race, a performance cost).
+  - Never leave a restatement of the code, a step or section label, a banner separator, commented-out code, or a TODO without context and an owner. Don't cite ticket numbers, ADRs, or architecture documents. A link to an upstream issue or an RFC is fine when it is the reason.
+  - When you change code, check the comments next to it too, not only the ones you wrote: remove those that restate the code and fix those your change made untrue.
 
 ## Testing conventions
 

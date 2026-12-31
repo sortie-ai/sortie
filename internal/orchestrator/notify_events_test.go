@@ -69,10 +69,18 @@ func (s *notifierSpy) sendDeadlines() []time.Time {
 	return slices.Clone(s.deadlines)
 }
 
-func spyLookup(spy *notifierSpy) route.NotifierLookup {
-	return func(string) (registry.NotifierConstructor, error) {
+type notifierRegistryFunc func(kind string) (registry.NotifierConstructor, error)
+
+func (f notifierRegistryFunc) Get(kind string) (registry.NotifierConstructor, error) { return f(kind) }
+
+func (notifierRegistryFunc) Meta(string) (registry.NotifierMeta, bool) {
+	return registry.NotifierMeta{}, false
+}
+
+func spyLookup(spy *notifierSpy) route.NotifierRegistry {
+	return notifierRegistryFunc(func(string) (registry.NotifierConstructor, error) {
 		return func(map[string]any) (domain.Notifier, error) { return spy, nil }, nil
-	}
+	})
 }
 
 func subscribe(kind string, events ...domain.EventType) config.NotificationBackend {
@@ -133,7 +141,7 @@ func (c *escalationCounters) IncBotReviewEscalations(action string) { c.record("
 func (c *escalationCounters) IncMergeConflictEscalations(a string)  { c.record("merge_conflict", a) }
 func (c *escalationCounters) IncAutoMergeReactions(result string)   { c.record("auto_merge", result) }
 
-func mustRouter(t *testing.T, tracker domain.TrackerAdapter, lookup route.NotifierLookup, in route.Inputs) *route.Router {
+func mustRouter(t *testing.T, tracker domain.TrackerAdapter, lookup route.NotifierRegistry, in route.Inputs) *route.Router {
 	t.Helper()
 
 	router := route.NewRouter(tracker, nil, lookup, nil)
@@ -522,7 +530,7 @@ func TestNotifyEvents_RoutingUpdateFailureKeepsInstalledTable(t *testing.T) {
 	t.Parallel()
 
 	ops := &opsTracker{mockTrackerAdapter: &mockTrackerAdapter{}}
-	lookup := func(string) (registry.NotifierConstructor, error) { return nil, errors.New("unknown kind") }
+	lookup := notifierRegistryFunc(func(string) (registry.NotifierConstructor, error) { return nil, errors.New("unknown kind") })
 	var logs bytes.Buffer
 	o := &Orchestrator{
 		router: mustRouter(t, ops, lookup, route.Inputs{Comments: config.TrackerCommentsConfig{OnFailure: true}}),

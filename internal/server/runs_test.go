@@ -169,7 +169,7 @@ func TestHistoryTotalsOf(t *testing.T) {
 		{
 			name: "every run measured and priced",
 			in: IssueRunTotals{
-				Usage:  orchestrator.SnapshotIssueUsage{Sessions: 2, TotalTokens: 1_100_000, UncachedTokens: 850_000, RecordedCostUSD: 27, PricedSessions: 2},
+				Usage:  orchestrator.SnapshotIssueUsage{Sessions: 2, Runs: 2, TotalTokens: 1_100_000, UncachedTokens: 850_000, RecordedCostUSD: 27, PricedSessions: 2},
 				Tokens: domain.TokenUsage{InputTokens: 1_000_000, OutputTokens: 100_000, CacheReadTokens: 300_000},
 			},
 			want: withEmptyProvenance(historyTotalsResponse{
@@ -185,9 +185,9 @@ func TestHistoryTotalsOf(t *testing.T) {
 			}),
 		},
 		{
-			name: "unmeasured run beside priced spend",
+			name: "unmeasured run beside priced spend and a run outside the session count",
 			in: IssueRunTotals{
-				Usage:  orchestrator.SnapshotIssueUsage{Sessions: 3, UnmeasuredSessions: 1, TotalTokens: 1_100_000, UncachedTokens: 1_100_000, RecordedCostUSD: 27, PricedSessions: 2},
+				Usage:  orchestrator.SnapshotIssueUsage{Sessions: 2, Runs: 3, UnmeasuredSessions: 1, TotalTokens: 1_100_000, UncachedTokens: 1_100_000, RecordedCostUSD: 27, PricedSessions: 2},
 				Tokens: spend,
 			},
 			want: withEmptyProvenance(historyTotalsResponse{
@@ -201,13 +201,13 @@ func TestHistoryTotalsOf(t *testing.T) {
 		},
 		{
 			name: "unmeasured run and nothing else",
-			in:   IssueRunTotals{Usage: orchestrator.SnapshotIssueUsage{Sessions: 1, UnmeasuredSessions: 1}},
+			in:   IssueRunTotals{Usage: orchestrator.SnapshotIssueUsage{Sessions: 1, Runs: 1, UnmeasuredSessions: 1}},
 			want: withEmptyProvenance(historyTotalsResponse{RunCount: 1, UnmeasuredRuns: 1, CostStatus: costStatusUnmeasured}),
 		},
 		{
 			name: "vendor amounts and an agent-priced share leave the figures unchanged",
 			in: IssueRunTotals{
-				Usage:  orchestrator.SnapshotIssueUsage{Sessions: 2, TotalTokens: 1_100_000, UncachedTokens: 850_000, RecordedCostUSD: 27, PricedSessions: 2},
+				Usage:  orchestrator.SnapshotIssueUsage{Sessions: 2, Runs: 2, TotalTokens: 1_100_000, UncachedTokens: 850_000, RecordedCostUSD: 27, PricedSessions: 2},
 				Tokens: domain.TokenUsage{InputTokens: 1_000_000, OutputTokens: 100_000, CacheReadTokens: 300_000},
 				Provenance: IssueProvenance{
 					UnmeasuredCause:   "amounts_only",

@@ -110,7 +110,7 @@ func (a *GitLabSCMAdapter) RemoveLabel(ctx context.Context, prNumber int, owner,
 
 	project := projectPath(owner, repo)
 	path := "/projects/" + project + "/merge_requests/" + strconv.Itoa(prNumber)
-	if err := issuekit.RemoveIssueLabel(ctx, name, gitlabLabelOps(a.client, a.log, project, path, false)); err != nil {
+	if err := issuekit.RemoveIssueLabel(ctx, name, gitlabLabelOps(a.client, a.log, project, path, nil)); err != nil {
 		return a.labelNotFoundToNil(err, prNumber)
 	}
 	return nil

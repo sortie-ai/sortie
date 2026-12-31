@@ -1,19 +1,11 @@
 // Package main is the entry point for the Sortie orchestration service.
-// The binary accepts an optional positional workflow file path (default
-// ./WORKFLOW.md), a --log-level flag to control log verbosity,
-// a --log-format flag to select text or JSON output encoding, --port
-// and --host flags for the HTTP observability server, a --once flag that
-// finishes the work one poll finds and then exits, and a "validate"
-// subcommand for offline workflow file validation. Short aliases -h
-// (help) and -V (version) are supported alongside their long forms.
-// The HTTP server starts by default on port 7678; --port 0 disables it.
-// Start with [run] for the complete startup and shutdown lifecycle.
 package main
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"maps"
@@ -29,8 +21,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sortie-ai/sortie/internal/auth"
 	"github.com/sortie-ai/sortie/internal/config"
 	"github.com/sortie-ai/sortie/internal/domain"
+	"github.com/sortie-ai/sortie/internal/hostaccess"
 	"github.com/sortie-ai/sortie/internal/logging"
 	"github.com/sortie-ai/sortie/internal/notify/route"
 	"github.com/sortie-ai/sortie/internal/orchestrator"
@@ -39,6 +33,7 @@ import (
 	"github.com/sortie-ai/sortie/internal/runstats"
 	"github.com/sortie-ai/sortie/internal/server"
 	"github.com/sortie-ai/sortie/internal/storage"
+	"github.com/sortie-ai/sortie/internal/storage/sqlite"
 	"github.com/sortie-ai/sortie/internal/tool/trackerapi"
 	"github.com/sortie-ai/sortie/internal/workspace"
 
@@ -46,9 +41,7 @@ import (
 	_ "github.com/sortie-ai/sortie/internal/agent/claude"
 	_ "github.com/sortie-ai/sortie/internal/agent/clientprotocol"
 	_ "github.com/sortie-ai/sortie/internal/agent/codex"
-	_ "github.com/sortie-ai/sortie/internal/agent/copilot"
 	_ "github.com/sortie-ai/sortie/internal/agent/mock"
-	_ "github.com/sortie-ai/sortie/internal/agent/opencode"
 	_ "github.com/sortie-ai/sortie/internal/notify/discord"
 	_ "github.com/sortie-ai/sortie/internal/notify/slack"
 	_ "github.com/sortie-ai/sortie/internal/notify/telegram"
@@ -330,6 +323,59 @@ func handleSignals(sigCh <-chan os.Signal, abandon chan struct{}) {
 	}
 }
 
+func listenHost(dir hostaccess.Dir, logger *slog.Logger) net.Listener {
+	ln, err := dir.Listen(logger)
+	switch {
+	// Some file systems answer with the same error elsewhere, where the
+	// operator has to learn of it.
+	case runtime.GOOS == "windows" && errors.Is(err, errors.ErrUnsupported):
+		return nil
+	case err != nil:
+		logger.Warn("host socket is unavailable; sortie admin cannot reach this Sortie until the error is fixed and Sortie restarted",
+			slog.String("socket", dir.SocketPath()),
+			slog.Any("error", err),
+		)
+		return nil
+	}
+	logger.Info("host socket listening", slog.String("socket", dir.SocketPath()))
+	return ln
+}
+
+func serveUntilShutdown(serve func(net.Listener) error, ln net.Listener, logger *slog.Logger) {
+	if err := serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		logger.Error("http server error", slog.Any("error", err))
+	}
+}
+
+func listeningAttrs(addr net.Addr, isTLS bool, settings auth.Settings) []any {
+	transport := "http"
+	if isTLS {
+		transport = "https"
+	}
+	attrs := []any{slog.String("addr", addr.String()), slog.String("transport", transport)}
+	if len(settings.TrustedProxies) > 0 {
+		attrs = append(attrs, slog.Any("trusted_proxies", settings.TrustedProxies))
+	}
+	if settings.AllowInsecureTransport {
+		attrs = append(attrs, slog.Bool("allow_insecure_transport", true))
+	}
+	if settings.MetricsAnonymous {
+		attrs = append(attrs, slog.Bool("metrics_anonymous", true))
+	}
+	return attrs
+}
+
+// printSetupLink writes the link straight to stderr, because the logger never
+// carries a setup token.
+func printSetupLink(stderr io.Writer, link, chosenToken string) {
+	terms := "It works once, and the next start replaces it."
+	// The next start may keep a chosen token.
+	if chosenToken != "" && strings.HasSuffix(link, "#"+chosenToken) {
+		terms = "It works once."
+	}
+	fmt.Fprintf(stderr, "No administrator exists. Create one with this link. %s\n%s\n", terms, link) //nolint:errcheck // stderr write failure is unrecoverable
+}
+
 func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer) int {
 	startedAt := time.Now()
 	br, code := boot(ctx, bootParams{args: args, stdout: stdout, stderr: stderr})
@@ -340,6 +386,10 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
 	if closer, ok := br.trackerAdapter.(io.Closer); ok {
 		defer closer.Close() //nolint:errcheck // best-effort cleanup at shutdown
 	}
+
+	// Hooks and agents inherit the environment as it is when they start.
+	chosenToken := os.Getenv(setupTokenEnv)
+	os.Unsetenv(setupTokenEnv) //nolint:errcheck,gosec // fails only for a malformed name, and this one is a constant
 
 	logAttrs := []any{
 		slog.String("version", Version),
@@ -363,11 +413,44 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
 	workflowDir := filepath.Dir(br.path)
 	dbPath := resolveDBPath(br.cfg.DBPath, workflowDir)
 	br.logger.Info("database path resolved", slog.String("db_path", dbPath))
+	// The lock belongs to the file behind every link, which has to exist for
+	// two spellings of its path to meet on one lock.
+	databaseFile, err := sqlite.ResolveFile(dbPath, true)
+	if err != nil {
+		br.logger.Error("failed to open database", slog.Any("error", err))
+		return 1
+	}
+	holder := coordinatorHolder(br)
+	ownership, err := ownStore(ctx, databaseFile, &holder, storeLockWait, br.logger)
+	if err != nil {
+		if ctx.Err() == nil {
+			reportRefusedStart(ctx, stderr, br, databaseFile, err)
+		}
+		return 1
+	}
+	defer ownership.Release()
+
+	// A setup file beside a running Sortie must hold a token that this one
+	// accepts, so the file of an earlier start goes before the store opens.
+	hostDir := hostaccess.DirFor(databaseFile)
+	if err := hostDir.RemoveSetupFile(); err != nil {
+		br.logger.Warn("failed to remove the setup file",
+			slog.String("setup_file", hostDir.SetupFilePath()),
+			slog.Any("error", err),
+		)
+	}
 	store, ok := openStore(ctx, dbPath, br.logger)
 	if !ok {
 		return 1
 	}
 	defer store.Close() //nolint:errcheck // best-effort cleanup at shutdown
+
+	// The socket comes this early so that a command that connects while the
+	// start still talks to the tracker waits in the listen queue.
+	hostListener := listenHost(hostDir, br.logger)
+	if hostListener != nil {
+		defer hostListener.Close() //nolint:errcheck // ends the wait of a queued command when the start fails
+	}
 
 	downloader := pricing.NewDownloader(dbPath, br.logger)
 	br.mgr.SetDownloader(downloader)
@@ -800,12 +883,25 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
 		},
 		Logger: br.logger,
 	}
+	runRecovery := func(ctx context.Context, state *orchestrator.State, now time.Time) (orchestrator.PendingReactionRecoveryResult, error) {
+		runs, err := store.LoadLatestSuccessfulRunsForReactionRecovery(ctx, now.Add(-recoveryLookback), orchestrator.PendingReactionRecoveryMaxCandidates)
+		if err != nil {
+			return orchestrator.PendingReactionRecoveryResult{}, err
+		}
+		params := recoveryParams
+		params.NowFunc = func() time.Time { return now }
+		return orchestrator.RecoverPendingReactions(ctx, state, runs, params)
+	}
+	// A failed startup pass is retried on each tick until it succeeds, so
+	// one failed read does not leave the handoff pull requests unwatched
+	// for the process lifetime.
+	var pendingRecovery orchestrator.PendingReactionRecoveryFunc
 	if recoveryEnabled {
-		recoveryCutoff := recoveryNow.Add(-recoveryLookback)
-		var recoveryRuns []storage.RunHistory
-		recoveryRuns, recoveryErr = store.LoadLatestSuccessfulRunsForReactionRecovery(ctx, recoveryCutoff, orchestrator.PendingReactionRecoveryMaxCandidates)
-		if recoveryErr == nil {
-			recoveryOutcome, recoveryErr = orchestrator.RecoverPendingReactions(ctx, state, recoveryRuns, recoveryParams)
+		recoveryOutcome, recoveryErr = runRecovery(ctx, state, recoveryNow)
+		if recoveryErr != nil && ctx.Err() == nil {
+			pendingRecovery = func(ctx context.Context, state *orchestrator.State) (orchestrator.PendingReactionRecoveryResult, error) {
+				return runRecovery(ctx, state, time.Now().UTC())
+			}
 		}
 	}
 	recoveryLogAttrs := []any{
@@ -825,7 +921,7 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
 		slog.Int("skipped", recoveryOutcome.Skipped),
 	}
 	if recoveryErr != nil {
-		recoveryLogAttrs = append(recoveryLogAttrs, slog.Bool("success", false), slog.Any("error", recoveryErr))
+		recoveryLogAttrs = append(recoveryLogAttrs, slog.Bool("success", false), slog.Bool("retrying", pendingRecovery != nil), slog.Any("error", recoveryErr))
 		br.logger.Warn("pending reaction recovery failed", recoveryLogAttrs...)
 	} else {
 		recoveryLogAttrs = append(recoveryLogAttrs, slog.Bool("success", true))
@@ -870,9 +966,75 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
 		}
 	}
 
-	if serverEnabled {
+	if ln != nil {
+		defer ln.Close() //nolint:errcheck // the server has closed it after a normal run
+	}
+
+	var certificate *server.Certificate
+	// Left nil without a certificate, because a method value of a nil pointer
+	// is not nil.
+	var certificateHealth func() orchestrator.SnapshotCertificate
+	if ln != nil && br.serverTLS.certFile != "" {
+		// A --once run returns while ctx lives on.
+		keepCtx, stopKeeping := context.WithCancel(ctx)
+		defer stopKeeping()
+		certificate = server.KeepCertificate(keepCtx,
+			fromWorkflowDir(br.serverTLS.certFile, workflowDir),
+			fromWorkflowDir(br.serverTLS.keyFile, workflowDir),
+			br.logger)
+		certificateHealth = certificate.Health
+	}
+
+	// A stop signal during startup must reach the normal shutdown instead of
+	// failing these calls as a broken database.
+	startCtx := context.WithoutCancel(ctx)
+	var chain *auth.Chain
+	var accounts *auth.Accounts
+	if serverEnabled || hostListener != nil {
+		// The writing handle has one connection, so a read of the
+		// authentication state on it would wait behind any open transaction.
+		states, err := openStoreReadOnly(startCtx, dbPath)
+		if err != nil {
+			br.logger.Error("failed to open database for authentication", slog.Any("error", err))
+			return 1
+		}
+		defer states.Close() //nolint:errcheck // best-effort cleanup at shutdown
+		settings := auth.AccountSettings{
+			PublicURL:  br.serverAuth.PublicURL,
+			HostSocket: hostListener != nil,
+			SetupFile:  hostDir,
+			Logger:     br.logger,
+		}
+		if serverEnabled {
+			settings.ListenerURL = listenerURL(br.serverHost, br.serverPort, br.serverTLS.certFile != "")
+		}
+		chain = auth.NewChain(states, store, br.serverAuth, br.logger)
+		// Deferred after states.Close, so that no lookup meets a closed handle.
+		defer chain.Close()
+		accounts = auth.NewAccounts(chain, states, store, settings)
+	}
+
+	// Without a port nobody could open a setup link, so no token is made.
+	var setupLink string
+	switch {
+	case serverEnabled:
+		if err := chain.WarnAtStart(startCtx, ln.Addr()); err != nil {
+			br.logger.Error("failed to read authentication state", slog.Any("error", err))
+			return 1
+		}
+		if err := chain.KeepStartState(startCtx); err != nil {
+			br.logger.Error("failed to read authentication state", slog.Any("error", err))
+			return 1
+		}
+		setupLink, err = accounts.StartSetup(startCtx, chosenToken)
+		if err != nil {
+			br.logger.Error("failed to prepare setup", slog.Any("error", err))
+			return 1
+		}
 		promMetrics = server.NewPromMetrics(Version, runtime.Version())
 		orchMetrics = promMetrics
+	case chosenToken != "":
+		br.logger.Warn("SORTIE_SETUP_TOKEN has no effect here, because Sortie serves no HTTP port")
 	}
 	if ms, ok := br.trackerAdapter.(domain.MetricsSetter); ok && orchMetrics != nil {
 		ms.SetMetrics(orchMetrics)
@@ -919,7 +1081,7 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
 		TrackerAdapter:                    br.trackerAdapter,
 		TrackerKind:                       br.cfg.Tracker.Kind,
 		TrackerProject:                    br.cfg.Tracker.Project,
-		Router:                            route.NewRouter(br.trackerAdapter, store, registry.Notifiers.Get, br.logger),
+		Router:                            route.NewRouter(br.trackerAdapter, store, registry.Notifiers, br.logger),
 		AgentAdapter:                      agentAdapter,
 		AgentAdapterByKind:                agentAdapterByKind,
 		WorkflowManager:                   br.mgr,
@@ -951,10 +1113,12 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
 		AbandonCh:                         abandonCh,
 		Rates:                             startupRates,
 		Once:                              br.once,
+		PendingReactionRecovery:           pendingRecovery,
+		CertificateFunc:                   certificateHealth,
 	})
 
 	var srv *server.Server
-	if serverEnabled {
+	if serverEnabled || hostListener != nil {
 		addr := net.JoinHostPort(br.serverHost, strconv.Itoa(br.serverPort))
 		stats := statsSource{
 			dbPath:       dbPath,
@@ -962,7 +1126,7 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
 			stages:       func() runstats.Stages { return dispatchStages(br.mgr.Config().Dispatch) },
 			running:      func() []runstats.RunningSession { return runningSessions(o.RunningTurns()) },
 		}
-		srv = server.New(server.Params{
+		params := server.Params{
 			SnapshotFn:       o.SnapshotFunc(),
 			RefreshFn:        o.RefreshFunc(),
 			RetryNowFn:       o.RetryNowFunc(),
@@ -970,11 +1134,12 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
 			CheckNowFn:       o.CheckNowFunc(),
 			WorkflowShapeFn:  o.WorkflowShape,
 			HealthFn:         o.Health,
+			Auth:             chain,
+			Accounts:         accounts,
 			Logger:           br.logger,
 			Addr:             addr,
 			Version:          Version,
 			StartedAt:        startedAt,
-			MetricsRegistry:  promMetrics.Registry(),
 			DBPingFn:         func(ctx context.Context) error { return store.Ping(ctx) },
 			PreflightFn:      o.PreflightOK,
 			WorkflowLoadedFn: func() bool { return br.mgr.Config().Tracker.Kind != "" },
@@ -993,18 +1158,24 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
 				return status.LastLoadAt, status.LastError
 			},
 			MaskErrorFn: o.MaskError,
-		})
+		}
+		if promMetrics != nil {
+			params.MetricsRegistry = promMetrics.Registry()
+		}
+		if certificate != nil {
+			params.GetCertificate = certificate.Get
+		}
+		srv = server.New(params)
 		o.AddObserver(srv)
 		br.mgr.SetLoadNotifier(srv.OnStateChange)
 
-		br.logger.Info("http server listening",
-			slog.String("addr", ln.Addr().String()),
-		)
-		go func() {
-			if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				br.logger.Error("http server error", slog.Any("error", err))
-			}
-		}()
+		if serverEnabled {
+			br.logger.Info("http server listening", listeningAttrs(ln.Addr(), certificate != nil, br.serverAuth)...)
+			go serveUntilShutdown(srv.Serve, ln, br.logger)
+		}
+		if hostListener != nil {
+			go serveUntilShutdown(srv.ServeHost, hostListener, br.logger)
+		}
 	}
 
 	if srv != nil {
@@ -1015,6 +1186,9 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
 		}()
 	}
 
+	if setupLink != "" && isTerminal(stderr) {
+		printSetupLink(stderr, setupLink, chosenToken)
+	}
 	if startupDone != nil {
 		startupDone()
 	}

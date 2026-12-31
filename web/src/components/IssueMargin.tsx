@@ -1,12 +1,13 @@
 import { useId } from "react";
 
+import { useCanAct } from "@/api/queries";
 import { useNow } from "@/app/live";
 import { ExternalLink } from "@/components/ExternalLink";
 import { ExternalLinkIcon } from "@/components/icons";
 import { BudgetMeter, FigureLine } from "@/components/BudgetMeter";
 import { NotedFigure } from "@/components/NotedFigure";
 import { Pair, Pairs, Panel } from "@/components/Panel";
-import { NameText } from "@/components/NameText";
+import { NameStandIn, NameText } from "@/components/NameText";
 import { Parts } from "@/components/Parts";
 import { ServedText } from "@/components/ServedText";
 import { StateBadge } from "@/components/StateBadge";
@@ -23,6 +24,7 @@ import { budgetOf, moneyBudgetFigure } from "@/lib/budget";
 import { cn } from "@/lib/cn";
 import {
   LABEL_CACHE_HIT_RATE,
+  MODEL_AGENT_DEFAULT,
   NOT_MEASURED,
   TOKENS_LOWER_BOUND,
   issueCostFigure,
@@ -54,6 +56,7 @@ import type {
   NextOutcomeResponse,
   PendingReactionResponse,
   RunResponse,
+  RunningEntryResponse,
   StateResponse,
 } from "@/api/types.gen";
 import type { KindValues } from "@/components/TokenKinds";
@@ -109,6 +112,7 @@ interface AttentionCardProps {
 
 function AttentionCard({ item, now }: AttentionCardProps) {
   const actions = useAttentionActions();
+  const canAct = useCanAct();
   const link = linkActionOf(item);
   const isCritical = item.severity === "critical";
   const isAcknowledged = item.acknowledged_at !== null;
@@ -153,7 +157,7 @@ function AttentionCard({ item, now }: AttentionCardProps) {
           <span className="text-body-sm text-ink-muted">
             Acknowledged {fmtStamp(item.acknowledged_at ?? "")}
           </span>
-        ) : (
+        ) : canAct ? (
           <Button
             variant={link === null ? "primary" : "secondary"}
             disabled={isPending}
@@ -161,7 +165,7 @@ function AttentionCard({ item, now }: AttentionCardProps) {
           >
             {isPending ? "Acknowledging" : "Acknowledge"}
           </Button>
-        )}
+        ) : undefined}
       </div>
     </li>
   );
@@ -174,6 +178,7 @@ interface RetryPanelProps {
 
 function RetryPanel({ detail, now }: RetryPanelProps) {
   const actions = useIssueActions();
+  const canAct = useCanAct();
   const { retry } = detail;
   if (detail.status !== "retrying" || retry === null) {
     return undefined;
@@ -195,12 +200,14 @@ function RetryPanel({ detail, now }: RetryPanelProps) {
           </>
         )}
       </Pairs>
-      <EffectButton
-        label="Retry now"
-        effect={`Starts retry ${retry.attempt} now instead of at ${fmtClock(retry.due_at)}.`}
-        isDisabled={isDue || actions.isRetrying(detail.issue_identifier)}
-        onActivate={() => actions.retryNow(detail.issue_identifier)}
-      />
+      {canAct ? (
+        <EffectButton
+          label="Retry now"
+          effect={`Starts retry ${retry.attempt} now instead of at ${fmtClock(retry.due_at)}.`}
+          isDisabled={isDue || actions.isRetrying(detail.issue_identifier)}
+          onActivate={() => actions.retryNow(detail.issue_identifier)}
+        />
+      ) : undefined}
     </Panel>
   );
 }
@@ -250,6 +257,7 @@ interface ReactionLineProps {
 
 function ReactionLine({ row, detail, state }: ReactionLineProps) {
   const actions = useIssueActions();
+  const canAct = useCanAct();
   const label = reactionLabel(row.config_key);
   // The check reads the CI signal, not the fix Sortie makes, so the CI station's new name does not apply here.
   const checked = row.config_key === "ci_failure" ? "CI" : label;
@@ -282,12 +290,14 @@ function ReactionLine({ row, detail, state }: ReactionLineProps) {
         </div>
       </div>
       <div className="flex shrink-0">
-        <EffectButton
-          label="Check now"
-          effect={`Checks ${checked} now instead of at ${fmtClock(row.next_poll_at)}.`}
-          isDisabled={actions.isChecking(detail.issue_identifier, row.kind)}
-          onActivate={() => actions.checkNow(detail.issue_identifier, row.kind)}
-        />
+        {canAct ? (
+          <EffectButton
+            label="Check now"
+            effect={`Checks ${checked} now instead of at ${fmtClock(row.next_poll_at)}.`}
+            isDisabled={actions.isChecking(detail.issue_identifier, row.kind)}
+            onActivate={() => actions.checkNow(detail.issue_identifier, row.kind)}
+          />
+        ) : undefined}
       </div>
     </li>
   );
@@ -654,24 +664,36 @@ function BudgetPanel({ detail, state, chained }: BudgetPanelProps) {
   );
 }
 
+/** The issue's running entry while it runs, else its last run: the one record its agent, model and effort are read from, so a session that has not reported its model never borrows the previous run's. */
+export function agentRecordOf(
+  detail: IssueDetailResponse,
+): RunningEntryResponse | RunResponse | undefined {
+  return detail.running ?? detail.history?.runs?.[0];
+}
+
+/** The model the agent record reports, else the one it was configured with; undefined when it has neither. */
+export function modelNameOf(detail: IssueDetailResponse): string | undefined {
+  const record = agentRecordOf(detail);
+  return record?.model_name || record?.configured_model || undefined;
+}
+
 function agentOf(detail: IssueDetailResponse): ReactNode {
-  const kind = detail.running?.agent_kind ?? detail.history?.runs?.[0]?.agent_kind;
+  const kind = agentRecordOf(detail)?.agent_kind;
   return kind ? <NameText name={kind} label={agentLabel(kind)} /> : undefined;
 }
 
 function modelOf(detail: IssueDetailResponse): ReactNode {
-  const { running } = detail;
-  const last = detail.history?.runs?.[0];
-  const model =
-    running?.model_name || running?.configured_model || last?.model_name || last?.configured_model;
-  return model ? <NameText name={model} label={modelLabel(model)} /> : "agent default";
+  const model = modelNameOf(detail);
+  return model ? (
+    <NameText name={model} label={modelLabel(model)} />
+  ) : (
+    <NameStandIn text={MODEL_AGENT_DEFAULT} />
+  );
 }
 
 // Only an agent that takes a reasoning effort carries one, so an empty value shows no row.
 function effortOf(detail: IssueDetailResponse): string | undefined {
-  return (
-    detail.running?.configured_effort || detail.history?.runs?.[0]?.configured_effort || undefined
-  );
+  return agentRecordOf(detail)?.configured_effort || undefined;
 }
 
 function ruleOf(detail: IssueDetailResponse): string | undefined {
@@ -723,7 +745,9 @@ function RoutePanel({ detail, position }: RoutePanelProps) {
         {agent === undefined ? undefined : <Pair label="Agent">{agent}</Pair>}
         {agent === undefined ? undefined : <Pair label="Model">{modelOf(detail)}</Pair>}
         {agent === undefined || effort === undefined ? undefined : (
-          <Pair label="Effort">{effort}</Pair>
+          <Pair label="Effort">
+            <NameText name={effort} />
+          </Pair>
         )}
       </Pairs>
     </Panel>

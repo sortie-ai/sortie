@@ -404,6 +404,7 @@ func TestNewGitLabAdapter(t *testing.T) {
 
 			{"query_filter reserved key state", map[string]any{"api_key": "tok", "project": testProject, "endpoint": unreachable, "query_filter": "state=closed"}, domain.ErrTrackerPayload, "state"},
 			{"query_filter reserved key issue_type", map[string]any{"api_key": "tok", "project": testProject, "endpoint": unreachable, "query_filter": "issue_type=incident"}, domain.ErrTrackerPayload, "issue_type"},
+			{"issue_types unknown value", map[string]any{"api_key": "tok", "project": testProject, "endpoint": unreachable, "issue_types": []string{"issue", "epic"}}, domain.ErrTrackerPayload, "epic"},
 			{"query_filter reserved key order_by", map[string]any{"api_key": "tok", "project": testProject, "endpoint": unreachable, "query_filter": "order_by=updated_at"}, domain.ErrTrackerPayload, "order_by"},
 			{"query_filter reserved key sort", map[string]any{"api_key": "tok", "project": testProject, "endpoint": unreachable, "query_filter": "sort=desc"}, domain.ErrTrackerPayload, "sort"},
 			{"query_filter reserved key page", map[string]any{"api_key": "tok", "project": testProject, "endpoint": unreachable, "query_filter": "page=2"}, domain.ErrTrackerPayload, "page"},
