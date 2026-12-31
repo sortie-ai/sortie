@@ -313,7 +313,7 @@ func HandleWorkerExit(state *State, workerResult WorkerResult, params HandleWork
 	if params.NowFunc != nil {
 		now = params.NowFunc().UTC()
 	}
-	left := noteHeldRunEnd(ctx, state, params.Store, workerResult, now, log)
+	left := noteHeldRunEnd(ctx, state, params.Store, entry.ReactionKind, workerResult, now, log)
 
 	elapsed := now.Sub(entry.StartedAt).Seconds()
 	if elapsed < 0 {

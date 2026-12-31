@@ -660,6 +660,18 @@ func TestHandoffHold_Ends(t *testing.T) {
 			want: (*holdCycle).assertHeld,
 		},
 		{
+			name: "commit that a label review left checked out is no push",
+			act: func(c *holdCycle) {
+				c.forge.report(newHead, running())
+				c.startRun()
+				c.state.Running[holdIssueID].ReactionKind = ReactionKindLabelReview
+				c.finishRun(WorkerExitNormal, fixedHead)
+				c.tick(time.Second)
+				c.tick(3 * time.Minute)
+			},
+			want: (*holdCycle).assertHeld,
+		},
+		{
 			name: "holding exit drops the retry of a stalled run",
 			act: func(c *holdCycle) {
 				c.startRun()

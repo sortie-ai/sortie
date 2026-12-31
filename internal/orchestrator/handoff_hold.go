@@ -979,10 +979,11 @@ func metadataPullRequest(scm domain.SCMMetadata) pullRequestRef {
 }
 
 // noteHeldRunEnd records, for a held issue, when a run ended and which commit
-// it left, whatever way it ended.
-func noteHeldRunEnd(ctx context.Context, state *State, store storage.ReactionFingerprintStore, result WorkerResult, now time.Time, log *slog.Logger) runCommits {
+// it left, whatever way it ended. A review's run counts for nothing: it pushes
+// nothing, yet its agent may leave another commit checked out.
+func noteHeldRunEnd(ctx context.Context, state *State, store storage.ReactionFingerprintStore, reactionKind string, result WorkerResult, now time.Time, log *slog.Logger) runCommits {
 	hold := handoffHold(state, result.IssueID)
-	if hold == nil {
+	if hold == nil || dispatchPostureForReactionKind(reactionKind) == PostureReview {
 		return runCommits{}
 	}
 	left := readRunCommits(ctx, store, result, exitSCMMetadata(result, log).SHA, log)
