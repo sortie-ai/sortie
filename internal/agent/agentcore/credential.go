@@ -160,9 +160,10 @@ func isTerminalVerificationError(err error) bool {
 	if agentErr.Kind == domain.ErrCredentialUnverified || agentErr.Kind == domain.ErrUsageLimit || agentErr.Kind.LaunchFailure() {
 		return true
 	}
-	// The verification prompt carries nothing of the issue, so a token limit
-	// here comes from the host's setup.
-	if agentErr.Kind == domain.ErrTurnTokenLimit {
+	// These kinds park the issue of a working turn, but the verification prompt
+	// carries nothing of the issue, so here they come from the host's setup.
+	switch agentErr.Kind {
+	case domain.ErrTurnTokenLimit, domain.ErrTurnRefused, domain.ErrTurnInputRequired, domain.ErrTurnOutcomeUnknown:
 		return false
 	}
 	return !agentErr.Kind.RetryClassification().Retryable

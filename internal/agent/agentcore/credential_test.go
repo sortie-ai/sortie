@@ -234,6 +234,27 @@ func TestVerifyCredential_Verdict(t *testing.T) {
 			wantMessage: "the agent runtime did not complete a credential verification request: prompt too long",
 		},
 		{
+			name: "turn_refused ends as unverified",
+			run: func(context.Context, context.CancelFunc) (domain.TurnResult, error) {
+				return domain.TurnResult{}, &domain.AgentError{Kind: domain.ErrTurnRefused, Message: "declined"}
+			},
+			wantMessage: "the agent runtime did not complete a credential verification request: declined",
+		},
+		{
+			name: "turn_input_required ends as unverified",
+			run: func(context.Context, context.CancelFunc) (domain.TurnResult, error) {
+				return domain.TurnResult{}, &domain.AgentError{Kind: domain.ErrTurnInputRequired, Message: "a question"}
+			},
+			wantMessage: "the agent runtime did not complete a credential verification request: a question",
+		},
+		{
+			name: "turn_outcome_unknown ends as unverified",
+			run: func(context.Context, context.CancelFunc) (domain.TurnResult, error) {
+				return domain.TurnResult{}, &domain.AgentError{Kind: domain.ErrTurnOutcomeUnknown, Message: "new stop reason"}
+			},
+			wantMessage: "the agent runtime did not complete a credential verification request: new stop reason",
+		},
+		{
 			name: "nil RunTurn with a non-completed exit",
 			run: func(context.Context, context.CancelFunc) (domain.TurnResult, error) {
 				return domain.TurnResult{ExitReason: domain.EventTurnCancelled}, nil

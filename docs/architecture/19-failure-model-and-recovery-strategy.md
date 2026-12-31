@@ -86,6 +86,7 @@
   - Do not retry.
   - When an ordinary run (one with no reaction kind: a new run, a retry, or a continuation) ends this way and its issue is not observed in a terminal state, park the issue with the reason `agent_refused`, `input_required`, or `outcome_unknown` and apply the parking label. The park shares the record, the gate, the release rule, and the reaction waits of the other parks. The first run after a release starts a new session.
   - Otherwise, a reaction run included, release the claim without a park. A refused fix only uses up its try.
+  - Credential verification that ends this way ends the attempt as `credential_unverified`, as a token limit there does, and parks nothing.
 
 - Provider usage limit reached:
   - Recover by waiting for the reset. A refusal that reports a future reset time schedules the issue's retry at the later of the reset and the ordinary backoff, and records a hold on new sessions of the agent kind, or of that kind on one model when the exhausted allowance covers one model. Running sessions finish, and issues routed to other agent kinds or models keep dispatching.

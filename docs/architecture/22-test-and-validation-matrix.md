@@ -499,7 +499,7 @@ Unless otherwise noted, Sections 17.1 through 17.7 are `Core Conformance`. Bulle
 - Session identifiers are parsed and `session_started` event is emitted
 - Request/response read timeout is enforced
 - Turn timeout is enforced
-- A runtime's own report of a token limit ends the turn as `turn_token_limit`; a Claude Code prompt refused while its compaction met an outage ends `turn_failed`, a Copilot CLI prompt over the window after a compaction that failed for another cause completes, an answer cut once and then finished completes, and a token limit during credential verification ends `credential_unverified`
+- A runtime's own report of a token limit ends the turn as `turn_token_limit`; a Claude Code prompt refused while its compaction met an outage ends `turn_failed`, a Copilot CLI prompt over the window after a compaction that failed for another cause completes, an answer cut once and then finished completes, and a token limit, a refusal, an input request, or an unknown outcome during credential verification ends `credential_unverified`
 - A turn that ends at a token limit keeps the unaccounted mark its earlier model requests earned: a prompt rejected with nothing before it is not marked, a turn that showed a tool call, model text, or an announced compaction before the limit or a failed prompt and has no figure is marked, and the Codex full-window counter marker is not output
 - An OpenCode usage-limit refusal that carries a delay keeps a reset time when the records read fails
 - Partial JSON lines are buffered until newline (for adapters using line-delimited protocols)
