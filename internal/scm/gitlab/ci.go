@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -38,6 +39,7 @@ var runnerPrefixPattern = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{
 // platform reports as the commit's current one.
 type gitlabResolvedCommit struct {
 	ID           string                `json:"id"`
+	ParentIDs    []string              `json:"parent_ids"`
 	LastPipeline *gitlabCommitPipeline `json:"last_pipeline"`
 }
 
@@ -164,6 +166,18 @@ func (p *GitLabCIProvider) resolveCommit(ctx context.Context, project, ref strin
 		pipelineID = commit.LastPipeline.ID
 	}
 	return commit.ID, pipelineID, nil
+}
+
+func (p *GitLabCIProvider) hasParent(ctx context.Context, project, sha, parent string) (bool, error) {
+	body, _, err := p.client.Get(ctx, "/projects/"+project+"/repository/commits/"+url.PathEscape(sha), nil)
+	if err != nil {
+		return false, err
+	}
+	var commit gitlabResolvedCommit
+	if err := json.Unmarshal(body, &commit); err != nil {
+		return false, &domain.CIError{Kind: domain.ErrCIPayload, Message: "failed to parse commit response", Err: err}
+	}
+	return slices.ContainsFunc(commit.ParentIDs, func(id string) bool { return strings.EqualFold(id, parent) }), nil
 }
 
 // fetchCommitStatuses walks every page of the commit-status route for sha
@@ -416,6 +430,17 @@ func (p *GitLabCIProvider) headPipelineStatuses(ctx context.Context, project str
 	// so it stands for the merge request's head.
 	if isGeneratedMergeRefPipeline(pipeline, query.PRNumber) {
 		describedSHA = mr.SHA
+		// GitLab moves the head before it replaces the head pipeline. A merge
+		// train commit can leave the head out of its parents.
+		if strings.HasSuffix(pipeline.Ref, "/merge") {
+			merged, err := p.hasParent(ctx, project, pipeline.SHA, mr.SHA)
+			if err != nil {
+				return nil, 0, err
+			}
+			if !merged {
+				describedSHA = pipeline.SHA
+			}
+		}
 	}
 	if !strings.EqualFold(describedSHA, query.HeadSHA) {
 		return []gitlabCommitStatus{{Name: "pipeline", Status: "running"}}, pipeline.ID, nil

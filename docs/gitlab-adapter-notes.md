@@ -236,7 +236,7 @@ The pipeline scope on that route is load-bearing rather than defensive: a commit
 
 ### The checks of a merge request head
 
-`FetchPullRequestChecks` reads the merge request and then the commit statuses of its head pipeline, which carry both the jobs and the external statuses, addressed by the pipeline's own commit and id. A merged-results or merge-train pipeline of this merge request counts for the merge request's head. No head pipeline means no checks. A head pipeline of another commit is one unfinished check named `pipeline`.
+`FetchPullRequestChecks` reads the merge request and then the commit statuses of its head pipeline, which carry both the jobs and the external statuses, addressed by the pipeline's own commit and id. A merge-train pipeline of this merge request counts for the merge request's head, and a merged-results pipeline counts when the head is a parent of its commit. No head pipeline means no checks. A head pipeline of another commit is one unfinished check named `pipeline`.
 
 Every job without `allow_failure` is required, so no branch setting is read. Names in `ignore_checks` are removed before the verdict, the counts, and the log excerpt. A refused read is reported as needing the `read_api` scope.
 

@@ -1091,9 +1091,13 @@ func TestFetchPullRequestChecks(t *testing.T) {
 		{"id":2,"name":"audit","status":"success","allow_failure":true,"pipeline_id":%[1]d},
 		{"id":3,"name":"approve","status":"manual","pipeline_id":%[1]d}]`, testPipelineID)
 	project := "/api/v4/projects/" + testEscapedProject
+	mergedHead := mrBaselineSHA
 
 	s := newFakeServer(t)
 	s.handle(project+"/merge_requests/"+strconv.Itoa(testPRNumber), staticJSONHandler(mr))
+	s.handle(project+"/repository/commits/"+testCommitSHA, func(w http.ResponseWriter, r *http.Request) {
+		staticJSONHandler(fmt.Appendf(nil, `{"parent_ids":["target",%q]}`, mergedHead))(w, r)
+	})
 	s.handle(project+"/repository/commits/"+mrBaselineSHA+"/statuses", staticJSONHandler([]byte(`[]`)))
 	withCommitStatuses(t, s, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("pipeline_id") != strconv.Itoa(testPipelineID) {
@@ -1105,9 +1109,9 @@ func TestFetchPullRequestChecks(t *testing.T) {
 	srv := httptest.NewServer(s)
 	defer srv.Close()
 
-	got, err := mustCIProvider(t, srv.URL, 0).FetchPullRequestChecks(t.Context(), domain.PullRequestChecksQuery{
-		Owner: "acme", Repo: "widgets", PRNumber: testPRNumber, HeadSHA: mrBaselineSHA,
-	})
+	provider := mustCIProvider(t, srv.URL, 0)
+	query := domain.PullRequestChecksQuery{Owner: "acme", Repo: "widgets", PRNumber: testPRNumber, HeadSHA: mrBaselineSHA}
+	got, err := provider.FetchPullRequestChecks(t.Context(), query)
 	if err != nil {
 		t.Fatalf("FetchPullRequestChecks(!%d): %v", testPRNumber, err)
 	}
@@ -1119,6 +1123,12 @@ func TestFetchPullRequestChecks(t *testing.T) {
 	}
 	if !slices.Equal(got.Result.CheckRuns, want) {
 		t.Errorf("FetchPullRequestChecks(!%d).Result.CheckRuns = %+v, want %+v", testPRNumber, got.Result.CheckRuns, want)
+	}
+
+	mergedHead = "previous-head"
+	got, err = provider.FetchPullRequestChecks(t.Context(), query)
+	if err != nil || len(got.Result.CheckRuns) != 1 || got.Result.CheckRuns[0].Name != "pipeline" {
+		t.Errorf("FetchPullRequestChecks() with a pipeline of the previous head = %+v, %v, want one \"pipeline\" check", got.Result.CheckRuns, err)
 	}
 }
 
