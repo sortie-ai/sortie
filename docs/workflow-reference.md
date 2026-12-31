@@ -887,7 +887,7 @@ With `hold_handoff: true`, Sortie moves an issue to `tracker.handoff_state` only
 - A run that ends `blocked` (a label command's run excepted), parks the issue for a reason other than a token limit, or makes a stage hop ends the hold, and no handoff is written. Releasing the park of a held issue also ends the hold, and the issue is dispatched as after any release.
 - Each new hold emits `handoff.held`.
 
-**Which checks count.** The hold waits for every check on the pushed commit, or on a later one. The checks that the base branch requires decide a pass. When it requires none, or the list cannot be read, every check is required. On GitHub, Gitea, and Forgejo, marking your main checks as required on the base branch is what guarantees that Sortie waits for them, as long as the token can read that list, because a required check that has not reported yet keeps the handoff held. Checks named in `ignore_checks` do not count, and a canceled optional check counts as finished. A check that failed or timed out starts a CI fix, required or not.
+**Which checks count.** The hold waits for every check on the pushed commit, or on a later one. The checks that the base branch requires decide a pass. When it requires none, or the list cannot be read, every check is required. On GitHub, Gitea, and Forgejo, marking your main checks as required on the base branch is what guarantees that Sortie waits for them, as long as the token can read that list, because a required check that has not reported yet keeps the handoff held. A GitHub token that cannot read check runs is the exception: once everything it can see passed, a required check that has still not reported two minutes after Sortie first read the commit no longer holds the handoff. Checks named in `ignore_checks` do not count, and a canceled optional check counts as finished. A check that failed or timed out starts a CI fix, required or not.
 
 | Forge | Checks | Required checks |
 | ----- | ------ | --------------- |
@@ -1783,7 +1783,7 @@ A `tracker_comment` entry posts each event it receives as a comment on the event
 - It requires `events`, and `agent.message` is rejected there: messages from the agent never reach the issue.
 - It receives the union of these: the events its entry lists, the events that the deprecated `tracker.comments` settings and `escalation: comment` enable, and, while no `tracker_comment` entry exists, `auto_merge.merged`, `budget.held`, and the `escalation.ci_failure` of a [handoff hold](#handoff-hold) that ended needing a person. Writing the new form never withdraws a comment an old setting enabled, and one event is delivered at most once to a destination however many of these select it. Keeping `tracker.comments.on_completion: true` and also listing `session.completed` on the entry gives one comment per completion, not two.
 
-**An explicit entry is authoritative for the comments without a setting.** The auto-merge success comment, the budget-hold comment, and the comment on a handoff without passed checks have no setting of their own: they post whenever a tracker is configured and their feature is on. They keep posting only while no `tracker_comment` entry exists. Once you write an entry, it posts `auto_merge.merged`, `budget.held`, and `escalation.ci_failure` only when it lists them, so an entry that omits them stops those comments. An ordinary CI escalation gets no comment by default. With no `tracker.kind` there is no issue to comment on and nothing posts.
+**An explicit entry is authoritative for the comments without a setting.** The auto-merge success comment, the budget-hold comment, and the comment on a handoff hold that needs a person or whose write the tracker refuses have no setting of their own: they post whenever a tracker is configured and their feature is on. They keep posting only while no `tracker_comment` entry exists. Once you write an entry, it posts `auto_merge.merged`, `budget.held`, and `escalation.ci_failure` only when it lists them, so an entry that omits them stops those comments. An ordinary CI escalation gets no comment by default. With no `tracker.kind` there is no issue to comment on and nothing posts.
 
 #### The agent's reason on a stop
 
@@ -1973,7 +1973,7 @@ The old form keeps working. Each deprecated form the configuration relies on dra
 | `reactions.<kind>.escalation: comment` on an active reaction | Set `escalation: none` and list `escalation.<kind>` in a `tracker_comment` entry. |
 | The auto-merge success comment, with the auto-merge reaction active, a tracker configured, and no `tracker_comment` entry | Add an entry that lists `auto_merge.merged`. |
 | The budget-hold comment, with `agent.max_sessions`, `agent.max_tokens`, or `agent.max_cost_usd` above `0`, a tracker configured, and no `tracker_comment` entry | Add an entry that lists `budget.held`. |
-| The comment on a handoff without passed checks, with `hold_handoff` on, a tracker configured, and no `tracker_comment` entry | Add an entry that lists `escalation.ci_failure`. |
+| The comment on a handoff hold that needs a person or whose write the tracker refuses, with `hold_handoff` on, a tracker configured, and no `tracker_comment` entry | Add an entry that lists `escalation.ci_failure`. |
 | An entry of a backend kind without `events` | Add `events: [agent.message]`. |
 
 #### Delivery
