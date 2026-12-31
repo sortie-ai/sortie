@@ -892,7 +892,7 @@ With `hold_handoff: true`, Sortie moves an issue to `tracker.handoff_state` only
 | Forge | Checks | Required checks |
 | ----- | ------ | --------------- |
 | GitHub | Check runs, commit statuses, and Actions workflow runs. A `push` or `pull_request` workflow run that is not completed, or waits for approval, is one unfinished check with the workflow's name. | Rulesets and classic branch protection. |
-| GitLab | The jobs and external statuses of the merge request's head pipeline. A head pipeline of another commit is one unfinished check named `pipeline`, or no check when the head commit has no pipeline of its own (merged-results and merge-train pipelines excepted). | Every job without `allow_failure`. |
+| GitLab | The jobs and external statuses of the merge request's head pipeline. A head pipeline that failed without any of them is one failed check named `pipeline`. A head pipeline of another commit is one unfinished check named `pipeline`, or no check when the head commit has no pipeline of its own (merged-results and merge-train pipelines excepted). | Every job without `allow_failure`. |
 | Gitea and Forgejo | Commit statuses. | The status check patterns of the branch protection, where `*` matches any characters, `/` included, and `?` matches one. A pattern with other glob syntax makes every check required. |
 
 **How a hold ends.** A hold ends by writing the handoff state, unless the issue is terminal or deleted, or a person moved it. The reason is served as `handoff_checks.reason`. When it needs a person, Sortie also applies `escalation_label` under `escalation: label`, emits `escalation.ci_failure`, and posts a comment that gives the reason, by default while the workflow has no `tracker_comment` entry.

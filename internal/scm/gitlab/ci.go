@@ -377,9 +377,10 @@ func (p *GitLabCIProvider) FetchCIStatus(ctx context.Context, owner, repo, ref s
 }
 
 // FetchPullRequestChecks returns the head pipeline's jobs and external statuses,
-// required unless allowed to fail. A head pipeline of another commit is one
-// unfinished check named "pipeline", or no check when the head has no pipeline
-// of its own. Context errors are returned unconverted.
+// required unless allowed to fail. A failed head pipeline without any is one
+// failed check named "pipeline". A head pipeline of another commit is one
+// unfinished check of that name, or no check when the head has no pipeline of
+// its own. Context errors are returned unconverted.
 func (p *GitLabCIProvider) FetchPullRequestChecks(ctx context.Context, query domain.PullRequestChecksQuery) (domain.PullRequestChecks, error) {
 	project := projectPath(query.Owner, query.Repo)
 	statuses, pipelineID, err := p.headPipelineStatuses(ctx, project, query)
@@ -465,6 +466,10 @@ func (p *GitLabCIProvider) headPipelineStatuses(ctx context.Context, project str
 	}
 
 	statuses, err := p.fetchCommitStatuses(ctx, project, pipeline.SHA, pipeline.ID)
+	// A pipeline can fail before it has a job, as an invalid CI file makes it.
+	if err == nil && len(statuses) == 0 && pipeline.Status == "failed" {
+		statuses = []gitlabCommitStatus{{Name: "pipeline", Status: "failed"}}
+	}
 	return statuses, pipeline.ID, err
 }
 

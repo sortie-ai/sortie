@@ -1144,6 +1144,13 @@ func TestFetchPullRequestChecks(t *testing.T) {
 			got.Result.CheckRuns, got.Total, err, domain.ChecksTotalEmpty)
 	}
 
+	mr = mergeRequestFixture(t, map[string]any{"head_pipeline": map[string]any{"id": testPipelineID, "sha": mrBaselineSHA, "status": "failed"}})
+	got, err = provider.FetchPullRequestChecks(t.Context(), query)
+	if err != nil || len(got.Result.CheckRuns) != 1 || got.Result.CheckRuns[0].Conclusion != domain.CheckConclusionFailure {
+		t.Errorf("FetchPullRequestChecks() of a failed pipeline without a job = %+v, %v, want one failed check", got.Result.CheckRuns, err)
+	}
+
+	mr = mergeRequestFixture(t, map[string]any{"head_pipeline": map[string]any{"id": testPipelineID, "sha": testCommitSHA, "source": "push"}})
 	headPipeline = `{"id":9}`
 	got, err = provider.FetchPullRequestChecks(t.Context(), query)
 	if err != nil || len(got.Result.CheckRuns) != 1 || got.Result.CheckRuns[0].Name != "pipeline" {
