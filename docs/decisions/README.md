@@ -53,3 +53,4 @@ This directory contains architecturally significant decisions for Sortie, docume
 | [0045](0045-run-one-coordinator-over-one-store-per-trust-boundary.md) | Run One Coordinator Over One Store per Trust Boundary | Accepted |
 | [0046](0046-let-operators-replace-notification-text-with-templates-over-a-versioned-variable-set.md) | Let Operators Replace Notification Text with Templates over a Versioned Variable Set | Accepted |
 | [0047](0047-own-operator-accounts-in-the-store-and-authenticate-them-on-one-listener.md) | Own Operator Accounts in the Store and Authenticate Them on One Listener | Accepted |
+| [0048](0048-hold-the-handoff-until-the-pull-requests-checks-finish.md) | Hold the Handoff Until the Pull Request's Checks Finish | Accepted |

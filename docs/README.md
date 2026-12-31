@@ -106,6 +106,7 @@ These pages are for working on Sortie itself. To install, configure, and run Sor
     - [Run one coordinator over one store per trust boundary](decisions/0045-run-one-coordinator-over-one-store-per-trust-boundary.md)
     - [Let operators replace notification text with templates over a versioned variable set](decisions/0046-let-operators-replace-notification-text-with-templates-over-a-versioned-variable-set.md)
     - [Own operator accounts in the store and authenticate them on one listener](decisions/0047-own-operator-accounts-in-the-store-and-authenticate-them-on-one-listener.md)
+    - [Hold the handoff until the pull request's checks finish](decisions/0048-hold-the-handoff-until-the-pull-requests-checks-finish.md)
 - **Process**
   - [Contributing](../CONTRIBUTING.md) - setup, making a change, code and testing conventions, commits and PRs
   - [Releasing](../RELEASING.md) - the ordered checklist for cutting a release
