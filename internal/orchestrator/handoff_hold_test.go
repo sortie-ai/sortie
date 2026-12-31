@@ -736,6 +736,16 @@ func TestHandoffHold_Ends(t *testing.T) {
 			want: func(c *holdCycle) { c.assertHandedOff("Human Review", HandoffReasonOtherAppsUnreadable) },
 		},
 		{
+			name: "failed aggregate behind a required check the token never saw",
+			act: func(c *holdCycle) {
+				c.forge.checks[newHead] = domain.PullRequestChecks{Result: domain.CIResult{CheckRuns: []domain.CheckRun{green()}},
+					Total: domain.ChecksTotalFailed, MissingRequired: []string{"lint"}}
+				c.tick(time.Second)
+				c.tick(3 * time.Minute)
+			},
+			want: func(c *holdCycle) { c.assertHandedOff("Human Review", HandoffReasonOtherAppFailed, holdLabel) },
+		},
+		{
 			name: "holding exit drops the stall retry of a fix",
 			act: func(c *holdCycle) {
 				c.startRun()

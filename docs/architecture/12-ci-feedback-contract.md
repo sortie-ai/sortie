@@ -326,7 +326,7 @@ none:
   (with total refused, other_apps_unreadable takes the place of no_checks)
 any other outcome:
   if a required name is missing, the head is not settled, and the limit has not run out: look again later
-  if a required name is missing: end(other_apps_unreadable)
+  if a required name is missing and the outcome is not other_app_failed: end(other_apps_unreadable)
   end(the outcome)
 
 stop(reason):

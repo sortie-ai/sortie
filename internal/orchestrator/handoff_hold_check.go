@@ -209,8 +209,11 @@ func (c *heldCheck) judgeVerdict(markedHead bool) {
 				c.keepHolding(waitPollInterval)
 				return
 			}
-			// The token cannot show whether a required check it never saw passed.
-			reason = HandoffReasonOtherAppsUnreadable
+			// The token cannot show whether a required check it never saw
+			// passed, which must not hide a known failure.
+			if reason != HandoffReasonOtherAppFailed {
+				reason = HandoffReasonOtherAppsUnreadable
+			}
 		}
 		c.end(reason)
 	}
