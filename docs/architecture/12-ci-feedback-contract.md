@@ -326,6 +326,7 @@ none:
   (with total refused, other_apps_unreadable takes the place of no_checks)
 any other outcome:
   if a required name is missing, the head is not settled, and the limit has not run out: look again later
+  if a required name is missing: end(other_apps_unreadable)
   end(the outcome)
 
 stop(reason):
@@ -346,7 +347,7 @@ The merge gate is `SCMAdapter.GetCIStatus`, and a failed read of it looks again 
 | `no_checks` | No check reported. | No |
 | `optional_not_passed` | The required checks passed and another check did not. | No |
 | `other_app_failed` | A check of another app failed or was canceled, and the token cannot show which. | Unless required passed |
-| `other_apps_unreadable` | The visible checks passed, and the token cannot read the checks of other apps. | No |
+| `other_apps_unreadable` | The visible checks passed, and the token cannot read the checks of other apps, or a required check is not among them. | No |
 | `merged` | The pull request was merged. | No |
 | `switched_off` | The hold was switched off before the checks finished. | No |
 | `moved` | A person moved the issue before its checks passed. | No |

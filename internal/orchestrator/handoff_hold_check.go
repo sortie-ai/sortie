@@ -207,11 +207,16 @@ func (c *heldCheck) judgeVerdict(markedHead bool) {
 	case scmcore.ChecksOutcomeNone:
 		c.judgeNone()
 	default:
-		if len(c.verdict.RequiredMissing) > 0 && !c.settled() && !c.limitRunOut() {
-			c.keepHolding(waitPollInterval)
-			return
+		reason := HandoffHoldReason(c.verdict.Outcome)
+		if len(c.verdict.RequiredMissing) > 0 {
+			if !c.settled() && !c.limitRunOut() {
+				c.keepHolding(waitPollInterval)
+				return
+			}
+			// The token cannot show whether a required check it never saw passed.
+			reason = HandoffReasonOtherAppsUnreadable
 		}
-		c.end(HandoffHoldReason(c.verdict.Outcome))
+		c.end(reason)
 	}
 }
 
