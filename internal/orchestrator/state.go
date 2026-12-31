@@ -1319,7 +1319,7 @@ type ContinuationTarget struct {
 
 type fixEnd struct {
 	at      time.Time // when that fix, or a later run of the issue, ended
-	subject string    // the fingerprint that fix was given
+	subject string    // the fingerprint that fix was given; empty when unknown, which matches any
 }
 
 // RuleAgent is the agent kind and configured model a dispatch of one rule

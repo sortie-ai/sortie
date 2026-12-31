@@ -2710,7 +2710,7 @@ func nextOutcomesServer(t *testing.T, snap orchestrator.RuntimeSnapshotResult, h
 		RunHistory: history,
 		WorkflowShapeFn: func() orchestrator.WorkflowShape {
 			return orchestrator.WorkflowShape{Agent: orchestrator.ShapeAgent{MaxSessions: new(3)}, Reactions: orchestrator.ShapeReactions{
-				CIFailure: &orchestrator.ShapeCIFailure{}, AutoMerge: &orchestrator.ShapeAutoMerge{Strategy: "squash"},
+				CIFailure: &orchestrator.ShapeCIFailure{}, MergeConflicts: &orchestrator.ShapeMergeConflicts{}, AutoMerge: &orchestrator.ShapeAutoMerge{Strategy: "squash"},
 			}}
 		},
 	})
@@ -2779,7 +2779,7 @@ func TestHandleIssueDetail_NextOutcomes(t *testing.T) {
 			name: "a held fix leaves its outcome out",
 			snap: orchestrator.RuntimeSnapshotResult{PendingReactions: []orchestrator.SnapshotPendingReaction{
 				{IssueID: "id-1", Identifier: "MT-1", Kind: orchestrator.ReactionKindCI, ConfigKey: "ci_failure", Wait: "issue_state"},
-				{IssueID: "id-1", Identifier: "MT-1", Kind: orchestrator.ReactionKindMergeConflict, ConfigKey: "merge_conflict", Wait: "budget"},
+				{IssueID: "id-1", Identifier: "MT-1", Kind: orchestrator.ReactionKindMergeConflict, ConfigKey: "merge_conflicts", Wait: "budget"},
 				{IssueID: "id-1", Identifier: "MT-1", Kind: orchestrator.ReactionKindAutoMerge, ConfigKey: "auto_merge"},
 			}},
 			wantNext:      []nextOutcomeResponse{{Condition: "When a check finds that the pull request meets its merge conditions", Text: "Auto-merge merges it with the squash strategy."}},

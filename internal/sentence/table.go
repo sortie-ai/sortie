@@ -70,7 +70,7 @@ const (
 		"{{if .State}}, or the issue moved out of {{.State}}{{end}}"
 	parkedClears    = parkedClearsWhen + "."
 	parkedSeen      = "{{if .Unseen}} (not yet seen on the issue){{end}}"
-	budgetLeaves    = "or after the issue leaves the active tracker states and, while its pull request is watched, the handoff state."
+	budgetLeaves    = "or once Sortie sees that the issue left the active tracker states and, while its pull request is watched, the handoff state."
 	triesOfMax      = "{{count .Tries}}{{if .HasMax}} of {{count .Max}}{{end}}"
 	orLeavesHandoff = "{{if .Handoff}} or leaves {{.Handoff}}{{end}}"
 	terminalExit    = "the issue reaches a terminal tracker state" + orLeavesHandoff

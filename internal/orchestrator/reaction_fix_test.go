@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"cmp"
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -11,6 +12,12 @@ import (
 )
 
 const fixIssueID = "RF-1"
+
+type unreadableFingerprints struct{ WorkerExitStore }
+
+func (unreadableFingerprints) GetReactionFingerprint(context.Context, string, string) (string, bool, error) {
+	return "", false, errors.New("database is locked")
+}
 
 type fixCycle struct {
 	t             *testing.T
@@ -75,20 +82,25 @@ func TestReactionFix_AttemptLimits(t *testing.T) {
 		exit       WorkerExitKind
 		err        error
 		headMoves  bool
+		unreadable bool
 	}{
-		{"refused ci fixes", ReactionKindCI, 2, WorkerExitError, refused, false},
-		{"refused review fixes", ReactionKindReview, 3, WorkerExitError, refused, false},
-		{"refused bot review fixes", ReactionKindBotReview, 3, WorkerExitError, refused, false},
-		{"refused rebases", ReactionKindMergeConflict, 3, WorkerExitError, refused, false},
-		{"ci fixes leaving the head unchanged", ReactionKindCI, 2, WorkerExitNormal, nil, false},
-		{"rebases leaving the head unchanged", ReactionKindMergeConflict, 3, WorkerExitNormal, nil, false},
-		{"rebase that moved the head is followed at once", ReactionKindMergeConflict, 3, WorkerExitNormal, nil, true},
+		{"refused ci fixes", ReactionKindCI, 2, WorkerExitError, refused, false, false},
+		{"refused review fixes", ReactionKindReview, 3, WorkerExitError, refused, false, false},
+		{"refused bot review fixes", ReactionKindBotReview, 3, WorkerExitError, refused, false, false},
+		{"refused rebases", ReactionKindMergeConflict, 3, WorkerExitError, refused, false, false},
+		{"ci fixes leaving the head unchanged", ReactionKindCI, 2, WorkerExitNormal, nil, false, false},
+		{"rebases leaving the head unchanged", ReactionKindMergeConflict, 3, WorkerExitNormal, nil, false, false},
+		{"rebase that moved the head is followed at once", ReactionKindMergeConflict, 3, WorkerExitNormal, nil, true, false},
+		{"ci fixes whose subject cannot be read at the exit", ReactionKindCI, 2, WorkerExitNormal, nil, false, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			c := newFixCycle(t, tt.kind)
 			labels := c.params.TrackerAdapter.(*reviewTrackerStub)
+			if tt.unreadable {
+				c.exit.Store = unreadableFingerprints{c.exit.Store}
+			}
 
 			runs := 0
 			for c.pass(2 * time.Minute); c.queued() && runs <= tt.limit; c.pass(2 * time.Minute) {

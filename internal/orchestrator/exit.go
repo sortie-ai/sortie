@@ -1650,6 +1650,7 @@ func restoreReaction(
 			slog.String("reaction_kind", own),
 			slog.Any("error", err),
 		)
+		state.FixEnds[ownKey] = fixEnd{at: now}
 	case dispatched:
 		// An unmarked fingerprint is one a pass stored during the run, not
 		// the subject this fix was given.

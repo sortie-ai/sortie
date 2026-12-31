@@ -92,7 +92,7 @@ func markHolds(state *State, issueID, kind, subject string, marked bool, now tim
 	if !ended {
 		return marked
 	}
-	if subject != end.subject {
+	if end.subject != "" && subject != end.subject {
 		return false
 	}
 	return state.Running[issueID] != nil || now.Sub(end.at) < recordingLag
