@@ -2630,7 +2630,9 @@ TOKEN='<token from the answer>'
 curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7678/api/v1/state
 ```
 
-To [list](#get-apiv1authtokens) or [revoke](#post-apiv1authtokenstoken_idrevoke) your tokens, sign in the same way. An API token cannot create, list, or revoke personal tokens, so a stolen one cannot replace itself.
+To [list](#get-apiv1authtokens) or [revoke](#post-apiv1authtokenstoken_idrevoke) your tokens, sign in the same way. An API token cannot create, list, or revoke personal tokens.
+
+**When a token leaks.** Revoke it. If it grants `admin`, that is not enough, because its holder can have gained access that outlives it. Such a token can issue a reset link for any user, its own user included, and whoever opens the link can sign in and create a personal token. It can also add users, service accounts, and service account tokens. After you revoke it, disable every user and service account that you do not recognize, and revoke every service account token that you do not recognize. For each user that the holder can have signed in as, issue a new reset link and have the user open it. This ends the user's sessions, personal tokens, and older link.
 
 **Create a token on the host.** Whoever controls the host manages the tokens of any user with [`sortie admin`](#sortie-admin-commands):
 
