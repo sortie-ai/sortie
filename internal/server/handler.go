@@ -261,12 +261,13 @@ type holdBlockerResponse struct {
 }
 
 // holdSlotResponse is the JSON wire format for the agent slot limit that held
-// a candidate.
+// a candidate. Ahead is the number of held rows that stand before it.
 type holdSlotResponse struct {
 	Scope string `json:"scope"`
 	State string `json:"state,omitempty"`
 	Used  int    `json:"used"`
 	Limit int    `json:"limit"`
+	Ahead int    `json:"ahead"`
 }
 
 // holdResponse is the JSON wire format for why a candidate is held back.
@@ -909,6 +910,7 @@ func toHoldResponse(h *orchestrator.SnapshotHold, words sentence.Context) *holdR
 			State: h.Slot.State,
 			Used:  h.Slot.Used,
 			Limit: h.Slot.Limit,
+			Ahead: h.Slot.Ahead,
 		}
 	}
 	text := sentence.Hold(h, words)

@@ -10,14 +10,16 @@ import (
 	"github.com/sortie-ai/sortie/internal/domain"
 )
 
-// LabelStates is one snapshot of the state vocabulary a label-modelled
-// tracker derives issue state from. Every entry is lowercased, and Handoff
-// and InProgress are also trimmed, by the caller before construction.
+// LabelStates is one snapshot of the label names the workflow configures for
+// a label-modelled tracker: the state vocabulary issue state derives from,
+// and the labels the dispatch order writes. Every entry is lowercased, and
+// Handoff and InProgress are also trimmed, by the caller before construction.
 type LabelStates struct {
-	Active     []string
-	Terminal   []string
-	Handoff    string
-	InProgress string
+	Active      []string
+	Terminal    []string
+	Handoff     string
+	InProgress  string
+	OrderLabels []string
 }
 
 // Derive returns the state of an issue carrying labels and the configured
@@ -76,13 +78,13 @@ func (s LabelStates) Candidates(open []domain.Issue) (kept []domain.Issue, unsta
 // MissingActiveLabels returns the active states, minus the in-progress
 // state, that no label of catalog names, in active-state order.
 func (s LabelStates) MissingActiveLabels(catalog []string) []string {
-	var missing []string
-	for _, name := range s.checkedActive() {
-		if !carriesState(catalog, name) {
-			missing = append(missing, name)
-		}
-	}
-	return missing
+	return missingLabels(s.checkedActive(), catalog)
+}
+
+// MissingOrderLabels returns the order labels that no label of catalog
+// names, in order-label order.
+func (s LabelStates) MissingOrderLabels(catalog []string) []string {
+	return missingLabels(s.OrderLabels, catalog)
 }
 
 // checkedActive returns the active states the missing-label check covers:
@@ -106,6 +108,16 @@ func (s LabelStates) nonTerminalStates() []string {
 	return append([]string{s.Handoff}, s.Active...)
 }
 
+func missingLabels(names, catalog []string) []string {
+	var missing []string
+	for _, name := range names {
+		if !carriesState(catalog, name) {
+			missing = append(missing, name)
+		}
+	}
+	return missing
+}
+
 func carriesState(labels []string, state string) bool {
 	for _, label := range labels {
 		if SameLabel(label, state) {
@@ -126,7 +138,8 @@ type LabelStateModel struct {
 	reportedLabels map[string]string
 	unstated       int
 	checkedActive  []string
-	activeChecked  bool
+	checkedOrder   []string
+	labelsChecked  bool
 }
 
 // NewLabelStateModel returns a model that reads its vocabulary from source.
@@ -145,10 +158,11 @@ func NewLabelStateModel(source *StateSource, log *slog.Logger) *LabelStateModel 
 func (m *LabelStateModel) Snapshot() LabelStates {
 	current := m.source.TrackerStates()
 	return LabelStates{
-		Active:     lowerAll(current.Active),
-		Terminal:   lowerAll(current.Terminal),
-		Handoff:    strings.ToLower(strings.TrimSpace(current.Handoff)),
-		InProgress: strings.ToLower(strings.TrimSpace(current.InProgress)),
+		Active:      lowerAll(current.Active),
+		Terminal:    lowerAll(current.Terminal),
+		Handoff:     strings.ToLower(strings.TrimSpace(current.Handoff)),
+		InProgress:  strings.ToLower(strings.TrimSpace(current.InProgress)),
+		OrderLabels: lowerAll(current.OrderLabels),
 	}
 }
 
@@ -183,11 +197,12 @@ func (m *LabelStateModel) Candidates(s LabelStates, open []domain.Issue) []domai
 	return kept
 }
 
-// CheckActiveLabels warns about each configured active label that read does
-// not return. It reads only when the checked set differs from the last one
-// checked, a failed read counts as a check, and no outcome is an error.
-func (m *LabelStateModel) CheckActiveLabels(ctx context.Context, s LabelStates, read func(context.Context) ([]string, error)) {
-	if !m.claimActiveCheck(s.checkedActive()) {
+// CheckConfiguredLabels warns about each configured active label and order
+// label that read does not return. It reads once for both sets, and only when
+// either differs from the last one checked. A failed read counts as a check,
+// and no outcome is an error.
+func (m *LabelStateModel) CheckConfiguredLabels(ctx context.Context, s LabelStates, read func(context.Context) ([]string, error)) {
+	if !m.claimLabelCheck(s.checkedActive(), s.OrderLabels) {
 		return
 	}
 
@@ -199,6 +214,10 @@ func (m *LabelStateModel) CheckActiveLabels(ctx context.Context, s LabelStates, 
 	}
 	for _, label := range s.MissingActiveLabels(catalog) {
 		m.logger().Warn("configured active label missing from tracker labels",
+			slog.String("label", label))
+	}
+	for _, label := range s.MissingOrderLabels(catalog) {
+		m.logger().Warn("candidate order label missing from tracker labels",
 			slog.String("label", label))
 	}
 }
@@ -222,20 +241,20 @@ func (m *LabelStateModel) firstReport(issueIdentifier string, carried []string, 
 	return true
 }
 
-// claimActiveCheck reports whether the caller should read the catalog for
-// checked, recording it as the last checked set.
-func (m *LabelStateModel) claimActiveCheck(checked []string) bool {
-	checked = sortedCopy(checked)
+// claimLabelCheck reports whether the caller should read the catalog for
+// active and order, recording them as the last checked sets.
+func (m *LabelStateModel) claimLabelCheck(active, order []string) bool {
+	active, order = sortedCopy(active), sortedCopy(order)
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if m.activeChecked && slices.Equal(m.checkedActive, checked) {
+	if m.labelsChecked && slices.Equal(m.checkedActive, active) && slices.Equal(m.checkedOrder, order) {
 		return false
 	}
-	m.checkedActive = checked
-	m.activeChecked = true
-	return len(checked) > 0
+	m.checkedActive, m.checkedOrder = active, order
+	m.labelsChecked = true
+	return len(active)+len(order) > 0
 }
 
 func (m *LabelStateModel) logger() *slog.Logger {

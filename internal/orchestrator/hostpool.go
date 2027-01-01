@@ -106,10 +106,21 @@ func (hp *HostPool) IsSSHEnabled() bool {
 // HasCapacity reports whether at least one host has capacity for a
 // new worker. In local mode, always returns true.
 func (hp *HostPool) HasCapacity() bool {
-	if len(hp.hosts) == 0 {
+	return hp.HasCapacityBeyond(0)
+}
+
+// HasCapacityBeyond reports whether the hosts have room for more than kept
+// further sessions. In local mode and without a per-host cap, always returns
+// true.
+func (hp *HostPool) HasCapacityBeyond(kept int) bool {
+	if len(hp.hosts) == 0 || hp.maxPerHost <= 0 {
 		return true
 	}
-	return slices.ContainsFunc(hp.hosts, hp.hasHostCapacity)
+	free := 0
+	for _, host := range hp.hosts {
+		free += max(hp.maxPerHost-hp.usage[host], 0)
+	}
+	return free > kept
 }
 
 // Update replaces the host list and per-host cap from a new config

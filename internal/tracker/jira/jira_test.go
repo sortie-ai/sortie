@@ -281,9 +281,26 @@ func TestFetchCandidateIssues_SinglePage(t *testing.T) {
 	adaptertest.AssertIssueNormalized(t, issues[0])
 	adaptertest.AssertIssueNormalized(t, issues[1])
 
-	if !strings.Contains(receivedJQL, "ORDER BY priority ASC, created ASC") {
+	if !strings.Contains(receivedJQL, "ORDER BY priority DESC, created ASC") {
 		t.Errorf("JQL missing ORDER BY: %q", receivedJQL)
 	}
+}
+
+func TestFetchCandidateIssues_PriorityOrder(t *testing.T) {
+	t.Parallel()
+
+	fixture := loadFixture(t, "search_priority_order.json")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write(fixture) //nolint:errcheck // test helper
+	}))
+	defer srv.Close()
+
+	issues, err := mustAdapter(t, validConfig(srv.URL)).FetchCandidateIssues(context.Background())
+	if err != nil {
+		t.Fatalf("FetchCandidateIssues: %v", err)
+	}
+
+	adaptertest.AssertCandidatePriority(t, "jira", issues, []string{"PROJ-2", "PROJ-3", "PROJ-4"})
 }
 
 func TestFetchCandidateIssues_MultiPage(t *testing.T) {

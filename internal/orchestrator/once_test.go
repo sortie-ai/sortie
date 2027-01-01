@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -63,6 +64,11 @@ func runUntilSettled(t *testing.T, h *runHarness) OnceResult {
 	return h.o.OnceResult()
 }
 
+func runUntilCanceled(ctx context.Context, _ domain.Session, _ domain.RunTurnParams) (domain.TurnResult, error) {
+	<-ctx.Done()
+	return domain.TurnResult{}, ctx.Err()
+}
+
 func startedWorkspaces(h *runHarness) []string {
 	var names []string
 	for _, sessions := range h.started() {
@@ -83,6 +89,19 @@ func failFirstAttempt(h *runHarness, issue domain.Issue, afterFailure func()) {
 				afterFailure()
 			}
 			return domain.TurnResult{}, &domain.AgentError{Kind: domain.ErrTurnFailed}
+		}
+		return domain.TurnResult{SessionID: session.ID, ExitReason: domain.EventTurnCompleted}, nil
+	}
+}
+
+func goneOnSecondTurn(h *runHarness, issue domain.Issue) {
+	h.tracker.issues[issue.ID] = issue
+	var turns atomic.Int32
+	h.recorders["kind-a"].adapter.runTurnFn = func(_ context.Context, session domain.Session, _ domain.RunTurnParams) (domain.TurnResult, error) {
+		if turns.Add(1) == 2 {
+			h.tracker.mu.Lock()
+			defer h.tracker.mu.Unlock()
+			delete(h.tracker.issues, issue.ID)
 		}
 		return domain.TurnResult{SessionID: session.ID, ExitReason: domain.EventTurnCompleted}, nil
 	}
@@ -137,6 +156,34 @@ func TestOnce_RunReturnsWhenTheWorkSettles(t *testing.T) {
 			candidates:  []domain.Issue{first, second},
 			wantStarted: []string{"A-1", "A-2"},
 			want:        OnceResult{Issues: 2},
+		},
+		{
+			name: "a candidate behind a kept slot",
+			tune: func(cfg *config.ServiceConfig) {
+				cfg.Agent.MaxConcurrentAgents = 1
+				cfg.Tracker.HandoffState = ""
+			},
+			candidates:  []domain.Issue{first, second},
+			setup:       func(h *runHarness) { goneOnSecondTurn(h, first) },
+			wantStarted: []string{"A-1", "A-1", "A-2"},
+			want:        OnceResult{Issues: 2},
+		},
+		{
+			name:       "a candidate behind an unread one",
+			candidates: []domain.Issue{candidate("b-1", "A-1"), candidate("b-2", "A-2"), candidate("b-3", "A-3"), candidate("b-4", "A-4"), candidate("r-5", "A-5"), candidate("n-6", "A-6")},
+			setup: func(h *runHarness) {
+				h.o.blockerResolver = &fakeBlockerResolver{
+					needsReadFn: func(issue domain.Issue) bool { return issue.ID != "n-6" },
+					resolveFn: func(_ context.Context, issue domain.Issue) (domain.Issue, error) {
+						if strings.HasPrefix(issue.ID, "b-") {
+							issue.BlockedBy = []domain.BlockerRef{{ID: "x", State: "To Do"}}
+						}
+						return issue, nil
+					},
+				}
+			},
+			wantStarted: []string{"A-5", "A-6"},
+			want:        OnceResult{Issues: 2, NotRun: 4},
 		},
 		{
 			name:       "a candidate no session can free a slot for",
@@ -227,10 +274,7 @@ func TestOnce_SignalDuringASessionInterrupts(t *testing.T) {
 
 	h := newOnceHarness(t, nil)
 	h.tracker.candidates = []domain.Issue{candidate("id-1", "A-1")}
-	h.recorders["kind-a"].adapter.runTurnFn = func(ctx context.Context, _ domain.Session, _ domain.RunTurnParams) (domain.TurnResult, error) {
-		<-ctx.Done()
-		return domain.TurnResult{}, ctx.Err()
-	}
+	h.recorders["kind-a"].adapter.runTurnFn = runUntilCanceled
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	done := make(chan struct{})

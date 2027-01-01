@@ -22,6 +22,7 @@ type githubIssue struct {
 	Type                *githubIssueType           `json:"type"`
 	PullRequest         *githubPR                  `json:"pull_request"`
 	DependenciesSummary *githubDependenciesSummary `json:"issue_dependencies_summary"`
+	FieldValues         []githubFieldValue         `json:"issue_field_values"`
 	CreatedAt           string                     `json:"created_at"`
 	UpdatedAt           string                     `json:"updated_at"`
 }
@@ -47,6 +48,16 @@ type githubUser struct {
 }
 
 type githubIssueType struct {
+	Name string `json:"name"`
+}
+
+type githubFieldValue struct {
+	FieldName          string             `json:"issue_field_name"`
+	DataType           string             `json:"data_type"`
+	SingleSelectOption *githubFieldOption `json:"single_select_option"`
+}
+
+type githubFieldOption struct {
 	Name string `json:"name"`
 }
 
@@ -82,6 +93,17 @@ func githubLabelNames(labels []githubLabel) []string {
 		names = append(names, l.Name)
 	}
 	return names
+}
+
+// priorityName returns the option chosen in the single-select priority
+// field, or "" when the issue has none.
+func priorityName(values []githubFieldValue) string {
+	for _, value := range values {
+		if isPriorityField(value.FieldName) && value.DataType == "single_select" && value.SingleSelectOption != nil {
+			return value.SingleSelectOption.Name
+		}
+	}
+	return ""
 }
 
 // normalizeIssue maps a GitHub API issue response to a [domain.Issue].
@@ -129,6 +151,7 @@ func normalizeIssue(gi githubIssue, model *issuekit.LabelStateModel, states issu
 		Identifier:         num,
 		Title:              gi.Title,
 		Description:        desc,
+		PriorityName:       priorityName(gi.FieldValues),
 		State:              model.Derive(states, num, labelNames, isClosed(gi)),
 		URL:                gi.HTMLURL,
 		Labels:             issuekit.NormalizeLabels(labelNames),

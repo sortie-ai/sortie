@@ -206,13 +206,36 @@ func TestFor(t *testing.T) {
 		{name: "held, blockers not read after a failure", entry: holding(orchestrator.SnapshotHold{Reason: orchestrator.SkipBlockersUnresolved}), short: "Blockers not read: a tracker request failed"},
 		{name: "held, blockers not reached on this poll", entry: holding(orchestrator.SnapshotHold{Reason: orchestrator.SkipBlockersNotRead}), short: "Blockers not read on this poll"},
 		{name: "held, blocker list incomplete", entry: holding(orchestrator.SnapshotHold{Reason: orchestrator.SkipBlockersIncomplete}), short: "Blocker list incomplete"},
-		{name: "held by the global slot limit", entry: slots(orchestrator.SnapshotSlotHold{Scope: orchestrator.SlotScopeGlobal, Used: 1, Limit: 1}), short: "No free agent slot: 1 of 1 running"},
 		{
-			name:  "held by a per-state slot limit",
-			entry: slots(orchestrator.SnapshotSlotHold{Scope: orchestrator.SlotScopeState, State: "In Progress", Used: 2, Limit: 2}),
-			short: "No free agent slot for In Progress: 2 of 2 running",
+			name:  "held by the global slot limit with no issue ahead",
+			entry: slots(orchestrator.SnapshotSlotHold{Scope: orchestrator.SlotScopeGlobal, Used: 2, Limit: 3}),
+			short: "3 of 3 agent slots taken, no issues ahead",
+			long:  "All agent slots are taken: 3 of 3 under `agent.max_concurrent_agents`. No waiting issue is ahead of this one.",
 		},
-		{name: "held with no free SSH host", entry: holding(orchestrator.SnapshotHold{Reason: orchestrator.SkipSSHHostsFull}), short: "No free SSH host"},
+		{
+			name:  "held by the global slot limit with several issues ahead",
+			entry: slots(orchestrator.SnapshotSlotHold{Scope: orchestrator.SlotScopeGlobal, Used: 3, Limit: 3, Ahead: 2}),
+			short: "3 of 3 agent slots taken, 2 issues ahead",
+			long:  "All agent slots are taken: 3 of 3 under `agent.max_concurrent_agents`. 2 waiting issues are ahead of this one.",
+		},
+		{
+			name:  "held by a per-state slot limit with one issue ahead",
+			entry: slots(orchestrator.SnapshotSlotHold{Scope: orchestrator.SlotScopeState, State: "In Progress", Used: 2, Limit: 2, Ahead: 1}),
+			short: "2 of 2 In Progress slots taken, 1 issue ahead",
+			long:  "All agent slots for In Progress are taken: 2 of 2 under `agent.max_concurrent_agents_by_state`. 1 waiting issue is ahead of this one.",
+		},
+		{
+			name:  "held with no free SSH host",
+			entry: holding(orchestrator.SnapshotHold{Reason: orchestrator.SkipSSHHostsFull}),
+			short: "No free SSH host",
+			long:  "No SSH host has room for another session under its per-host limit.",
+		},
+		{
+			name:  "held behind an unread issue",
+			entry: holding(orchestrator.SnapshotHold{Reason: orchestrator.SkipEarlierIssueUnread}),
+			short: "Blockers of an issue ahead not read yet",
+			long:  "This issue waits because the blockers of an issue ahead of it are not read yet. A later poll reads them.",
+		},
 		{name: "held by the daily spend ceiling", entry: spend(orchestrator.SkipDailySpendCeiling, now.Add(5*time.Minute)), short: "Daily spend ceiling reached, resets in 5m"},
 		{name: "held by the weekly spend ceiling", entry: spend(orchestrator.SkipWeeklySpendCeiling, now.Add(5*time.Minute)), short: "Weekly spend ceiling reached, resets in 5m"},
 		{name: "held by the monthly spend ceiling", entry: spend(orchestrator.SkipMonthlySpendCeiling, now.Add(5*time.Minute)), short: "Monthly spend ceiling reached, resets in 5m"},
@@ -264,8 +287,13 @@ func TestFor(t *testing.T) {
 			}
 			if tt.entry.Held != nil {
 				words := Hold(&tt.entry.Held.Hold, Context{Now: now})
-				if words.Reason != got.Short || !strings.HasSuffix(words.Release, ".") || strings.Contains(got.Long+words.Release, key) {
-					t.Errorf("Hold(%s) = %+v, want Reason %q and a release ending in a period that does not name %q", tt.name, words, got.Short, key)
+				releaseOK := strings.HasSuffix(words.Release, ".")
+				switch tt.entry.Held.Hold.Reason {
+				case orchestrator.SkipAgentSlotsFull, orchestrator.SkipSSHHostsFull, orchestrator.SkipEarlierIssueUnread:
+					releaseOK = words.Release == ""
+				}
+				if words.Reason != got.Short || !releaseOK || strings.Contains(got.Long+words.Release, key) {
+					t.Errorf("Hold(%s) = %+v, want Reason %q and a release, empty only for a slot, SSH host, or unread-issue hold, that does not name %q", tt.name, words, got.Short, key)
 				}
 			}
 		})

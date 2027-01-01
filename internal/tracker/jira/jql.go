@@ -28,7 +28,7 @@ func buildCandidateJQL(project string, states []string, queryFilter string) stri
 	if queryFilter != "" {
 		jql += fmt.Sprintf(" AND (%s)", queryFilter)
 	}
-	jql += " ORDER BY priority ASC, created ASC"
+	jql += " ORDER BY priority DESC, created ASC"
 	return jql
 }
 

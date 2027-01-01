@@ -137,12 +137,12 @@ func (s *onceState) drop(issueID string) {
 }
 
 // declined updates the bookkeeping for a candidate the evaluation did not
-// dispatch. A blocker read that failed or was not made waits for a later
-// tick; a spend window or usage-limit hold ends the issue's part of the run
-// as stopped; every other reason is final.
+// dispatch. A blocker read that failed or was not made, for the issue or for
+// one before it, waits for a later tick; a spend window or usage-limit hold
+// ends the issue's part of the run as stopped; every other reason is final.
 func (s *onceState) declined(issue domain.Issue, reason SkipReason) {
 	switch {
-	case reason == SkipBlockersNotRead || reason == SkipBlockersUnresolved:
+	case reason == SkipBlockersNotRead || reason == SkipBlockersUnresolved || reason == SkipEarlierIssueUnread:
 		s.deferFor(issue.ID, deferTick)
 	case isSpendCeilingReason(reason) || reason == SkipUsageLimit:
 		s.drop(issue.ID)
@@ -160,7 +160,7 @@ func (s *onceState) dispatchFailed(issue domain.Issue) {
 }
 
 // dropSlotWaiters forgets every candidate waiting for capacity. It runs when
-// no session is left to free any.
+// no session is left, or about to start, to free any.
 func (s *onceState) dropSlotWaiters() {
 	if s == nil {
 		return

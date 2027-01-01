@@ -32,6 +32,7 @@ type SlotHold struct {
 // ResetsAt for the spend reasons and [SkipUsageLimit] only, and AgentKind,
 // ModelOnly, and Model for [SkipUsageLimit] only.
 type HeldEntry struct {
+	Place      int // how many holds the pass recorded before this one
 	Identifier string
 	DisplayID  string
 	Identity   IssueIdentity // unmasked
@@ -71,6 +72,7 @@ func (p *heldPass) hold(issue domain.Issue, entry HeldEntry) {
 	if _, held := p.next[issue.ID]; held {
 		return
 	}
+	entry.Place = len(p.next)
 	entry.Identifier = issue.Identifier
 	entry.DisplayID = issue.DisplayID
 	entry.Identity = issueIdentityOf(issue)
@@ -180,11 +182,25 @@ func listedHeld(state *State, issueID string) bool {
 	return hop == nil || !listedBetweenStages(state, issueID, hop)
 }
 
-// snapshotHeld builds the held rows sorted by issue identifier, then issue
-// ID. The slice is never nil and shares nothing with state; identity and
-// blocker and slot states are masked.
+// listedPlaces returns, in ascending order, the places of the holds the held
+// list shows.
+func listedPlaces(state *State) []int {
+	places := make([]int, 0, len(state.Held))
+	for id, entry := range state.Held {
+		if listedHeld(state, id) {
+			places = append(places, entry.Place)
+		}
+	}
+	slices.Sort(places)
+	return places
+}
+
+// snapshotHeld builds the held rows in the order the pass held them. The slice
+// is never nil and shares nothing with state; identity and blocker and slot
+// states are masked.
 func snapshotHeld(state *State) []SnapshotHeldEntry {
-	rows := make([]SnapshotHeldEntry, 0, len(state.Held))
+	places := listedPlaces(state)
+	rows := make([]SnapshotHeldEntry, 0, len(places))
 	for id, entry := range state.Held {
 		if !listedHeld(state, id) {
 			continue
@@ -199,18 +215,19 @@ func snapshotHeld(state *State) []SnapshotHeldEntry {
 			IssueType:   identity.IssueType,
 			IssueLabels: identity.Labels,
 			State:       identity.State,
-			Hold:        snapshotHold(entry),
+			Hold:        snapshotHold(entry, places),
 		})
 	}
 	slices.SortFunc(rows, func(a, b SnapshotHeldEntry) int {
-		return cmp.Or(cmp.Compare(a.Identifier, b.Identifier), cmp.Compare(a.IssueID, b.IssueID))
+		return cmp.Compare(state.Held[a.IssueID].Place, state.Held[b.IssueID].Place)
 	})
 	return rows
 }
 
-// snapshotHold returns the view of one hold record. Blockers is non-nil
-// exactly for [SkipBlockedBy] and Slot exactly for [SkipAgentSlotsFull].
-func snapshotHold(e *HeldEntry) SnapshotHold {
+// snapshotHold returns the view of one hold record, taking the places of the
+// listed rows from [listedPlaces]. Blockers is non-nil exactly for
+// [SkipBlockedBy] and Slot exactly for [SkipAgentSlotsFull].
+func snapshotHold(e *HeldEntry, places []int) SnapshotHold {
 	hold := SnapshotHold{
 		Reason:    e.Reason,
 		Since:     e.Since,
@@ -231,11 +248,13 @@ func snapshotHold(e *HeldEntry) SnapshotHold {
 		}
 	}
 	if e.Reason == SkipAgentSlotsFull && e.Slot != nil {
+		ahead, _ := slices.BinarySearch(places, e.Place)
 		hold.Slot = &SnapshotSlotHold{
 			Scope: e.Slot.Scope,
 			State: redact.Mask(e.Slot.State),
 			Used:  e.Slot.Used,
 			Limit: e.Slot.Limit,
+			Ahead: ahead,
 		}
 	}
 	return hold

@@ -19,8 +19,7 @@ import (
 // resolver may be nil, in which case no candidate's blockers are
 // resolved. A single dry-run cycle spends at most
 // orchestrator's per-pass blocker-read budget, evaluated against one
-// [orchestrator.TickResolution] constructed at offset zero for the
-// whole cycle.
+// [orchestrator.TickResolution] for the whole cycle.
 func runDryRun(ctx context.Context, cfg config.ServiceConfig, logger *slog.Logger, trackerAdapter domain.TrackerAdapter, resolver orchestrator.BlockerResolver) int {
 	wc := orchestrator.ParseWorkerConfig(cfg.ExtensionSection("worker"), cfg.ExtensionEnvRefPaths("worker"))
 	hostPool := orchestrator.NewHostPool(wc.SSHHosts, wc.MaxPerHost)
@@ -33,7 +32,7 @@ func runDryRun(ctx context.Context, cfg config.ServiceConfig, logger *slog.Logge
 		return 1
 	}
 
-	sorted := orchestrator.SortForDispatch(issues)
+	sorted := orchestrator.SortForDispatch(issues, cfg.Dispatch)
 
 	state := orchestrator.NewState(
 		cfg.Polling.IntervalMS,
@@ -57,13 +56,15 @@ func runDryRun(ctx context.Context, cfg config.ServiceConfig, logger *slog.Logge
 		if hostPool.IsSSHEnabled() && !hostPool.HasCapacity() {
 			for _, remaining := range sorted[i:] {
 				ineligible++
-				logger.Info("dry-run: candidate",
+				logFields := []any{
 					slog.String("issue_id", remaining.ID),
 					slog.String("issue_identifier", remaining.Identifier),
 					slog.String("state", remaining.State),
 					slog.Bool("would_dispatch", false),
 					slog.String("skip_reason", "ssh_hosts_at_capacity"),
-				)
+				}
+				logFields = append(logFields, orchestrator.DispatchOrderAttrs(remaining, cfg.Dispatch)...)
+				logger.Info("dry-run: candidate", logFields...)
 			}
 			break
 		}
@@ -105,6 +106,7 @@ func runDryRun(ctx context.Context, cfg config.ServiceConfig, logger *slog.Logge
 		if issue.Priority != nil {
 			logFields = append(logFields, slog.Int("priority", *issue.Priority))
 		}
+		logFields = append(logFields, orchestrator.DispatchOrderAttrs(sorted[i], cfg.Dispatch)...)
 		if hostPool.IsSSHEnabled() {
 			logFields = append(logFields, slog.String("ssh_host", hostPool.HostFor(issue.ID)))
 		}
@@ -136,13 +138,14 @@ func runDryRun(ctx context.Context, cfg config.ServiceConfig, logger *slog.Logge
 	return 0
 }
 
-// isBlockerSkipReason reports whether reason is one of the four
-// blocker-hold reasons [orchestrator.EvaluateCandidate] can name, as
-// opposed to [orchestrator.SkipIneligible] or [orchestrator.SkipNone].
+// isBlockerSkipReason reports whether reason is a blocker-hold reason
+// [orchestrator.EvaluateCandidate] can name, as opposed to
+// [orchestrator.SkipIneligible] or [orchestrator.SkipNone].
 func isBlockerSkipReason(reason orchestrator.SkipReason) bool {
 	switch reason {
 	case orchestrator.SkipBlockedBy, orchestrator.SkipBlockersUnresolved,
-		orchestrator.SkipBlockersNotRead, orchestrator.SkipBlockersIncomplete:
+		orchestrator.SkipBlockersNotRead, orchestrator.SkipBlockersIncomplete,
+		orchestrator.SkipEarlierIssueUnread:
 		return true
 	default:
 		return false

@@ -2,7 +2,7 @@
 
 Notes for a developer changing Sortie's Linear tracker adapter: what GraphQL costs us that REST does not, where Linear's model and ours disagree, and the traps that are invisible until they bite.
 
-Last updated: 2026-10-10
+Last updated: 2027-01-01
 
 ## GraphQL through a REST-shaped toolkit
 
@@ -94,11 +94,11 @@ The nested labels connection of an issue node is the exception to nested-first-p
 
 The comment change read filters on `updatedAt` and starts the filter 30 seconds before the point, because Linear stamps `updatedAt` before the comment is committed (seen 14 ms to 170 ms earlier than `createdAt`). Without the lookback, a comment stamped before the point and committed after the previous read would never be read. A comment the lookback returns again is already known to the caller, so it costs no extra request. The result also holds any comment whose `updatedAt` moved without an edit, such as one in a resolved thread.
 
-Never depend on server-side ordering. Connection order and the priority sort argument are both treated as hints: dispatch order comes from a client-side sort by normalized priority then creation time, and comments are re-sorted into chronological order after collection because agents read them as a narrative.
+Never depend on server-side ordering. Connection order and the priority sort argument are both treated as hints. The adapter does not decide the dispatch order; it returns candidates in server order and fills the priority rank the orchestrator sorts by. Comments are re-sorted into chronological order after collection because agents read them as a narrative.
 
 ## Field mapping
 
-Priority is a small integer where zero means no priority, so zero and null both normalize to nil rather than to a top-priority value.
+Priority is a small integer where zero means no priority, so zero and null both normalize to nil rather than to a top-priority value. The level is also the priority rank, and levels 1 to 4 take the names Urgent, High, Medium, and Low, which the adapter holds itself.
 
 `branchName` is always present and always opaque. Its format is a workspace-level template, and the default prefix derives from the acting user's handle, so nothing may parse it or assume a shape.
 

@@ -33,12 +33,16 @@ export function joinCode(values: readonly string[], separator: string): ReactNod
   ));
 }
 
+function priorityChoice(choices: readonly (number | string)[]): string {
+  return `priority ${choices.join(" or ")}`;
+}
+
 function priorityClause({ op, value, values }: ShapePriority): ReactNode {
   switch (op) {
     case "eq":
       return `priority ${value}`;
     case "in":
-      return `priority ${(values ?? []).join(" or ")}`;
+      return priorityChoice(values ?? []);
     case "lt":
       return `priority below ${value}`;
     case "lte":
@@ -62,6 +66,9 @@ function matchClauses(match: ShapeMatch): ReactNode[] {
   }
   if (match.priority !== undefined) {
     clauses.push(priorityClause(match.priority));
+  }
+  if (match.priority_names !== undefined && match.priority_names.length > 0) {
+    clauses.push(priorityChoice(match.priority_names));
   }
   if (match.identifier !== undefined && match.identifier.length > 0) {
     clauses.push(<>identifier {joinCode(match.identifier, " or ")}</>);

@@ -275,6 +275,18 @@ func TestResolveRule(t *testing.T) {
 		},
 
 		{
+			name:  "a capital letter in a label pattern still matches",
+			issue: issueWithLabels("priority/high"),
+			dispatch: config.DispatchConfig{Rules: []config.DispatchRule{{
+				Name:      "urgent",
+				Match:     config.DispatchMatch{Labels: []string{"Priority/*"}},
+				Selection: config.DispatchSelection{AgentKind: "codex"},
+			}}},
+			wantAgent:    "codex",
+			wantRuleName: "urgent",
+			wantLayer:    ResolvedFromRule,
+		},
+		{
 			name: "issue_type is case-insensitive",
 			issue: domain.Issue{
 				ID: "1", Identifier: "T-1", Title: "t", State: "To Do",

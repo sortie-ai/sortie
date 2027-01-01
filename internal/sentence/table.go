@@ -61,6 +61,11 @@ const heldForChecks = "The handoff waits for the checks of {{if .Commit}}commit 
 const (
 	blockersTerminal = "{{if .Several}}every blocker reaches{{else}}the blocker reaches{{end}} a terminal state"
 	resetsIn         = "{{if .HasReset}}, resets in {{duration .ResetsIn}}{{end}}"
+	shortAhead       = "{{if .Ahead}}{{plural .Ahead \"issue ahead\" \"issues ahead\"}}{{else}}no issues ahead{{end}}"
+	longAhead        = "{{if .Ahead}}{{plural .Ahead \"waiting issue is\" \"waiting issues are\"}} ahead of this one." +
+		"{{else}}No waiting issue is ahead of this one.{{end}}"
+	// A hold with no clears source gets no template, and rendering one logs an error.
+	noRelease = `{{""}}`
 )
 
 // errorDetail ends a run-error sentence with the text the stored error
@@ -471,20 +476,25 @@ var table = map[string]parts{
 		long:   "The tracker returned an incomplete list of the issue's blockers, and Sortie dispatches no issue whose blockers it cannot check.",
 		clears: "Released when the tracker returns the whole blocker list and none is open.",
 	},
+	"hold_earlier_issue_unread": {
+		short:  "Blockers of an issue ahead not read yet",
+		long:   "This issue waits because the blockers of an issue ahead of it are not read yet. A later poll reads them.",
+		clears: noRelease,
+	},
 	"hold_agent_slots_global": {
-		short:  "No free agent slot: {{count .Used}} of {{count .Limit}} running",
-		long:   "All agent slots are taken: {{count .Used}} of {{count .Limit}} under `agent.max_concurrent_agents`. Sortie dispatches the issue once a running session ends.",
-		clears: "Released when a running session ends.",
+		short:  "{{count .Limit}} of {{count .Limit}} agent slots taken, " + shortAhead,
+		long:   "All agent slots are taken: {{count .Limit}} of {{count .Limit}} under `agent.max_concurrent_agents`. " + longAhead,
+		clears: noRelease,
 	},
 	"hold_agent_slots_state": {
-		short:  "No free agent slot for {{.State}}: {{count .Used}} of {{count .Limit}} running",
-		long:   "All agent slots for {{.State}} are taken: {{count .Used}} of {{count .Limit}} under `agent.max_concurrent_agents_by_state`. Sortie dispatches the issue once one of those sessions ends or its issue leaves {{.State}}.",
-		clears: "Released when one of those sessions ends or its issue leaves {{.State}}.",
+		short:  "{{count .Limit}} of {{count .Limit}} {{.State}} slots taken, " + shortAhead,
+		long:   "All agent slots for {{.State}} are taken: {{count .Limit}} of {{count .Limit}} under `agent.max_concurrent_agents_by_state`. " + longAhead,
+		clears: noRelease,
 	},
 	"hold_ssh_hosts": {
 		short:  "No free SSH host",
-		long:   "Every SSH host runs as many sessions as its per-host limit allows. Sortie dispatches the issue once a session on one of them ends.",
-		clears: "Released when a session on an SSH host ends.",
+		long:   "No SSH host has room for another session under its per-host limit.",
+		clears: noRelease,
 	},
 	"hold_spend_daily": {
 		short:  "Daily spend ceiling reached" + resetsIn,

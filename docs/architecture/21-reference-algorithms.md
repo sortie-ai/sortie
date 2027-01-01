@@ -38,12 +38,13 @@ function start_service(once_mode):
     retry_attempts: {},
     completed: set(),
     handoff_holds: by_issue_id(persisted_holds),
+    blocker_round: set(),                                  // runtime-only (Section 8.2)
     agent_totals: {input_tokens: 0, output_tokens: 0, total_tokens: 0, seconds_running: 0},
     usage_windows: {}
   }
 
   for entry in persisted_retries:
-    state = reconstruct_retry_timer(state, entry)
+    state = reconstruct_retry_timer(state, entry)        // an entry already due keeps a slot (Section 8.4)
 
   startup_terminal_workspace_cleanup()
 
@@ -167,7 +168,8 @@ on_tick(state, once):
     schedule_tick(state.poll_interval_ms)
     return state
 
-  sorted = sort_for_dispatch(issues)
+  sorted = sort_for_dispatch(issues, current_config().dispatch)   // candidate order entry, priority rank, created_at, identifier (Section 8.2)
+  check_priority_names(current_config().dispatch)                 // warns about written names the tracker does not have, once for each set
 
   # Also re-evaluates an issue it already holds that has a pending fix reaction
   # (ci, review, bot-review, merge-conflict) not waiting as "issue_state".
@@ -193,8 +195,12 @@ on_tick(state, once):
       once.candidates = ids(sorted)
     sorted = once.dispatch_input(sorted)
 
+  wake_capacity_waiting_retries(state)
+  kept = kept_slots(state)                               // taken once for the pass
+  pass = {round: state.blocker_round, evaluated: false, left_unread: false}
+
   for issue in sorted:
-    if no_available_slots(state):
+    if no_available_slots(state, kept):                  // global slots, or SSH places, beyond the kept ones
       if once != null:
         once.defer_from(issue, sorted, slot)            // this candidate and every later one wait for capacity
       break
@@ -202,7 +208,11 @@ on_tick(state, once):
     # Refuses an issue with a handoff hold, and, after a hold ended outside the
     # active states, one that no direct read has shown active since and no
     # listing has lacked (Section 8.2).
-    if should_dispatch(issue, state):
+    # Skips an issue whose state has no slot beyond the kept ones. Reads
+    # blockers under the rule of Section 8.2, which marks the pass evaluated,
+    # adds an issue found not ready to pass.round, and holds the ready issues
+    # behind an unread one with earlier_issue_unread.
+    if should_dispatch(issue, state, kept, pass):
       # A candidate that failed a gate of its own keeps that reason; this
       # one passed them all and only the hold keeps it from starting.
       if spend_hold != none:
@@ -210,6 +220,12 @@ on_tick(state, once):
         if once != null:
           once.drop(issue.id)                            // the run does not wait for the window to reset
           once.outcomes[issue.id] = (issue.identifier, stopped)
+        continue
+      issue, dispatch_read, dispatchable = hold_for_stage_hop(issue, state)   // Section 16.4
+      if not dispatchable:
+        pass.round.add(issue.id)                         // a check of its own holds it, so it takes no further read
+        if once != null:
+          once.defer(issue.id, tick)                     // evaluated again on the next tick
         continue
       # Right after rule resolution and before the adapter lookup.
       # The model is the one the dispatch is configured with, not the runtime's
@@ -219,13 +235,9 @@ on_tick(state, once):
       held, hold = usage_limit_gate(state, agent_kind, model, own_retry=false, grace=state.poll_interval_ms, now())
       if held:
         record_candidate_hold(state, issue, usage_limit, hold)   // the candidate takes no slot; later candidates are still evaluated
+        pass.round.add(issue.id)                         // so one agent's issues do not take every blocker read
         if once != null:
           once.drop(issue.id)                            // the run does not wait for the reset
-        continue
-      issue, dispatch_read, dispatchable = hold_for_stage_hop(issue, state)   // Section 16.4
-      if not dispatchable:
-        if once != null:
-          once.defer(issue.id, tick)                     // evaluated again on the next tick
         continue
       # An issue with a pending park release reads its comments once its
       # agent kind, template, and attempt settings pass (Section 16.4), then
@@ -239,6 +251,7 @@ on_tick(state, once):
         if err != null:
           release_host(issue.id)
           hold(issue, park_comments_unread)
+          pass.round.add(issue.id)
           if once != null:
             once.defer(issue.id, tick)                   // the next tick reads again
           continue
@@ -246,6 +259,7 @@ on_tick(state, once):
         if err != null:
           release_host(issue.id)
           hold(issue, park_comments_unread)
+          pass.round.add(issue.id)
           if once != null:
             once.defer(issue.id, tick)                   // the next tick reads again
           continue
@@ -258,6 +272,9 @@ on_tick(state, once):
       # A candidate that holds a standing escalation is read against the
       # handoff state before it is claimed (Section 16.3).
       state = end_outside_handoff(state, issue.id, issue.state)
+      # An issue whose agent kind, template, or attempt settings are refused
+      # joins pass.round too. The "issue dispatched" record carries the
+      # issue's order entry and priority name (Section 13.1).
       state = dispatch_issue(issue, state, attempt=null, continuation_context=seed, release=release, posted=posted, dispatch_read=dispatch_read)
       if release != null and issue.id in state.running:
         consume_park_release(state, issue.id)            // deletes the pending release and its row
@@ -265,13 +282,16 @@ on_tick(state, once):
         once.dispatched(issue.id)                        // an agent kind, template, or attempt setting dispatch_issue refuses drops the ID and records failed
     else if once != null:
       // No slot for the issue's state: defer(slot). Blocker read failed or
-      // not budgeted: defer(tick). Ineligible, blocked, or blockers
-      // incomplete: drop; no later tick dispatches it.
+      // not made, for the issue or one before it: defer(tick). Ineligible,
+      // blocked, or blockers incomplete: drop; no later tick dispatches it.
       once.note_skip(issue, skip_reason)
 
-  # No session can free a slot once nothing runs.
-  if once != null and state.running is empty:
+  # No session can free a slot once nothing runs and no retry keeps one.
+  if once != null and state.running is empty and kept_slots(state) is empty:
     once.drop_slot_waiters()
+
+  if pass.evaluated and not pass.left_unread:
+    state.blocker_round = set()                          // the round ends
 
   # Reached only when the candidate fetch succeeded; §13.7.2 states the rule.
   state = prune_acknowledgements(state)
@@ -282,6 +302,20 @@ on_tick(state, once):
   notify_observers()
   schedule_tick(state.poll_interval_ms)
   return state
+```
+
+The poll tick and the wake leave a kept slot free. The event loop also runs the wake after worker exits.
+
+```text
+function kept_slots(state):                               // total, and by lowercased issue state where known
+  return count of state.retry_attempts entries that keep a slot
+
+function wake_capacity_waiting_retries(state):
+  taken = kept_slots(state)
+  for entry in retries waiting for a free slot, earliest due first:
+    if a slot is free for the entry's state beyond the running sessions and taken:
+      taken.add(entry.state)
+      make_retry_due_now(state, entry)                    // the entry keeps its slot until the fire
 ```
 
 The release pass judges each park by a confirmed state, so a listing that trails Sortie's own state change does not read as a person moving the issue:
@@ -838,6 +872,7 @@ function reconcile_review_comments(state):
     schedule_retry(state, pending.issue_id, pending.attempt, {
       identifier: pending.identifier,
       delay_type: continuation,
+      keeps_slot: true,                 # every reaction fix and label command does (Section 8.4)
       continuation_context: {"review_comments": review_context},
       reaction_kind: "review",
       continuation_target: the pull request of pending     # every retry and the run of this fix carry it
@@ -1675,6 +1710,7 @@ on_worker_exit(issue_id, reason, worker_result, state):
           state = schedule_retry(state, issue_id, 1, {
             identifier: running_entry.identifier,
             delay_type: continuation,
+            keeps_slot: true,
             session_id: worker_result.session_id or running_entry.session_id
           })
         else:
@@ -1696,6 +1732,7 @@ on_worker_exit(issue_id, reason, worker_result, state):
         state = schedule_retry(state, issue_id, 1, {
           identifier: running_entry.identifier,
           delay_type: continuation,
+          keeps_slot: true,
           session_id: worker_result.session_id or running_entry.session_id
         })
       # else: the retry slot (Section 7.5) is occupied, so this exit
@@ -2035,7 +2072,7 @@ on_retry_timer(issue_id, state, release_held=false):
     if retry_entry.hold_rearmed:                         // a held retry keeps its attempt number until a slot frees; the same holds when no SSH host is free
       return rearm_retry(state, issue_id, retry_entry.attempt, state.poll_interval_ms, retry_entry, hold_rearmed=true)
     // a full slot is no failed attempt: recheck one poll interval ahead at the same attempt;
-    // a worker exit that frees a slot makes the entry due at once (waits_for_capacity)
+    // a worker exit or a poll tick that finds a slot free makes the entry due at once (waits_for_capacity)
     return schedule_retry(state, issue_id, retry_entry.attempt, {
       identifier: issue.identifier,
       error: "no available orchestrator slots",

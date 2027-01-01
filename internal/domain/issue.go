@@ -31,10 +31,19 @@ type Issue struct {
 	// Description is the issue body text. Empty string when absent.
 	Description string
 
-	// Priority is the numeric priority where lower numbers are higher
-	// priority in dispatch sorting. Nil when unavailable or
-	// non-numeric.
+	// Priority is the tracker's own priority number, read by rule
+	// conditions and prompts; it does not order dispatch. Nil when
+	// unavailable or non-numeric.
 	Priority *int
+
+	// PriorityName is the tracker's own word for the priority, empty when
+	// it gives none.
+	PriorityName string
+
+	// PriorityRank is the place in the tracker's priority order, lower
+	// first, nil without a priority. It is comparable only among the
+	// issues of one listing.
+	PriorityRank *int
 
 	// State is the current tracker state name (e.g. "To Do",
 	// "In Progress"). Stored with original casing; the orchestrator
@@ -274,21 +283,22 @@ func (iss *Issue) ToTemplateMap() map[string]any {
 	}
 
 	return map[string]any{
-		"id":          iss.ID,
-		"identifier":  iss.Identifier,
-		"title":       iss.Title,
-		"description": iss.Description,
-		"priority":    priority,
-		"state":       iss.State,
-		"branch_name": iss.BranchName,
-		"url":         iss.URL,
-		"labels":      labels,
-		"assignee":    iss.Assignee,
-		"issue_type":  iss.IssueType,
-		"parent":      parent,
-		"comments":    comments,
-		"blocked_by":  blockedBy,
-		"created_at":  iss.CreatedAt,
-		"updated_at":  iss.UpdatedAt,
+		"id":            iss.ID,
+		"identifier":    iss.Identifier,
+		"title":         iss.Title,
+		"description":   iss.Description,
+		"priority":      priority,
+		"priority_name": iss.PriorityName,
+		"state":         iss.State,
+		"branch_name":   iss.BranchName,
+		"url":           iss.URL,
+		"labels":        labels,
+		"assignee":      iss.Assignee,
+		"issue_type":    iss.IssueType,
+		"parent":        parent,
+		"comments":      comments,
+		"blocked_by":    blockedBy,
+		"created_at":    iss.CreatedAt,
+		"updated_at":    iss.UpdatedAt,
 	}
 }

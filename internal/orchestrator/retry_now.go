@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"log/slog"
-	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -114,14 +113,17 @@ func (o *Orchestrator) recordRetryRequest(ctx context.Context, entry *RetryEntry
 	return o.store.SaveRequestedRetry(ctx, row, operatorEvent(storage.AuditRetryRequested, objectID, "", now, by))
 }
 
-// makeRetryDueNow re-arms entry in place as due at now, in memory only. A
-// rebuilt entry would lose the runtime-only fields the fire reads, and the
-// fire must find the entry a timer firing at its due time finds, so only the
-// schedule changes. Must run on the event loop.
+// makeRetryDueNow re-arms entry in place as due at now, in memory only, and
+// has it keep a slot, rather than wait for one, until it fires. A rebuilt entry would lose the
+// runtime-only fields the fire reads, and the fire must find the entry a timer
+// firing at its due time finds, so the schedule is not rebuilt. Must run on the
+// event loop.
 func (o *Orchestrator) makeRetryDueNow(issueID string, entry *RetryEntry, now time.Time) {
 	entry.scheduledAt = now
 	entry.scheduledDelayMS = 0
 	entry.DueAtMS = now.UnixMilli()
+	entry.keepsSlot = true
+	entry.waitsForCapacity = false
 	o.armRetryTimerNow(issueID, entry)
 }
 
@@ -134,25 +136,27 @@ func (o *Orchestrator) armRetryTimerNow(issueID string, entry *RetryEntry) {
 	entry.TimerHandle = time.AfterFunc(0, func() { o.onRetryFire(issueID) })
 }
 
+// keptSlots counts the slots kept for the retries that are about to fire. A
+// retry counts against the state a capacity shortage read for it, else against
+// the state of its issue identity.
+func keptSlots(state *State) slotCount {
+	var kept slotCount
+	for _, entry := range state.RetryAttempts {
+		if entry.keepsSlot {
+			kept.add(cmp.Or(entry.capacityState, entry.IssueIdentity.State))
+		}
+	}
+	return kept
+}
+
 // wakeCapacityWaitingRetries makes due now the retries that found no free
-// slot or SSH host, earliest due first, so a slot a worker exit just freed
-// is not left idle until their next recheck. reservedByState counts, by
-// lowercased issue state, the retries the exits just scheduled for
-// themselves, a continuation's short delay among them: their slots are
-// theirs, globally and under their state's limit, so a waiter never takes
-// the slot a multi-turn issue is about to come back to. A waiter whose state
-// has no free slot under its per-state limit, counting those reservations
-// and the waiters woken before it, stays asleep. A woken retry that still
-// finds no capacity is re-armed for its recheck again, keeping its attempt.
-// Must run on the event loop.
-func (o *Orchestrator) wakeCapacityWaitingRetries(ctx context.Context, reservedByState map[string]int) {
-	remaining := GlobalAvailableSlots(o.state.MaxConcurrentAgents, len(o.state.Running))
-	for _, reserved := range reservedByState {
-		remaining -= reserved
-	}
-	if remaining <= 0 {
-		return
-	}
+// slot or SSH host, earliest due first, so a freed slot is not left idle until
+// their next recheck. It gives out only the slots free beyond the running
+// sessions and the kept slots, globally and per state. A woken retry that
+// still finds no capacity is re-armed for its recheck again, keeping its
+// attempt. Must run on the event loop.
+func (o *Orchestrator) wakeCapacityWaitingRetries(ctx context.Context) {
+	taken := keptSlots(o.state)
 	var waiting []*RetryEntry
 	for _, entry := range o.state.RetryAttempts {
 		if entry.waitsForCapacity {
@@ -165,22 +169,11 @@ func (o *Orchestrator) wakeCapacityWaitingRetries(ctx context.Context, reservedB
 		}
 		return strings.Compare(a.IssueID, b.IssueID)
 	})
-	takenByState := maps.Clone(reservedByState)
-	if takenByState == nil {
-		takenByState = make(map[string]int)
-	}
 	for _, entry := range waiting {
-		if remaining == 0 {
-			return
-		}
-		stateKey := strings.ToLower(entry.capacityState)
-		stateRunning := RunningCountByState(o.state.Running, entry.capacityState) + takenByState[stateKey]
-		if StateAvailableSlots(entry.capacityState, o.state.MaxConcurrentByState, stateRunning, remaining) == 0 {
+		if !hasSlotBeyond(o.state, taken, entry.capacityState) {
 			continue
 		}
-		takenByState[stateKey]++
-		remaining--
-		entry.waitsForCapacity = false
+		taken.add(entry.capacityState)
 		log := logging.WithIssue(o.logger, entry.IssueID, entry.Identifier)
 		o.makeRetryDueNow(entry.IssueID, entry, time.Now())
 		if !isKnownReactionKind(entry.ReactionKind) {

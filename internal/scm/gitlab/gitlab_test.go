@@ -955,6 +955,7 @@ func TestFetchCandidateIssues(t *testing.T) {
 				t.Errorf("issues[%d].Identifier = %q, want %q", i, issues[i].Identifier, want)
 			}
 		}
+		adaptertest.AssertCandidatePriority(t, "gitlab", issues, nil)
 		for _, iss := range issues {
 			if iss.Comments != nil {
 				t.Errorf("issue %s: Comments = %v, want nil", iss.Identifier, iss.Comments)

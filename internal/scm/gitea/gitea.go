@@ -42,6 +42,7 @@ func init() {
 		ValidateTrackerConfig:  validateConfig,
 		RequiresTerminalStates: true,
 		BlockerSource:          registry.BlockersPerIssue,
+		IssueFields:            registry.DeclareIssueFields(),
 	})
 }
 
@@ -260,7 +261,7 @@ func (a *GiteaAdapter) fetchLabelNames(ctx context.Context) (map[string]struct{}
 // A token scoped without read:organization gets a 403 instead, for a user and
 // an organization alike, because the server checks the scope before it
 // resolves the owner. That 403 also reads as no organization labels. It is a
-// warning only when an active label is then missing, because on an
+// warning only when an active or order label is then missing, because on an
 // organization repository that label may be an organization label the check
 // could not see. A 401 and every other failure return, so a rejected token is
 // not hidden.
@@ -275,10 +276,11 @@ func (a *GiteaAdapter) readCatalogLabelNames(ctx context.Context, states issueki
 	case err == nil, domain.IsNotFound(err):
 	case scmcore.IsRefused(err):
 		level := slog.LevelDebug
-		if len(states.MissingActiveLabels(giteaLabelNames(repoLabels))) > 0 {
+		repoNames := giteaLabelNames(repoLabels)
+		if len(states.MissingActiveLabels(repoNames)) > 0 || len(states.MissingOrderLabels(repoNames)) > 0 {
 			level = slog.LevelWarn
 		}
-		a.log.Log(ctx, level, "organization labels not readable, checking active labels against repository labels only",
+		a.log.Log(ctx, level, "organization labels not readable, checking configured labels against repository labels only",
 			slog.String("owner", a.owner), slog.Any("error", err))
 	default:
 		return nil, err
@@ -408,7 +410,7 @@ func (a *GiteaAdapter) FetchCandidateIssues(ctx context.Context) ([]domain.Issue
 
 	issues := make([]domain.Issue, 0)
 	err := trackermetrics.Track(a.metrics, "fetch_candidates", func() error {
-		a.model.CheckActiveLabels(ctx, states, func(ctx context.Context) ([]string, error) {
+		a.model.CheckConfiguredLabels(ctx, states, func(ctx context.Context) ([]string, error) {
 			return a.readCatalogLabelNames(ctx, states)
 		})
 

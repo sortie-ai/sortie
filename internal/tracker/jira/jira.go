@@ -37,6 +37,12 @@ func init() {
 		RequiresAPIKey:        true,
 		ValidateTrackerConfig: validateConfig,
 		BlockerSource:         registry.BlockersFromCandidates,
+		IssueFields: registry.DeclareIssueFields(
+			registry.IssueFieldPriorityNumber,
+			registry.IssueFieldPriorityName,
+			registry.IssueFieldPriorityRank,
+			registry.IssueFieldIssueType,
+		),
 	})
 }
 
@@ -340,8 +346,9 @@ func isLocalEndpoint(host string) bool {
 
 // FetchCandidateIssues returns issues in configured active states
 // for the configured project. Comments are set to nil on all returned
-// issues. Results are ordered by priority then creation time. An empty
-// active list returns no issue and sends no request.
+// issues. Results are ordered by priority, most urgent first, then by
+// creation time, and each issue's PriorityRank follows that order. An
+// empty active list returns no issue and sends no request.
 func (a *JiraAdapter) FetchCandidateIssues(ctx context.Context) ([]domain.Issue, error) {
 	active := a.TrackerStates().Active
 	if len(active) == 0 {
@@ -353,9 +360,30 @@ func (a *JiraAdapter) FetchCandidateIssues(ctx context.Context) ([]domain.Issue,
 		var fetchErr error
 		jql := buildCandidateJQL(a.project, active, a.queryFilter)
 		issues, fetchErr = a.paginatedSearch(ctx, jql, searchFields)
+		rankByListingOrder(issues)
 		return fetchErr
 	})
 	return issues, err
+}
+
+// rankByListingOrder sets each PriorityRank from the order in which the
+// priorities first appear in issues, which must be sorted by priority.
+func rankByListingOrder(issues []domain.Issue) {
+	// A priority id says nothing about its place: an admin can add and
+	// reorder priorities. Data Center also lists unset issues first and
+	// Cloud lists them last, so they take no rank.
+	ranks := make(map[int]int)
+	for i := range issues {
+		if issues[i].Priority == nil {
+			continue
+		}
+		rank, seen := ranks[*issues[i].Priority]
+		if !seen {
+			rank = len(ranks) + 1
+			ranks[*issues[i].Priority] = rank
+		}
+		issues[i].PriorityRank = &rank
+	}
 }
 
 // FetchIssueByID returns a fully populated issue including comments.

@@ -4644,6 +4644,7 @@
               "blockers_unresolved",
               "blockers_incomplete",
               "blocked_by",
+              "earlier_issue_unread",
               "daily_spend_ceiling",
               "weekly_spend_ceiling",
               "monthly_spend_ceiling",
@@ -4694,6 +4695,9 @@
       },
       "HoldSlotResponse": {
         "properties": {
+          "ahead": {
+            "type": "integer"
+          },
           "limit": {
             "type": "integer"
           },
@@ -4710,7 +4714,8 @@
         "required": [
           "scope",
           "used",
-          "limit"
+          "limit",
+          "ahead"
         ],
         "type": "object"
       },
@@ -7875,6 +7880,12 @@
           },
           "priority": {
             "$ref": "#/components/schemas/ShapePriority"
+          },
+          "priority_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "title": {
             "items": {

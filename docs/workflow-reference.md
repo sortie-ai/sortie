@@ -309,7 +309,7 @@ The Gitea adapter talks to a self-hosted Gitea instance over the Gitea REST API 
 - `project` is the repository in **`owner/repo`** form (for example `sortie-ai/sortie`): exactly one slash, with a non-empty owner and repository.
 - `active_states`, `terminal_states`, and `handoff_state` name repository **labels**, compared case-insensitively (the adapter lowercases them). The adapter carries no default labels. An open issue is dispatched only when it carries a label from `active_states`, so labeling an issue is how an operator hands it to Sortie, and an open issue with none of the configured state labels is left alone. `terminal_states` must be non-empty, because a closed issue reads as its first entry. An empty `active_states` dispatches nothing, and validation rejects a workflow with both lists empty. Configure `active_states` with the labels a dispatched Gitea issue must carry.
 
-Gitea has no transition workflow, so the adapter derives an issue's state from its labels: it scans the configured terminal, then handoff, then active labels in list order and takes the first match. A closed issue reads as the first terminal label it carries, otherwise as the first entry of `terminal_states`. An open issue carrying no configured state label is in no state and is not dispatched. A running issue whose state label is removed stops at the second consecutive poll that reads no state label, and its workspace stays. An issue carrying more than one configured state label logs a warning and keeps the first match. The adapter warns once about each active label that neither the repository nor its organization has, `in_progress_state` excepted; it reads the organization's labels only when the token has the `read:organization` scope, and otherwise checks the repository's labels alone and, when an active label is missing from them, also warns that it could not read the organization's, and `sortie --dry-run` logs how many open issues it skipped for carrying no state label. A configured label that does not yet exist in the repository is created on demand the first time an issue transitions into it.
+Gitea has no transition workflow, so the adapter derives an issue's state from its labels: it scans the configured terminal, then handoff, then active labels in list order and takes the first match. A closed issue reads as the first terminal label it carries, otherwise as the first entry of `terminal_states`. An open issue carrying no configured state label is in no state and is not dispatched. A running issue whose state label is removed stops at the second consecutive poll that reads no state label, and its workspace stays. An issue carrying more than one configured state label logs a warning and keeps the first match. The adapter warns once about each active label, `in_progress_state` excepted, and each label `dispatch.candidate_order` writes, patterns excepted, that neither the repository nor its organization has; it reads the organization's labels only when the token has the `read:organization` scope, and otherwise checks the repository's labels alone and, when one of those labels is missing from them, also warns that it could not read the organization's, and `sortie --dry-run` logs how many open issues it skipped for carrying no state label. A configured label that does not yet exist in the repository is created on demand the first time an issue transitions into it.
 
 `handoff_state` and `in_progress_state` also name repository labels. At transition time the adapter adds the target label first, then removes the labels of the other configured states, so the issue never reads as being in no state between the two writes. A move to a terminal label then closes the issue, and a move to an active label reopens a closed one. A move to the handoff state is refused for a closed issue. The issue carries the labels of exactly one configured state afterward, and labels outside the configured states are never touched. Gitea imposes no transition graph, so any open issue can move to any configured state. The dispatch-time `in_progress_state` transition runs through this same label swap, so its generic validation rules (must appear in `active_states`, must not collide with `terminal_states` or `handoff_state`) apply unchanged.
 
@@ -357,7 +357,7 @@ The GitLab adapter talks to GitLab.com or a self-managed instance over the GitLa
 - `project` is the project's full namespace path (for example `group/project`) or its numeric project ID (for example `"1"`, quoted so YAML keeps it a string). GitLab nests subgroups to any depth, so `group/subgroup/project` is equally valid and the adapter enforces no one-slash rule, unlike the GitHub and Gitea `owner/repo` grammar. A project in a user namespace works the same way. Write the path unencoded: the adapter percent-encodes it once for the API path, and `sortie validate` rejects a value that is already percent-encoded.
 - `active_states`, `terminal_states`, and `handoff_state` name project or group **labels**, compared case-insensitively (the adapter lowercases them). The adapter carries no default labels. An open issue is dispatched only when it carries a label from `active_states`, so labeling an issue is how an operator hands it to Sortie, and an open issue with none of the configured state labels is left alone. `terminal_states` must be non-empty, because a closed issue reads as its first entry. An empty `active_states` dispatches nothing, and validation rejects a workflow with both lists empty. Configure `active_states` with the labels a dispatched GitLab issue must carry.
 
-GitLab has no transition workflow, so the adapter derives an issue's state from its labels: it scans the configured terminal, then handoff, then active labels in list order and takes the first match. A closed issue reads as the first terminal label it carries, otherwise as the first entry of `terminal_states`. An open issue carrying no configured state label is in no state and is not dispatched. A running issue whose state label is removed stops at the second consecutive poll that reads no state label, and its workspace stays. An issue carrying more than one configured state label logs a warning and keeps the first match. The adapter warns once about each active label the project does not hold, inherited group labels included and `in_progress_state` excepted, and `sortie --dry-run` logs how many open issues it skipped for carrying no state label.
+GitLab has no transition workflow, so the adapter derives an issue's state from its labels: it scans the configured terminal, then handoff, then active labels in list order and takes the first match. A closed issue reads as the first terminal label it carries, otherwise as the first entry of `terminal_states`. An open issue carrying no configured state label is in no state and is not dispatched. A running issue whose state label is removed stops at the second consecutive poll that reads no state label, and its workspace stays. An issue carrying more than one configured state label logs a warning and keeps the first match. The adapter warns once about each active label the project does not hold, inherited group labels included and `in_progress_state` excepted, and about each such label that `dispatch.candidate_order` writes, patterns excepted, and `sortie --dry-run` logs how many open issues it skipped for carrying no state label.
 
 GitLab label names are case-sensitive, and attaching a name no label matches creates that label rather than failing. Configuring `review` for a project that already holds `Review` would therefore leave the project with two near-duplicate labels. To prevent that, the adapter reads the project label catalog at startup, project labels and inherited group labels alike, and rewrites every configured state label to the casing the project already stores. Spell the configured labels however you like; the adapter writes the project's spelling. A configured label the project does not hold yet is not an error: it is created the first time an issue transitions into it.
 
@@ -419,7 +419,7 @@ tracker:
 Fix {{ .issue.identifier }}: {{ .issue.title }}
 ```
 
-Four prompt-template variables (see [Section 5.2](#52-template-input-variables)) are always empty for this tracker, so a template that reads them renders nothing rather than failing: `{{ .issue.priority }}`, because GitLab issues carry no priority field; `{{ .issue.blocked_by }}`, because Community Edition has no blocking relationship between issues; `{{ .issue.parent }}`, because the issue route exposes no sub-issue relationship; and `{{ .issue.branch_name }}`, because GitLab computes branch names in the UI rather than storing one on the issue. Both `{{ .issue.id }}` and `{{ .issue.identifier }}` are the project-scoped issue number (GitLab's `iid`), the number shown as `#7` in the GitLab UI, never the instance-global issue ID.
+The prompt-template variables below (see [Section 5.2](#52-template-input-variables)) are always empty for this tracker, so a template that reads them renders nothing rather than failing: `{{ .issue.priority }}` and `{{ .issue.priority_name }}`, because GitLab issues carry no priority field; `{{ .issue.blocked_by }}`, because Community Edition has no blocking relationship between issues; `{{ .issue.parent }}`, because the issue route exposes no sub-issue relationship; and `{{ .issue.branch_name }}`, because GitLab computes branch names in the UI rather than storing one on the issue. Both `{{ .issue.id }}` and `{{ .issue.identifier }}` are the project-scoped issue number (GitLab's `iid`), the number shown as `#7` in the GitLab UI, never the instance-global issue ID.
 
 ---
 
@@ -1259,9 +1259,9 @@ dispatch:
       stage: <label> # optional; selects the rule by an issue label; excludes match; taken literally
       next: <rule-name> # optional; the rule a successful run advances the issue to; the named rule must carry stage
       match: # optional; absent or empty match block matches every issue (catch-all) on a rule without stage
-        labels: ["bug", "p0-*"]  # string or list; glob; OR within key
+        labels: ["bug", "p0-*"]  # string or list; glob; case-insensitive; OR within key
         issue_type: ["Bug"]      # string or list; case-insensitive equality
-        priority: { lte: 2 }    # predicate object; exactly one of eq, in, lt, lte, gt, gte
+        priority: { lte: 2 }    # name, list of names, or exactly one of eq, in, lt, lte, gt, gte
         identifier: ["FE-*"]    # string or list; glob; matched against issue.identifier
         assignee: ["alice"]     # string or list; case-insensitive equality
         title: ["[docs]", "wip:"] # string or list; whole words; case-insensitive
@@ -1273,6 +1273,9 @@ dispatch:
   default: # optional
     agent: <kind>     # optional; defaults to top-level agent.kind
     template: <path>  # optional; defaults to the WORKFLOW.md Markdown body
+  candidate_order: # optional; non-empty list; the order in which waiting issues start
+    - priority: [Urgent, High] # an entry writes any of rule, labels, state, priority
+    - rest # every issue no other entry takes
 ```
 
 #### Dispatch rules
@@ -1283,6 +1286,7 @@ dispatch:
 | `partials` | list of strings | No | _(none)_ | Files whose define blocks every prompt template can call with `{{ template "name" . }}`. Each entry is a path or a glob pattern relative to the `WORKFLOW.md` directory. Absent, null, and an empty list select no file. See [Partials](#partials). |
 | `rules` | list of rule objects | No | _(none)_ | Dispatch rules. A rule with `stage` is selected by its label first; the other rules are evaluated in YAML order and the first match wins. |
 | `default` | map | No | _(none)_ | Fallback selection when no rule matches. Keys: `agent`, `template`. |
+| `candidate_order` | list | No | _(absent)_ | The order in which waiting issues start. Each entry is a map of conditions or the word `rest`. See [Candidate order](#candidate-order). |
 
 Each rule in `dispatch.rules` is a map with the following keys. A rule must carry at least one of `match`, `stage`, `agent`, `template`, or a settings block; `next` alone does not count. A key that names a registered agent kind is the rule's settings block; any other key is unrecognized and fails the load.
 
@@ -1300,9 +1304,9 @@ The `match` block accepts only these keys:
 
 | Field | Type | Matching | Description |
 | ----- | ---- | -------- | ----------- |
-| `labels` | string or list | Glob (any element) | Matches when the issue carries at least one label matching any pattern. Patterns use `path.Match` glob syntax (e.g., `bug/*`, `*-urgent`). Matched against the adapter-normalized lowercase label set. |
+| `labels` | string or list | Glob (any element) | Matches when the issue carries at least one label matching any pattern. Patterns use `path.Match` glob syntax (e.g., `bug/*`, `*-urgent`). Matched against the adapter-normalized lowercase label set, ignoring the letter case of the pattern. |
 | `issue_type` | string or list | Case-insensitive equality (any element) | Matches when the issue type equals any list entry. |
-| `priority` | predicate object | Numeric comparison | Single-operator predicate. See Priority predicates below. An issue with no priority never matches. |
+| `priority` | name, list of names, or predicate object | Case-insensitive name equality, or numeric comparison | See [Priority predicates](#priority-predicates). An issue without the name or the number the rule compares never matches. |
 | `identifier` | string or list | Glob (any element) | Matches when `issue.identifier` glob-matches any pattern, in the case the adapter produced. |
 | `assignee` | string or list | Case-insensitive equality (any element) | Matches when the issue assignee equals any list entry. |
 | `title` | string or list | Whole-word phrase (any element) | Matches when any phrase appears in the issue title as whole words, ignoring letter case. A phrase has no wildcards. See [Title phrases](#title-phrases). |
@@ -1426,14 +1430,18 @@ Each reset logs `stage hop count reset` with the `trigger`. Moving a stage label
 Stage labels are checked first (see [Stage labels](#stage-labels)). For an issue that carries none, evaluation of the rules without `stage` applies AND logic across keys and OR logic within a single key:
 
 - A `match` block succeeds only when every present key is satisfied.
-- A key whose value is a list succeeds when any element matches. A `labels`, `issue_type`, `identifier`, or `assignee` key whose value is null or an empty list is left out of the match instead, while for `title` it fails the load.
+- A key whose value is a list succeeds when any element matches. A `labels`, `issue_type`, `identifier`, or `assignee` key whose value is null or an empty list is left out of the match instead, while for `title` it fails the load. A null `priority` is left out too, and an empty list of priority names fails the load.
 - An absent or empty `match` block on a rule without `stage` always succeeds (catch-all). A rule with `stage` has no `match` block and is never part of this evaluation.
 
 String-valued keys (`labels`, `issue_type`, `identifier`, `assignee`, `title`) accept either a single string or a list of strings. A scalar is treated as a one-element list.
 
 #### Priority predicates
 
-The `priority` key takes a predicate object with exactly one operator key:
+The `priority` key takes the tracker's own names for a priority, or a predicate object. It takes the same values in `match` and in [`dispatch.candidate_order`](#candidate-order).
+
+Names are one string or a list, such as `priority: [Urgent, High]`, compared without regard to letter case and with no glob characters.
+
+A predicate object has exactly one operator key and compares the tracker's priority number:
 
 | Operator | Meaning |
 | -------- | ------- |
@@ -1444,7 +1452,21 @@ The `priority` key takes a predicate object with exactly one operator key:
 | `gt` | Priority is greater than value |
 | `gte` | Priority is greater than or equal to value |
 
-For `in`, the value is a list of integers (e.g., `{ in: [1, 2] }`). For all other operators, the value is a single integer. An issue with no priority never matches a `priority` predicate.
+For `in`, the value is a list of integers (e.g., `{ in: [1, 2] }`). For all other operators, the value is a single integer. An issue without the name or the number that the condition compares never matches it.
+
+The tracker decides which form can match, and the priority order of waiting issues:
+
+| `tracker.kind` | Number | Name | Priority order |
+| -------------- | ------ | ---- | -------------- |
+| `jira` | The id of the priority | The name | Jira's own, taken from the candidate query |
+| `linear` | The level, `1` to `4` | `Urgent`, `High`, `Medium`, `Low` for `1` to `4` | The level |
+| `file` | The number in the file | None | The number |
+| `github` | None | The option of the `Priority` issue field | The option order in the field's definition |
+| `gitlab`, `gitea` | None | None | None |
+
+On Jira, write names, because the ids need not follow the order Jira shows. Where a tracker gives no priority of its own, match a label instead, with `labels`.
+
+On GitHub.com, Sortie reads the single-select issue field named `Priority`, ignoring letter case. A field with another name or type reads as no priority, and so does a renamed field or one hidden from the token. Sortie reads the option order from the field's definition on each poll whose candidates carry a value, which costs one point of GitHub's GraphQL rate limit. When that read fails or finds no such field, Sortie keeps the last order it read, or orders by age before it has read one, and logs `priority field order not read`.
 
 #### Title phrases
 
@@ -1698,6 +1720,57 @@ dispatch:
 ```
 
 The two named rules carry `match` blocks. The third rule has no `match` block and acts as the terminal catch-all. Each rule carries a `template:` path that is relative to the `WORKFLOW.md` directory and uses forward-slash separators.
+
+#### Candidate order
+
+`dispatch.candidate_order` is one list that orders the issues waiting for an agent.
+
+```yaml
+dispatch:
+  candidate_order:
+    - rule: incident                 # meets the conditions of this rule
+    - priority: [Urgent, High]       # the tracker's own names
+    - state: Ready to Deploy
+    - rest                           # every issue no other entry takes
+    - labels: ["priority/low", "chore/*"]
+  rules:
+    - name: incident
+      match:
+        labels: ["incident"]
+      template: ./prompts/incident.md
+```
+
+This is the order in which waiting issues start. It does not stop a running session, and an issue that has started keeps its turn: its next session, or a retry, comes before the list. A retry that waits out a backoff holds no slot meanwhile. An issue between two stages, or released from a park, waits again and takes its place in the list.
+
+- An issue belongs to the first entry it meets. One that meets none belongs to `rest`, which is last when it is not written. An entry after `rest` is how you write "do last".
+- Within an entry, issues start in the tracker's [priority order](#priority-predicates), those without a priority last, then by creation time, oldest first, then by identifier. Without the setting, all waiting issues are ordered this way.
+- The conditions of one entry must all hold, and the names within one condition are alternatives. A single name may stand without a list.
+- A reload applies at the next poll.
+
+| Condition | Compared with | Patterns | Letter case |
+| --------- | ------------- | -------- | ----------- |
+| `labels` | The issue's labels | Glob, as in `match` | Ignored |
+| `state` | The issue's state as Sortie reads it | None | Ignored |
+| `priority` | The tracker's own name, or its number through a [predicate](#priority-predicates) | None | Ignored |
+| `rule` | The `match` block or the stage label of the named rule | None | Exact, as in `next` |
+
+A `rule` condition uses the rule's conditions and does not ask which rule runs the issue, so an incident that an earlier rule routes keeps its place. A rule with neither `stage` nor `match` takes every issue.
+
+A retry that is about to fire keeps one agent slot, and a poll starts no waiting issue in it. The kept slot counts against `agent.max_concurrent_agents`, the limit of the issue's state, and SSH capacity. This covers a continuation after a run, and a pull request fix or label command, each due about a second after it is scheduled, a retry made due by a freed slot or by an operator's request to run it now, and a retry already due when Sortie starts. A retry in backoff, one held by a spend window or a usage limit, a paused one, and one that waits for a free slot keep nothing. Retries that wait for a free slot get the free slots before a poll starts a waiting issue.
+
+On GitHub.com, issues start in the order of the `Priority` field without this list, so an issue marked `Low` starts before an issue whose field is empty. For a field with the options `Urgent`, `High`, `Medium`, and `Low`, this list puts `Low` last:
+
+```yaml
+dispatch:
+  candidate_order:
+    - priority: [Urgent, High, Medium]
+    - rest
+    - priority: Low
+```
+
+Every `dry-run: candidate` record and the `issue dispatched` record carry `order_entry` when the workflow sets the list, and `priority_name` when the issue has one. `order_entry` gives the entry's index and conditions, as in `[1] priority: Urgent, High`, or reads `rest` for an issue no entry takes when `rest` is not written. `retried issue dispatched` carries neither, because the list does not order retries.
+
+Some trackers log a warning for a written name they do not know, once, and again after the written names change. The GitHub, GitLab, and Gitea trackers log `candidate order label missing from tracker labels` with the `label`, and do not check patterns. Linear and GitHub log `priority name missing from tracker priorities` with the `priority`, for names written in rules and in the list. GitHub checks against the last field definition it read. The offline warnings are listed in [Section 8](#8-dispatch-preflight-validation) and the errors in [Section 9.2](#92-configuration-errors).
 
 #### Further reading (optional)
 
@@ -2340,7 +2413,7 @@ For path fields (`workspace.root`, `db_path`), tilde (`~`) expansion still appli
 | `tracker.handoff_evidence`             | No override variable exists; set it in the front matter. The value is matched against the closed set as written, so `$VAR` indirection does not apply. |
 | `notifications`                        | List of pass-through destination maps; no single-value representation. Backend secrets are referenced via `$SORTIE_*` indirection from inside the entry (see Section 2.11), not as field-level overrides. |
 | `reactions.*` (including `reactions.label_commands`) | No override variables exist; reaction configuration comes from WORKFLOW.md |
-| `dispatch.*`                           | No override variables exist; rule definitions and template paths come from WORKFLOW.md |
+| `dispatch.*`                           | No override variables exist; rule definitions, the candidate order, and template paths come from WORKFLOW.md |
 | `comment_feed.*`                       | No override variables exist; the feed's configuration comes from WORKFLOW.md |
 | `self_review.*`                        | Verification commands are security-sensitive privileged configuration that must come from the version-controlled WORKFLOW.md |
 | Extensions (`server`, `worker`, `token_rates`, the rest of `price_table`, etc.) | Extension-defined; would couple core env parsing to extensions. `price_table.fetch` is the one extension field with an override, `SORTIE_PRICE_TABLE_FETCH` |
@@ -3622,7 +3695,7 @@ A hop record stores the type, labels, and state with the hop, and Sortie restore
 
 **Held issues (`held`):**
 
-Each element of `held` describes one eligible issue in an active state that the latest dispatch pass held back instead of dispatching, with why and what releases it. The list is always present, `[]` when the pass held nothing, and sorted by `issue_identifier` and then `issue_id`; `counts.held` equals its length. An issue appears in one place: it is not listed here while it is running, scheduled for a retry, held by a budget, parked, waiting on a pending reaction, or between stages, and an issue between stages serves its hold on its `between_stages` row. A held issue is not an active issue, so it is not in `active` and adds nothing to `counts.attention` or `attention`. Sortie keeps the list in memory only: it is empty until a poll tick has run the dispatch loop and after a restart, and a tick that returns before the loop, because its dispatch preflight or its candidate fetch failed, leaves it as it was.
+Each element of `held` describes one eligible issue in an active state that the latest dispatch pass held back instead of dispatching, with why and what releases it. The list is always present, `[]` when the pass held nothing, and in dispatch order, the order in which the pass went through the candidates, whatever each row waits for; `counts.held` equals its length. An issue appears in one place: it is not listed here while it is running, scheduled for a retry, held by a budget, parked, waiting on a pending reaction, or between stages, and an issue between stages serves its hold on its `between_stages` row. A held issue is not an active issue, so it is not in `active` and adds nothing to `counts.attention` or `attention`. Sortie keeps the list in memory only: it is empty until a poll tick has run the dispatch loop and after a restart, and a tick that returns before the loop, because its dispatch preflight or its candidate fetch failed, leaves it as it was.
 
 | Field                | Type             | Description |
 | -------------------- | ---------------- | ----------- |
@@ -3638,23 +3711,24 @@ The `hold` object of a held row and of a between-stages row has these members.
 
 | Field          | Type              | Description |
 | -------------- | ----------------- | ----------- |
-| `reason`       | string            | Why the pass held the issue, one of the values below, and the API's OpenAPI description enumerates them. A client MUST tolerate a `reason` its copy of the description does not list, one a newer version serves, and show `reason_text` and `release_text`. |
+| `reason`       | string            | Why the pass held the issue, one of the values below, and the API's OpenAPI description enumerates them. A client MUST tolerate a `reason` its copy of the description does not list, one a newer version serves, and show `reason_text`, and `release_text` when it is not empty. |
 | `held_since`   | string            | When a dispatch pass first held the issue, as an RFC 3339 timestamp in UTC. Never `null`. It does not change while later passes keep the issue held, whatever their reasons, nor across a candidate fetch that fails. It is new when a pass that runs the loop does not hold the issue and a later pass does, and after a restart. |
 | `blockers`     | array or `null`   | Non-null exactly for `blocked_by`: every blocker whose state is empty or not terminal, in the order the tracker returned them. Each has `issue_id`, `issue_identifier`, `display_identifier` (omitted when the tracker needs no qualified form), and `state` (omitted when the tracker returned none, masked). |
-| `slot`         | object or `null` | Non-null exactly for `agent_slots_full`. `scope` is `global` or `state`; `state` is the issue's tracker state as the pass read it, present exactly for `state` and masked; `used` is the sessions running against the limit; `limit` is the limit. |
+| `slot`         | object or `null` | Non-null exactly for `agent_slots_full`. `scope` is `global` or `state`; `state` is the issue's tracker state as the pass read it, present exactly for `state` and masked; `used` is the sessions running against the limit, below `limit` while a slot is [kept for a retry](#candidate-order); `limit` is the limit; `ahead` is the number of rows of `held` that stand before the issue. `ahead` counts only rows of `held`, so an issue shown in `active` can start first. |
 | `resets_at`    | string or `null`  | Non-null exactly for the spend reasons and `usage_limit`: when the holding window or usage limit resets, as an RFC 3339 timestamp in UTC. |
 | `agent_kind`   | string or absent  | Present exactly for `usage_limit`: the agent kind whose new sessions the hold stops. |
 | `model_only`   | boolean or absent | Present and `true` for a `usage_limit` hold that stops the agent kind on one configured model alone. Absent when the hold stops every model of the kind. |
 | `model`        | string or absent  | The configured model a `model_only` hold stops. Absent for a hold on every model and for the runtime's default model. |
 | `reason_text`  | string            | A short sentence without a final period. |
-| `release_text` | string            | One sentence, ending with a period, that says what releases the hold. |
+| `release_text` | string            | One sentence, ending with a period, that says what releases the hold. Empty for `agent_slots_full`, `ssh_hosts_full`, and `earlier_issue_unread`, where `reason_text` says it all, and a client then shows no line. |
 
 | `reason`                                                      | The pass held the issue because |
 | ------------------------------------------------------------- | ------------------------------- |
 | `blocked_by`                                                  | A blocker is in a non-terminal state or has none. |
 | `blockers_unresolved`                                         | Reading the blockers failed, or an earlier failure halted blocker reads for the pass. |
-| `blockers_not_read`                                           | The pass reads the blockers of a limited number of issues in turn and did not reach this one. |
+| `blockers_not_read`                                           | The pass did not read the issue's blockers. A pass reads the blockers of a limited number of issues. It also passes over an issue that an earlier poll of the round read and found blocked or unreadable, or that a later check held, such as an agent's usage limit or a failed comment read. A round ends with the first poll that leaves no issue unread. |
 | `blockers_incomplete`                                         | The tracker declared the blocker list incomplete. |
+| `earlier_issue_unread`                                        | The blockers of an issue ahead of this one are not read yet. A later poll reads them. |
 | `agent_slots_full`                                            | The global agent slot limit or the limit of the issue's state is taken. |
 | `ssh_hosts_full`                                              | Every SSH host runs as many sessions as its per-host limit allows. |
 | `daily_spend_ceiling`, `weekly_spend_ceiling`, `monthly_spend_ceiling` | A spend window holds dispatch. |
@@ -3662,7 +3736,7 @@ The `hold` object of a held row and of a between-stages row has these members.
 | `usage_limit`                                                 | The agent provider refused a session because the account's usage limit is reached, and Sortie starts no session of the issue's agent kind (on that model alone, for a hold with `model_only`) until it resets. |
 | `park_comments_unread`                                        | A person released the issue's park, and the read of the comments the next run receives, or of the record of the comments Sortie posted, failed. |
 
-While a spend window holds, an issue whose blockers are clear shows the spend reason, and so does every issue a full capacity limit stops, because a freed slot would not dispatch it while the window holds. A usage-limit hold on an issue's agent kind does the same with the reason `usage_limit`, and a spend window ranks above it. Without a spend window, a full global agent slot limit or SSH capacity stops the pass before it checks blockers, so an issue that also has an open blocker shows the capacity reason until a pass reaches it with capacity free; the pass reads no blocker for the issues it classifies this way.
+While a spend window holds, an issue whose blockers are clear, with no unread issue ahead of it, shows the spend reason, and so does every issue a full capacity limit stops, because a freed slot would not dispatch it while the window holds. A usage-limit hold on an issue's agent kind does the same with the reason `usage_limit`, and a spend window ranks above it. Without a spend window, a global agent slot limit or SSH capacity that running sessions and kept slots fill stops the pass before it checks blockers, so an issue that also has an open blocker shows the capacity reason until a pass reaches it with capacity free; the pass reads no blocker for the issues it classifies this way.
 
 **Active issues (`active`):**
 
@@ -3881,7 +3955,7 @@ A session whose `usage_arrival` is `none` contributes nothing to the token total
 | `dispatch.rules[].name` | string or absent | The rule's name. Omitted when it has none. |
 | `dispatch.rules[].selected_by` | string | `stage` for a rule that carries a stage label, `catch_all` for a rule with no `match` block, and `match` otherwise. |
 | `dispatch.rules[].stage` | string or absent | The stage label as written. Present only when `selected_by` is `stage`. |
-| `dispatch.rules[].match` | object or absent | Present exactly when `selected_by` is `match`. Holds each non-empty key of the rule's `match` block: `labels`, `issue_type`, `title`, `identifier`, and `assignee` as lists in the order written, and `priority` as `{"op": "<op>", "value": n}` for `eq`, `lt`, `lte`, `gt`, and `gte`, or `{"op": "in", "values": [...]}` for `in`. |
+| `dispatch.rules[].match` | object or absent | Present exactly when `selected_by` is `match`. Holds each non-empty key of the rule's `match` block: `labels`, `issue_type`, `title`, `identifier`, and `assignee` as lists in the order written, and `priority` as `{"op": "<op>", "value": n}` for `eq`, `lt`, `lte`, `gt`, and `gte`, or `{"op": "in", "values": [...]}` for `in`. A rule that writes priority names serves them as written in `priority_names` and has no `priority`. |
 | `dispatch.rules[].next` | string or absent | The rule that follows this one. Omitted when the rule has none. |
 | `dispatch.rules[].agent_kind` | string | The agent kind dispatch resolves for the rule. |
 | `dispatch.rules[].usage_arrival` | string | The rule's usage-reporting arrival, derived like `agent.usage_arrival` from the rule's kind. The rule's settings block does not change it. |
@@ -6126,7 +6200,8 @@ All fields from the tracker, normalized into a stable structure regardless of th
 | `.issue.identifier`  | string          | Human-readable ticket key (e.g., `PROJ-123`).                                                                                                    |
 | `.issue.title`       | string          | Issue summary/title.                                                                                                                             |
 | `.issue.description` | string          | Full issue description body. Empty string when absent.                                                                                           |
-| `.issue.priority`    | integer or nil  | Numeric priority (lower = higher priority). `nil` when unavailable.                                                                              |
+| `.issue.priority`    | integer or nil  | The tracker's own priority number, which `match.priority` operators compare. It does not order dispatch. `nil` when the tracker gives none.      |
+| `.issue.priority_name` | string        | The tracker's own name for the priority. Empty string when there is none.                                                                        |
 | `.issue.state`       | string          | Current tracker state name.                                                                                                                      |
 | `.issue.branch_name` | string          | Tracker-provided branch metadata. Empty string when absent.                                                                                      |
 | `.issue.url`         | string          | Web URL to the issue in the tracker. Empty string when absent.                                                                                   |
@@ -6818,6 +6893,7 @@ Sortie watches `WORKFLOW.md` for filesystem changes and automatically re-reads a
 | `reactions.label_commands.*`                    | **No effect.** Requires restart. The reaction config is built once at construction.            |
 | `reactions.merge_completion.*`                  | **No effect.** Requires restart. The reaction config, `target_state` included, is built once at construction. |
 | `claude-code.*`, `codex.*`, `agent-client-protocol.*` | Future worker attempts, not in-flight sessions. Each attempt resolves its kind's block when it starts. |
+| `dispatch.candidate_order`             | The next poll tick.                                                                            |
 | `dispatch.rules[].next`                | Future worker exits, not in-flight sessions. A reload that removes `next`, or the rule it names, makes the next exit take the handoff write. |
 | `dispatch.max_consecutive_hops`        | Future worker exits, not in-flight sessions. The count already kept for an issue is unchanged. |
 | `dispatch.partials`                    | Future worker attempts, not in-flight sessions. Sortie reads every partial again on every load and does not watch the files, so an edit to a partial applies at the next tick's defensive reload, or at once when `WORKFLOW.md` is touched. |
@@ -6878,8 +6954,9 @@ Before dispatching work, the orchestrator validates the workflow configuration. 
 | `next` requires `tracker.handoff_state` | A rule carries `next` while `handoff_state` is empty. Checked entirely offline, with no tracker call. |
 | Every `match` key recognized | A `match` key is not one of `labels`, `issue_type`, `priority`, `identifier`, `assignee`, `title`. |
 | Every `title` key lists phrases | A `title` key is null, bare, or an empty list; its value is not a string or a list; a list element is not a string; or a phrase is empty or only white space. The errors and their fields are listed in [Section 9.2](#92-configuration-errors). |
-| `priority` predicate has exactly one operator | Zero or more than one of `eq`, `in`, `lt`, `lte`, `gt`, `gte`. |
+| `priority` holds names or one operator | An empty list of names, a blank name, a value that is not a name, a list of names, or a map, or a map with zero or more than one of `eq`, `in`, `lt`, `lte`, `gt`, `gte`. |
 | Glob patterns syntactically valid | A `labels` or `identifier` pattern fails `path.Match`. |
+| `dispatch.candidate_order` well formed | The list, an entry, or a condition is malformed, or no issue can reach an entry. The errors and their fields are listed in [Section 9.2](#92-configuration-errors). |
 | Every referenced `agent` kind registered | `dispatch.rules[*].agent` or `dispatch.default.agent` names an unregistered adapter. |
 | Every rule settings block well formed | A block is named for a kind other than the one the rule runs, is not a map, writes `kind`, `command`, or one of the four `agent` timeouts, belongs to a rule with no `name` or named `default`, or a key of `dispatch.default` names an agent kind. The errors and their fields are listed in [Section 9.2](#92-configuration-errors). |
 | `dispatch.stage.collision` | A rule's stage label equals, ignoring case, a state or a label Sortie applies to issues: an active or terminal state, `tracker.handoff_state`, `tracker.in_progress_state`, `tracker.no_change_state`, a reaction's `escalation_label`, or the parking label. The message names the rule, the stage label, and what it collides with, and one error is reported for each rule and each collision. |
@@ -6899,9 +6976,21 @@ Before dispatching work, the orchestrator validates the workflow configuration. 
 
 An empty `tracker.active_states` draws the warning `tracker.active_states.empty` (`tracker.active_states is empty, so no issue is dispatched`) and does not block startup.
 
+**Dispatch condition warnings.** `sortie validate` prints the warnings below, and the running service does not log them. They need no tracker call.
+
+| Check | Message |
+| ----- | ------- |
+| `dispatch.candidate_order.inactive_state` | `dispatch.candidate_order[1].state: "Ready to Deploy" is not in tracker.active_states, so no waiting issue is in it` |
+| `dispatch.condition.never_matches`, no priority | `dispatch.rules[0].match.priority never matches: tracker kind "gitea" gives an issue no priority of its own; match the label instead, with labels` |
+| `dispatch.condition.never_matches`, a number where there are only names | `... gives a priority a name and no number; write the name` |
+| `dispatch.condition.never_matches`, a name where there are only numbers | `... gives a priority a number and no name; write the number, as in { lte: 2 }` |
+| `dispatch.condition.never_matches`, `issue_type` | `... gives an issue no type; match the label instead, with labels` |
+
+`never_matches` covers `match.priority`, `match.issue_type`, and the `priority` condition of `dispatch.candidate_order`.
+
 **Rule settings blocks in preflight.** Every adapter check that reads a settings block runs once for the top-level block of each kind the configuration reaches and again for each rule's resolved block, so a fault a rule inherits from the top-level block is reported for the top-level block and again for each rule that inherits it. A kind other than `agent.kind` whose every selector is a rule carrying that kind's block needs no top-level block, and its top-level block alone is not checked, because no attempt reads it alone. The same checks run for each attempt when it starts: an attempt whose resolved block fails an error-severity check starts no session (see [Freeze-on-dispatch](#freeze-on-dispatch)), which keeps a reload from carrying a bad block into a retry or a continuation that never passes the per-tick preflight.
 
-**Advisory warnings vs. configuration errors:** An unknown key placed directly under `dispatch` (alongside `partials`, `rules`, `default`, and `max_consecutive_hops`) produces an `unknown_sub_key` advisory warning and does not block startup. Unknown keys nested deeper are rejected as configuration errors that fail the load: an unrecognized key inside a rule map (`dispatch.rules[*]`) that does not name a registered agent kind, inside `dispatch.default`, or inside a `match` block. The key that names a rule's own agent kind is its settings block and draws no `unknown_sub_key` warning. The asymmetry matters: a typo like `lables:` inside `match`, or a stray key on a rule, is caught as an error so it cannot silently disable a rule, while a typo at the top `dispatch` level is flagged as a warning without preventing startup.
+**Advisory warnings vs. configuration errors:** An unknown key placed directly under `dispatch` (alongside `partials`, `rules`, `default`, `max_consecutive_hops`, and `candidate_order`) produces an `unknown_sub_key` advisory warning and does not block startup. Unknown keys nested deeper are rejected as configuration errors that fail the load: an unrecognized key inside a rule map (`dispatch.rules[*]`) that does not name a registered agent kind, inside `dispatch.default`, inside a `match` block, or inside a `dispatch.candidate_order` entry. The key that names a rule's own agent kind is its settings block and draws no `unknown_sub_key` warning. The asymmetry matters: a typo like `lables:` inside `match`, or a stray key on a rule, is caught as an error so it cannot silently disable a rule, while a typo at the top `dispatch` level is flagged as a warning without preventing startup.
 
 **Template analysis in `sortie validate`.** `sortie validate` analyzes every prompt template of the workflow: the Markdown body, the default template, and each rule template. The analysis follows a call into a define block when the call passes the root data (`.` outside every `range` and `with` body, or `$`), so a variable that a partial reads and the data does not hold is reported as `unknown_var`. Each template warning starts with the file and the line that hold it, in the form `<file> (line <n>): <message>`, and a warning that sits in a partial names the partial. A define block of a partial that no prompt template calls draws an `unused_partial` warning, one for each such block. Template warnings never change the result or the exit status. A workflow that fails to load reports the load error and no template warnings.
 
@@ -7049,6 +7138,17 @@ These errors are raised during typed config construction from the parsed front m
 | `config: dispatch.rules[<i>].match.title: expected a phrase or a list of phrases, got <shape>` followed by `; quote the phrase` (`; quote a phrase that contains ": ", as in "fix: typo"` for a map) | The `title` value is not text or a list. `<shape>` is `a number`, `a true/false value`, `a map`, or `a value of an unexpected type`, such as an unquoted date. | Quote the phrase, as in `title: "404"`. |
 | `config: dispatch.rules[<i>].match.title[<j>]: expected a phrase, got <shape>` followed by a quoting hint | Element `<j>` of a `title` list is not text. `<shape>` is `a list` for an unquoted `- [infra]` (hint `; quote a phrase that starts with "[", as in "[infra]"`), `a map` for an unquoted `- fix: typo` (hint `; quote a phrase that contains ": ", as in "fix: typo"`), `a number`, `a true/false value`, or `a value of an unexpected type` (hint `; quote the phrase`), or `no value` for a bare `-` (no hint). | Quote the phrase, or remove the element. |
 | `config: dispatch.rules[<i>].match.title[<j>]: a phrase needs a character other than white space` | Phrase `<j>` of a `title` value is empty or only white space; a single phrase reports `title[0]`. | Write a phrase with a visible character, or remove it. |
+| `config: dispatch.rules[<i>].match.priority: needs at least one name` | The list of priority names is empty. | Write a name, or remove the key. |
+| `config: dispatch.rules[<i>].match.priority[<j>]: a name needs a character other than white space` | A priority name is blank. | Write the tracker's name for the priority. |
+| `config: dispatch.rules[<i>].match.priority: expected a priority name, a list of names, or one of eq, in, lt, lte, gt, gte` | The value is not a name, a list of names, or an operator map. | Write one of those forms. |
+| `config: dispatch.candidate_order: expected a non-empty list` | The value is not a list, or is empty. | Write at least one entry, or remove the key. |
+| `config: dispatch.candidate_order[<i>]: expected labels, state, priority or rule, or the word rest` | An entry is not a map or `rest`, or is an empty map. | Write a condition or `rest`. |
+| `config: dispatch.candidate_order[<i>].<key>: unknown condition; expected labels, state, priority or rule` | An entry has another key. | Remove or correct the key. |
+| `config: dispatch.candidate_order[<i>].<condition>: needs at least one name` | A condition is null or an empty list. | Write a name, or remove the condition. |
+| `config: dispatch.candidate_order[<i>].<condition>[<j>]: a name needs a character other than white space` | A name is blank. | Write a name. |
+| `config: dispatch.candidate_order[<i>].labels[<j>]: invalid glob pattern: <cause>` | A label pattern is malformed. | Correct the pattern. |
+| `config: dispatch.candidate_order[<i>].rule[<j>]: "<name>" names no dispatch rule` | No rule has the name `<name>`. | Write the `name` of a rule in `dispatch.rules`. |
+| `config: dispatch.candidate_order[<i>]: no issue reaches this entry, because entry <k> takes them all` | Every issue the entry could take meets entry `<k>` first, a second `rest` included. Only written names are compared, so a pattern that covers another is not detected. | Remove the entry, or move it above entry `<k>`. |
 | `config: dispatch.default.<key>: dispatch.default carries no settings block; the top-level <key> block holds the default settings` | A key of `dispatch.default` names an agent kind. | Move the settings to the top-level block of that kind. |
 | `config: tracker.kind: expected string, got <type>`                             | `tracker.kind` is not a string (e.g., integer, boolean, list).           | Ensure the value is a string, quoted if necessary.                                                                                   |
 | `config: tracker.endpoint: expected string, got <type>`                         | `tracker.endpoint` is not a string (e.g., integer, boolean, list).       | Ensure the value is a string, quoted if necessary.                                                                                   |
@@ -7237,6 +7337,7 @@ A flat reference of every configuration field, for quick lookup. The "Env Overri
 | `self_review.verification_timeout_ms`   | integer          | `120000`                     | —                                        | Per-command timeout                                                                    |
 | `self_review.max_diff_bytes`            | integer          | `102400`                     | —                                        | Diff truncation limit                                                                  |
 | `self_review.reviewer`                  | string           | `"same"`                     | —                                        | Only `"same"` in v1                                                                    |
+| `dispatch.candidate_order`              | list             | _(absent)_                   | _(none)_                                 | The order in which waiting issues start; entries of `rule`, `labels`, `state`, `priority`, or `rest`; applies at the next poll |
 | `dispatch.partials`                     | `[string]`       | `[]` (empty)                 | —                                        | Paths or glob patterns relative to the `WORKFLOW.md` directory; files whose define blocks every prompt template can call; read again on every load |
 | `notifications`                         | `[map]`          | _(absent)_                   | —                                        | Destination list; `notify_operator` is registered only when an entry receives `agent.message` |
 | `notifications[].kind`                  | string           | _(required)_                 | —                                        | Destination discriminator; v1: `webhook`, `slack`, `telegram`, `discord`, and the built-in `tracker_comment`  |

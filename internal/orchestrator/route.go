@@ -290,17 +290,17 @@ func normalizeDispatchRuleName(name string) string {
 // key does not participate in the match.
 func matchRule(m config.DispatchMatch, issue domain.Issue) bool {
 	if len(m.Labels) > 0 {
-		if !anyGlobMatch(m.Labels, issue.Labels) {
+		if !matchLabels(m.Labels, issue.Labels) {
 			return false
 		}
 	}
 	if len(m.IssueType) > 0 {
-		if !anyCIEq(m.IssueType, issue.IssueType) {
+		if !config.ContainsName(m.IssueType, issue.IssueType) {
 			return false
 		}
 	}
 	if len(m.Assignee) > 0 {
-		if !anyCIEq(m.Assignee, issue.Assignee) {
+		if !config.ContainsName(m.Assignee, issue.Assignee) {
 			return false
 		}
 	}
@@ -310,10 +310,7 @@ func matchRule(m config.DispatchMatch, issue domain.Issue) bool {
 		}
 	}
 	if m.Priority != nil {
-		if issue.Priority == nil {
-			return false
-		}
-		if !priorityPredicateMatch(m.Priority, *issue.Priority) {
+		if !matchPriority(m.Priority, issue) {
 			return false
 		}
 	}
@@ -323,6 +320,14 @@ func matchRule(m config.DispatchMatch, issue domain.Issue) bool {
 		}
 	}
 	return true
+}
+
+// matchLabels reports whether any label matches any pattern, ignoring the
+// letter case of the pattern; labels arrive lowercased.
+func matchLabels(patterns, labels []string) bool {
+	return slices.ContainsFunc(patterns, func(pattern string) bool {
+		return anyGlobMatch([]string{strings.ToLower(pattern)}, labels)
+	})
 }
 
 // anyGlobMatch reports whether any candidate value matches any
@@ -339,23 +344,6 @@ func anyGlobMatch(patterns, values []string) bool {
 			if ok {
 				return true
 			}
-		}
-	}
-	return false
-}
-
-// anyCIEq reports whether value equals any entry in allowed under
-// case-insensitive comparison. Empty value never matches a non-empty
-// allowed entry, so issues without an assignee never satisfy an
-// assignee rule.
-func anyCIEq(allowed []string, value string) bool {
-	if value == "" {
-		return false
-	}
-	lower := strings.ToLower(value)
-	for _, a := range allowed {
-		if strings.ToLower(a) == lower {
-			return true
 		}
 	}
 	return false
@@ -486,10 +474,16 @@ func isUnspacedScriptRune(r rune) bool {
 	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar)
 }
 
-// priorityPredicateMatch dispatches by operator. Unknown operators
-// return false defensively; the builder rejects unknown operators at
-// load time.
-func priorityPredicateMatch(p *config.PriorityPredicate, value int) bool {
+// matchPriority reports whether the issue's priority satisfies p. An issue
+// without the name or the number that p compares never does.
+func matchPriority(p *config.PriorityPredicate, issue domain.Issue) bool {
+	if p.Op == "name" {
+		return config.ContainsName(p.Names, issue.PriorityName)
+	}
+	if issue.Priority == nil {
+		return false
+	}
+	value := *issue.Priority
 	switch p.Op {
 	case "eq":
 		return value == p.Value

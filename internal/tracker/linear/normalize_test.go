@@ -40,20 +40,22 @@ func TestNormalizeIssue(t *testing.T) {
 	got := normalizeIssue(li, nil)
 
 	want := domain.Issue{
-		ID:          "uuid-1",
-		Identifier:  "SOR-5",
-		Title:       "Title",
-		Description: "body",
-		Priority:    new(2),
-		State:       "In Progress",
-		BranchName:  "tasks/sor-5-anything/with/slashes",
-		URL:         "https://linear.app/org/issue/SOR-5/title",
-		Labels:      []string{"feature", "backend"},
-		Assignee:    "Ada Lovelace",
-		Parent:      &domain.ParentRef{ID: "uuid-parent", Identifier: "SOR-1"},
-		BlockedBy:   []domain.BlockerRef{{ID: "uuid-b", Identifier: "SOR-7", State: "Backlog"}},
-		CreatedAt:   "2026-06-10T09:00:00.000Z",
-		UpdatedAt:   "2026-06-12T14:30:00.000Z",
+		ID:           "uuid-1",
+		Identifier:   "SOR-5",
+		Title:        "Title",
+		Description:  "body",
+		Priority:     new(2),
+		PriorityName: "High",
+		PriorityRank: new(2),
+		State:        "In Progress",
+		BranchName:   "tasks/sor-5-anything/with/slashes",
+		URL:          "https://linear.app/org/issue/SOR-5/title",
+		Labels:       []string{"feature", "backend"},
+		Assignee:     "Ada Lovelace",
+		Parent:       &domain.ParentRef{ID: "uuid-parent", Identifier: "SOR-1"},
+		BlockedBy:    []domain.BlockerRef{{ID: "uuid-b", Identifier: "SOR-7", State: "Backlog"}},
+		CreatedAt:    "2026-06-10T09:00:00.000Z",
+		UpdatedAt:    "2026-06-12T14:30:00.000Z",
 	}
 
 	if !reflect.DeepEqual(got, want) {
@@ -324,25 +326,6 @@ func TestSortCommentsByCreatedAt(t *testing.T) {
 	want := []string{"oldest", "middle", "newest", "tied-a", "tied-b"}
 	if got := commentIDs(comments); !reflect.DeepEqual(got, want) {
 		t.Errorf("sortCommentsByCreatedAt order = %v, want %v", got, want)
-	}
-}
-
-func TestSortByPriorityThenCreated(t *testing.T) {
-	t.Parallel()
-
-	issues := []domain.Issue{
-		{Identifier: "no-prio-older", Priority: nil, CreatedAt: "2026-06-01"},
-		{Identifier: "prio2", Priority: new(2), CreatedAt: "2026-06-05"},
-		{Identifier: "prio1-newer", Priority: new(1), CreatedAt: "2026-06-10"},
-		{Identifier: "prio1-older", Priority: new(1), CreatedAt: "2026-06-02"},
-		{Identifier: "no-prio-newer", Priority: nil, CreatedAt: "2026-06-09"},
-	}
-
-	sortByPriorityThenCreated(issues)
-
-	want := []string{"prio1-older", "prio1-newer", "prio2", "no-prio-older", "no-prio-newer"}
-	if got := identifiers(issues); !reflect.DeepEqual(got, want) {
-		t.Errorf("sortByPriorityThenCreated order = %v, want %v (priority asc, nil last, then createdAt asc)", got, want)
 	}
 }
 

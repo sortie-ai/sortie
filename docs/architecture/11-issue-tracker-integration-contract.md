@@ -77,6 +77,10 @@ A tracker adapter must support these operations:
    - Error kinds are those of `fetch_issue_comments`. The adapter counts the call as one tracker operation, `fetch_author_kind`, and it is safe for concurrent use.
    - Caller: the issue comment feed, for a comment whose kind is unknown, before it asks `comment_author_can_write`, so that a bot with write access does not pass as a person on a run's first turn, which reuses a full read.
 
+15. `priority_names()`
+   - Return the priority names the tracker knows. The operation is optional: the Linear adapter returns its fixed names, and the GitHub adapter the names of the last field definition it read, without a request. An empty result with no error means the names are not known yet.
+   - Caller: the orchestrator, after a successful candidate listing, when the names written in `dispatch.candidate_order` and in dispatch rules differ from those last checked. Each written name the tracker lacks logs `priority name missing from tracker priorities` once. A result that is not known yet leaves the check for the next poll, and a failed read counts as a check.
+
 Both label operations share one matching rule and one visibility guarantee.
 
 - A stored label names the requested label when the two compare equal ignoring letter case, the comparison dispatch stage selection applies to the normalized label set. An issue that carries `Stage-Plan` and `stage-plan` carries neither after `remove_label("stage-plan")`. The adapter matches and confirms the requested label as given, without trimming. A label with no character other than white space returns `tracker_payload_error` before any request.
@@ -102,9 +106,24 @@ Additional normalization details:
 
 - `labels` -> lowercase strings, holding every label the issue carries
 - `blocked_by` -> derived from inverse relations where relation type is `blocks`
-- `priority` -> integer only (non-integers become null)
+- `priority` -> the tracker's own number, integer only (non-integers become null). Rule conditions and prompt templates read it, and it orders nothing.
+- `priority_name` -> the tracker's own word for the priority, empty when it gives none
+- `priority_rank` -> the place in the tracker's priority order, lower first, null without a priority. It is comparable only among the issues of one listing, and only the dispatch sort reads it (Section 8.2).
 - `created_at` and `updated_at` -> parse ISO-8601 timestamps
 - comments -> oldest first, whether they arrive with `fetch_issue_by_id` or through `fetch_issue_comments` or `fetch_issue_comment_changes`; each comment's `created_at` passes through as the tracker's text and MUST be RFC 3339 (fractional seconds optional, `Z` or `±hh:mm` offset) or the same form with a `±hhmm` offset, because the window of comments handed to the first run after a park release is computed from it. `author_id` passes through the tracker's account identity, a login or an account ID and never a display name, and is empty when the tracker reports no author; the file adapter, which has no account system, reports the fixture's author string. `author_kind` is `person`, `bot`, `app`, `external`, or empty, mapped from the tracker's own account metadata and never from a username pattern; it is empty when the read cannot tell. `updated_at` passes through the tracker's last-update timestamp text in the forms `created_at` accepts, and is empty when the tracker reports none.
+
+Each adapter declares at registration which of `priority_number` (the `priority` field), `priority_name`, `priority_rank`, and `issue_type` it fills, and a registration that declares nothing fails the adapter contract test. Validation reads the declaration to warn about a condition that never matches (Section 6.3).
+
+| Tracker | `priority` | `priority_name` | `priority_rank` | `issue_type` |
+| --- | --- | --- | --- | --- |
+| Jira | The priority id | The priority name | Order of first appearance in the candidate listing | Filled |
+| Linear | The level | Urgent, High, Medium, or Low for levels 1 to 4 | The level | Empty |
+| File | The number in the file | Empty | The number in the file | Filled |
+| GitHub | Null | The option of the `Priority` issue field | The option's position in the field's definition | Filled |
+| GitLab | Null | Empty | Null | Filled |
+| Gitea | Null | Empty | Null | Empty |
+
+The Jira candidate query sorts by priority, most urgent first, then by creation time, and the adapter ranks each priority id by its first appearance in that listing, because an id says nothing about its place once an administrator adds or reorders priorities. An issue without a priority takes no rank. Rule conditions keep comparing numbers with the id.
 
 Every issue returned by `fetch_candidate_issues` either carries an authoritative `blocked_by` or is marked `blockers_unresolved`, so the dispatch gate never treats an unread blocker list as an empty one. Each adapter declares which of three blocker sources it implements at registration: candidates carry every blocker already, the tracker has no blocking relation to carry, or a shared layer between the registry and the orchestrator completes the list per candidate, after the cheaper dispatch gates pass, for a candidate that reaches that gate. The declaration decides whether a per-issue read happens; nothing about it is inferred from a normalized field.
 
@@ -192,7 +211,7 @@ A `transition_issue` call reads the issue, plans the writes against one snapshot
 - A terminal target closes an open issue after the label writes. A closed issue with no terminal label that moves to an active state is reopened after the label writes.
 - After a successful transition the issue carries labels of exactly one configured state.
 
-A missing-label check runs at each candidate fetch. The adapter reads the tracker's label catalog only when the set of checked labels, the active states without `in_progress_state`, differs from the set last checked, and the first fetch always checks. The catalog is the repository labels on GitHub, the repository and organization labels on Gitea (a missing organization route reads as no labels, and so does one the token lacks the scope to read, which logs one WARN when an active label is then missing), and the project and inherited group labels on GitLab. Each active label the catalog lacks logs one WARN, and a failed catalog read logs one WARN and counts as checked. The check never fails the fetch. It leaves out `in_progress_state` and `handoff_state` because Sortie writes both labels itself and a failure to write one surfaces as a transition error, while no write ever surfaces a missing active label.
+A missing-label check runs at each candidate fetch. The checked labels are the active states without `in_progress_state` and the label names `dispatch.candidate_order` writes, patterns left out. The adapter reads the tracker's label catalog only when that set differs from the set last checked, and the first fetch always checks. The catalog is the repository labels on GitHub, the repository and organization labels on Gitea (a missing organization route reads as no labels, and so does one the token lacks the scope to read, which logs one WARN when a checked label is then missing), and the project and inherited group labels on GitLab. Each active label the catalog lacks logs one WARN, each listed label it lacks logs `candidate order label missing from tracker labels`, one catalog read serves both, and a failed catalog read logs one WARN and counts as checked. The check never fails the fetch. It leaves out `in_progress_state` and `handoff_state` because Sortie writes both labels itself and a failure to write one surfaces as a transition error, while no write ever surfaces a missing active label.
 
 The GitHub, Gitea, and GitLab subsections below record only where an adapter's native open/closed spelling or label handling diverges from this shared rule.
 
@@ -208,7 +227,7 @@ The Linear adapter targets Linear's single GraphQL endpoint (`https://api.linear
 
 **Normalization specifics.** Beyond the shared rules in Section 11.3:
 
-- `priority` is a Linear float where `0` means "no priority"; the adapter maps `0` to null and `1..4` to a non-null integer.
+- `priority` is a Linear float where `0` means "no priority"; the adapter maps `0` to null and `1..4` to a non-null integer. The level is also `priority_rank`, and `priority_name` is Urgent, High, Medium, or Low for levels 1 to 4.
 - `branch_name` comes from Linear's `branchName`, whose prefix is workspace-configurable; the adapter stores it as an opaque string and never parses it.
 - `assignee` resolves through `displayName`, then `name`, then `email`; only a null assignee maps to the empty string, so an assignee carrying just an email resolves to that email.
 - `blocked_by` is derived from `inverseRelations` nodes whose `type` equals `blocks`, matching the Section 11.3 rule, which was phrased for Linear's native relation model.
@@ -304,7 +323,7 @@ Label names are case-sensitive on GitLab, and attaching a name that matches no l
 
 #### 11.6.4 GitHub adapter
 
-The GitHub adapter targets the REST API (plus the search endpoint) at `tracker.endpoint`, which defaults to `https://api.github.com`, built on the shared HTTP client with no third-party GitHub client library. Its wire model is the closest of the three forges to Gitea's, issues plus labels plus an open/closed status, and the two diverge mainly in how each locates issues by state.
+The GitHub adapter targets the REST API (plus the search endpoint) at `tracker.endpoint`, which defaults to `https://api.github.com`, and reads the definition of the `Priority` issue field through GraphQL. Both are built on the shared HTTP client with no third-party GitHub client library. Its wire model is the closest of the three forges to Gitea's, issues plus labels plus an open/closed status, and the two diverge mainly in how each locates issues by state.
 
 **Authentication.** The resolved `tracker.api_key` is sent as a `Bearer` token in the `Authorization` header alongside a pinned API-version header. Unlike the Gitea and GitLab adapters, the constructor runs no credential or project preflight; a misconfigured token or an inaccessible repository surfaces on the first read rather than at startup.
 
@@ -315,7 +334,9 @@ The GitHub adapter targets the REST API (plus the search endpoint) at `tracker.e
 **Normalization specifics.** Beyond the shared rules in Section 11.3:
 
 - `id` and `identifier` are both the repository-scoped issue number as a string; GitHub's global issue id is never read.
-- `priority` is always null, because the adapter does not read the GitHub Priority issue field.
+- `priority` is always null, because GitHub gives a priority a name and no number.
+- `priority_name` is the option chosen in the single-select issue field named `Priority`, ignoring letter case, which the issue payload carries. A field of another name or type, a renamed field, and a field the token cannot see give no priority.
+- `priority_rank` is the chosen option's position in the field's definition, which the candidate fetch reads with one GraphQL query after the listing, and only when a candidate has a `priority_name`. An option without a position has no rank. When the read fails, or the answer has no such field, the listing succeeds with the last order read, which is empty before the first successful read, and the adapter logs `priority field order not read` once until a read succeeds.
 - `blocked_by` is not read on the candidate path: every candidate is marked `blockers_unresolved` by default, and the shared resolution layer reads the issue dependencies route (`/issues/{number}/dependencies/blocked_by`), the GitHub form of the inverse `blocks` relation described in Section 11.3, per candidate after the cheaper eligibility gates pass. A candidate whose payload carries a dependency summary proving it has no dependencies at all clears the flag without a read. The by-ID read (`fetch_issue_by_id`) still reads the same route directly and clears the flag.
 - `parent` comes from the issue's parent route; a missing parent (HTTP 404) normalizes to nil rather than an error.
 - `assignee` is the first entry of the issue's assignee list.
@@ -335,4 +356,4 @@ The GitHub adapter targets the REST API (plus the search endpoint) at `tracker.e
 - `add_label` attaches a label by name additively through GitHub's labels-add route, so existing labels are preserved. The label list in the response confirms the write, and a read of the issue's labels confirms it when that list lacks the label.
 - `remove_label` reads the issue's labels and deletes each matching stored spelling by name through the issue-label delete route. That route answers 404 both for a label that is already gone and for a missing issue, so a 404 is settled by a read of the issue's labels, which itself returns `tracker_not_found` for a missing issue.
 
-**Operator query filter.** `tracker.query_filter` (Section 5.3.1) is a raw GitHub search-qualifier fragment appended after the adapter's own `repo:`, `type:issue`, and `state:open` qualifiers. It merges into the search-endpoint candidate fetch when non-empty (an empty filter keeps candidate fetches on the plain issues-list route) and never into the closed-issue search `fetch_issues_by_states` performs for terminal-state matching, so an operator filter never hides a terminal issue from that lookup.
+**Operator query filter.** `tracker.query_filter` (Section 5.3.1) is a raw GitHub search-qualifier fragment appended after the adapter's own `repo:`, `type:issue`, and `state:open` qualifiers. It merges into the search-endpoint candidate fetch when non-empty (an empty filter keeps candidate fetches on the plain issues-list route) and never into the closed-issue search `fetch_issues_by_states` performs for terminal-state matching, so an operator filter never hides a terminal issue from that lookup. A fragment that contains `field.`, ignoring letter case, is sent with `advanced_search=true`, without which it matches nothing. No other fragment gets the flag, because it changes how several `repo`, `org`, or `user` qualifiers combine. A candidate search whose total exceeds 1,000 results logs `github search truncated at its result limit`, once until a listing stays within the limit, and the newest issues are the ones missing.

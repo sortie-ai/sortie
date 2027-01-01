@@ -1,10 +1,14 @@
 package orchestrator
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/sortie-ai/sortie/internal/config"
+	"github.com/sortie-ai/sortie/internal/domain"
+	"github.com/sortie-ai/sortie/internal/storage"
 	"github.com/sortie-ai/sortie/internal/waittest"
 )
 
@@ -75,17 +79,13 @@ func TestHandleRetryTimer_CapacityShortageKeepsAttempt(t *testing.T) {
 	}
 }
 
-// TestWakeCapacityWaitingRetries covers the worker-exit wake: the retries
-// that found no free slot are made due at once, earliest due first, within
-// the free slots less those the exits just reserved for their own retries,
-// and within each waiter's per-state limit. No other retry moves.
 func TestWakeCapacityWaitingRetries(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
 		name       string
 		maxAgents  int
-		reserved   map[string]int
+		kept       []string // states of retries that keep a slot
 		stateLimit map[string]int
 		sameState  bool // both waiters wait in To Do
 		wantWoken  []string
@@ -93,10 +93,10 @@ func TestWakeCapacityWaitingRetries(t *testing.T) {
 		{name: "one free slot wakes the earliest waiting retry", maxAgents: 2, wantWoken: []string{"WAIT-SOON"}},
 		{name: "two free slots wake both waiting retries", maxAgents: 3, wantWoken: []string{"WAIT-SOON", "WAIT-LATE"}},
 		{name: "no free slot wakes nothing", maxAgents: 1},
-		{name: "a slot an exit's continuation reserved is not given away", maxAgents: 2, reserved: map[string]int{"to do": 1}},
+		{name: "a kept slot is not given away", maxAgents: 2, kept: []string{"To Do"}},
 		{name: "a full per-state limit skips its waiter", maxAgents: 3, stateLimit: map[string]int{"review": 1}, wantWoken: []string{"WAIT-LATE"}},
 		{name: "a per-state limit counts the waiters woken before", maxAgents: 4, stateLimit: map[string]int{"to do": 1}, sameState: true, wantWoken: []string{"WAIT-SOON"}},
-		{name: "a continuation reserved under a per-state limit keeps that state's slot", maxAgents: 4, stateLimit: map[string]int{"review": 2}, reserved: map[string]int{"review": 1}, wantWoken: []string{"WAIT-LATE"}},
+		{name: "a slot kept under a per-state limit is that state's", maxAgents: 4, stateLimit: map[string]int{"review": 2}, kept: []string{"Review"}, wantWoken: []string{"WAIT-LATE"}},
 		{name: "per-state limits with room wake each waiter", maxAgents: 4, stateLimit: map[string]int{"review": 2, "to do": 1}, wantWoken: []string{"WAIT-SOON", "WAIT-LATE"}},
 	}
 
@@ -141,6 +141,13 @@ func TestWakeCapacityWaitingRetries(t *testing.T) {
 			}
 			schedule("WAIT-SOON", soonState, 10*time.Minute, true)
 			schedule("BACKOFF-1", "To Do", 5*time.Minute, false)
+			for i, issueState := range tt.kept {
+				id := fmt.Sprintf("KEPT-%d", i)
+				ScheduleRetry(state, ScheduleRetryParams{
+					IssueID: id, Identifier: id, Attempt: 2, DelayMS: time.Minute.Milliseconds(),
+					IssueIdentity: IssueIdentity{State: issueState}, KeepsSlot: true,
+				}, o.onRetryFire)
+			}
 			t.Cleanup(func() {
 				for _, entry := range state.RetryAttempts {
 					entry.TimerHandle.Stop()
@@ -151,7 +158,7 @@ func TestWakeCapacityWaitingRetries(t *testing.T) {
 				dueBefore[id] = entry.DueAtMS
 			}
 
-			o.wakeCapacityWaitingRetries(t.Context(), tt.reserved)
+			o.wakeCapacityWaitingRetries(t.Context())
 
 			woken := map[string]bool{}
 			for range tt.wantWoken {
@@ -212,7 +219,7 @@ func TestWakeCapacityWaitingRetries_FiresDoNotOvercommit(t *testing.T) {
 		}
 	})
 
-	o.wakeCapacityWaitingRetries(t.Context(), nil)
+	o.wakeCapacityWaitingRetries(t.Context())
 	fired := waittest.Receive(t, o.retryTimerCh, "woken retry fire")
 	if fired != "WAIT-A" {
 		t.Fatalf("woken retry = %s, want WAIT-A (earliest due)", fired)
@@ -244,23 +251,20 @@ func TestWakeCapacityWaitingRetries_FiresDoNotOvercommit(t *testing.T) {
 	}
 }
 
-// TestHandleWorkerExit_WakesCapacityWaitingRetries exits a session while a
-// retry waits for its slot. The exit wakes the waiting retry, unless the
-// exiting issue already holds a retry of its own that will take the slot
-// back, globally or under its state's limit.
 func TestHandleWorkerExit_WakesCapacityWaitingRetries(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name         string
-		maxAgents    int
-		stateLimit   map[string]int
-		exitOwnRetry bool
-		wantWoken    bool
+		name       string
+		maxAgents  int
+		stateLimit map[string]int
+		exitKind   WorkerExitKind
+		wantWoken  bool
 	}{
-		{name: "an exit that frees its slot wakes the waiting retry", maxAgents: 1, wantWoken: true},
-		{name: "an exit with its own retry keeps the slot for it", maxAgents: 1, exitOwnRetry: true},
-		{name: "an exit with its own retry keeps its state's slot for it", maxAgents: 2, stateLimit: map[string]int{"to do": 1}, exitOwnRetry: true},
+		{name: "an exit that frees its slot wakes the waiting retry", maxAgents: 1, exitKind: WorkerExitCancelled, wantWoken: true},
+		{name: "a continuation keeps the slot", maxAgents: 1, exitKind: WorkerExitNormal},
+		{name: "a continuation keeps its state's slot", maxAgents: 2, stateLimit: map[string]int{"to do": 1}, exitKind: WorkerExitNormal},
+		{name: "a retry in backoff keeps nothing", maxAgents: 1, exitKind: WorkerExitError, wantWoken: true},
 	}
 
 	for _, tt := range tests {
@@ -269,6 +273,7 @@ func TestHandleWorkerExit_WakesCapacityWaitingRetries(t *testing.T) {
 
 			cfg := defaultWorkerConfig(t.TempDir())
 			cfg.Polling = config.PollingConfig{IntervalMS: int(time.Hour / time.Millisecond)}
+			cfg.Agent.MaxRetryBackoffMS = int(time.Hour / time.Millisecond)
 			state := NewState(cfg.Polling.IntervalMS, tt.maxAgents, 0, nil, AgentTotals{})
 			state.MaxConcurrentByState = tt.stateLimit
 			state.Running["BUSY-1"] = &RunningEntry{
@@ -289,9 +294,6 @@ func TestHandleWorkerExit_WakesCapacityWaitingRetries(t *testing.T) {
 			state.Claimed["WAIT-1"] = struct{}{}
 			ScheduleRetry(state, ScheduleRetryParams{IssueID: "WAIT-1", Identifier: "WAIT-1", Attempt: 2, DelayMS: time.Hour.Milliseconds()}, o.onRetryFire)
 			markWaitsForCapacity(state, "WAIT-1", "To Do")
-			if tt.exitOwnRetry {
-				ScheduleRetry(state, ScheduleRetryParams{IssueID: "BUSY-1", Identifier: "BUSY-1", Attempt: 1, DelayMS: time.Hour.Milliseconds()}, o.onRetryFire)
-			}
 			t.Cleanup(func() {
 				for _, entry := range state.RetryAttempts {
 					entry.TimerHandle.Stop()
@@ -300,7 +302,7 @@ func TestHandleWorkerExit_WakesCapacityWaitingRetries(t *testing.T) {
 			waiter := state.RetryAttempts["WAIT-1"]
 			dueBefore := waiter.DueAtMS
 
-			o.handleWorkerExit(t.Context(), WorkerResult{IssueID: "BUSY-1", Identifier: "BUSY-1", ExitKind: WorkerExitCancelled})
+			o.handleWorkerExit(t.Context(), WorkerResult{IssueID: "BUSY-1", Identifier: "BUSY-1", ExitKind: tt.exitKind})
 
 			if !tt.wantWoken {
 				if waiter.DueAtMS != dueBefore || !waiter.waitsForCapacity {
@@ -313,6 +315,109 @@ func TestHandleWorkerExit_WakesCapacityWaitingRetries(t *testing.T) {
 			}
 			if fired := waittest.Receive(t, o.retryTimerCh, "woken retry fire"); fired != "WAIT-1" {
 				t.Errorf("fired retry = %s, want WAIT-1", fired)
+			}
+		})
+	}
+}
+
+func TestHandleTick_KeptSlots(t *testing.T) {
+	t.Parallel()
+
+	const id, identifier = "id-run", "RUN-1"
+	started := candidate(id, identifier)
+	exitNormally := func(t *testing.T, h *runHarness) {
+		h.state.Running[id] = &RunningEntry{Identifier: identifier, Issue: started, StartedAt: time.Now().UTC()}
+		h.state.Claimed[id] = struct{}{}
+		h.o.handleWorkerExit(t.Context(), WorkerResult{IssueID: id, Identifier: identifier, ExitKind: WorkerExitNormal})
+	}
+	waitForSlot := func(h *runHarness) {
+		h.state.Claimed[id] = struct{}{}
+		ScheduleRetry(h.state, ScheduleRetryParams{IssueID: id, Identifier: identifier, Attempt: 1, DelayMS: time.Hour.Milliseconds()}, h.o.onRetryFire)
+		markWaitsForCapacity(h.state, id, "To Do")
+	}
+
+	tests := []struct {
+		name    string
+		sshHost bool
+		tune    func(*config.ServiceConfig)
+		arrange func(*testing.T, *runHarness)
+	}{
+		{name: "a continuation", arrange: exitNormally},
+		{
+			name: "a pull request fix",
+			arrange: func(t *testing.T, h *runHarness) {
+				h.state.Claimed[id] = struct{}{}
+				scheduleReactionContinuation(t.Context(), h.state, h.store, ScheduleRetryParams{
+					IssueID: id, Identifier: identifier, Attempt: 1, DelayMS: continuationDelayMS,
+					ReactionKind: ReactionKindMergeConflict, Logger: discardLogger(),
+				}, h.o.onRetryFire, time.Now().UTC(), nil)
+			},
+		},
+		{
+			name: "a retry due at startup",
+			arrange: func(_ *testing.T, h *runHarness) {
+				PopulateRetries(h.state, []storage.PendingRetry{{Entry: storage.RetryEntry{IssueID: id, Identifier: identifier, Attempt: 1}}}, discardLogger())
+				h.o.activateReconstructedRetries()
+			},
+		},
+		{
+			name: "a state's limit",
+			tune: func(cfg *config.ServiceConfig) {
+				cfg.Agent.MaxConcurrentAgents = 2
+				cfg.Agent.MaxConcurrentByState = map[string]int{"to do": 1}
+			},
+			arrange: exitNormally,
+		},
+		{
+			name:    "an SSH host's limit",
+			sshHost: true,
+			tune:    func(cfg *config.ServiceConfig) { cfg.Agent.MaxConcurrentAgents = 2 },
+			arrange: exitNormally,
+		},
+		{
+			name: "a retry woken by a worker exit",
+			arrange: func(t *testing.T, h *runHarness) {
+				h.state.Running["id-other"] = &RunningEntry{Identifier: "OTHER-1", Issue: candidate("id-other", "OTHER-1"), StartedAt: time.Now().UTC()}
+				waitForSlot(h)
+				h.o.handleWorkerExit(t.Context(), WorkerResult{IssueID: "id-other", Identifier: "OTHER-1", ExitKind: WorkerExitCancelled})
+			},
+		},
+		{
+			name:    "a retry the poll wakes",
+			arrange: func(_ *testing.T, h *runHarness) { waitForSlot(h) },
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			raw := map[string]any{"agent": map[string]any{"kind": "kind-a", "command": "a-cmd"}}
+			if tt.sshHost {
+				raw["worker"] = map[string]any{"ssh_hosts": []any{"host-1"}, "max_concurrent_agents_per_host": 1}
+			}
+			cfg := runConfig(t, raw)
+			cfg.Agent.MaxConcurrentAgents = 1
+			cfg.Tracker.HandoffState = ""
+			if tt.tune != nil {
+				tt.tune(&cfg)
+			}
+			h := newRunHarness(t, cfg, "kind-a")
+			h.recorders["kind-a"].adapter.runTurnFn = runUntilCanceled
+			h.tracker.candidates = []domain.Issue{candidate("id-new", "NEW-1")}
+			h.tracker.issues[id] = started
+			h.build()
+			tt.arrange(t, h)
+
+			h.o.handleTick(t.Context())
+
+			if h.state.Running["id-new"] != nil {
+				t.Fatalf("handleTick() started NEW-1, want the slot kept for the retry of %s", identifier)
+			}
+			h.run()
+			h.waitForSessions(1)
+			if got := startedWorkspaces(h); !slices.Equal(got, []string{identifier}) {
+				t.Errorf("sessions started in workspaces = %v, want [%s]", got, identifier)
 			}
 		})
 	}

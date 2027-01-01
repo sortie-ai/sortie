@@ -314,12 +314,13 @@ func boot(ctx context.Context, p bootParams) (bootResult, int) {
 		return bootResult{}, 1
 	}
 	trackerAdapter.SetTrackerStates(func() domain.TrackerStates {
-		tracker := mgr.Config().Tracker
+		current := mgr.Config()
 		return domain.TrackerStates{
-			Active:     tracker.ActiveStates,
-			Terminal:   tracker.TerminalStates,
-			Handoff:    tracker.HandoffState,
-			InProgress: tracker.InProgressState,
+			Active:      current.Tracker.ActiveStates,
+			Terminal:    current.Tracker.TerminalStates,
+			Handoff:     current.Tracker.HandoffState,
+			InProgress:  current.Tracker.InProgressState,
+			OrderLabels: current.Dispatch.WrittenLabelNames(),
 		}
 	})
 

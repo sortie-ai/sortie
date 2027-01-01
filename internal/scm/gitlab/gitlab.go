@@ -71,6 +71,7 @@ func init() {
 		RequiresTerminalStates: true,
 		ValidateTrackerConfig:  validateConfig,
 		BlockerSource:          registry.BlockersUnsupported,
+		IssueFields:            registry.DeclareIssueFields(registry.IssueFieldIssueType),
 	})
 }
 
@@ -770,7 +771,7 @@ func (a *GitLabAdapter) FetchCandidateIssues(ctx context.Context) ([]domain.Issu
 		if len(states.Active) == 0 {
 			return nil
 		}
-		a.model.CheckActiveLabels(ctx, states, a.readProjectLabelNames)
+		a.model.CheckConfiguredLabels(ctx, states, a.readProjectLabelNames)
 
 		open, fetchErr := a.listIssues(ctx, states, "opened", true)
 		if fetchErr != nil {

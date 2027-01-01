@@ -80,7 +80,8 @@ type ShapeRule struct {
 	UsageArrival string      `json:"usage_arrival"`
 }
 
-// ShapeMatch reports the predicates of a match rule.
+// ShapeMatch reports the predicates of a match rule. PriorityNames and
+// Priority are never both set.
 type ShapeMatch struct {
 	Labels     []string       `json:"labels,omitempty"`
 	IssueType  []string       `json:"issue_type,omitempty"`
@@ -88,6 +89,8 @@ type ShapeMatch struct {
 	Identifier []string       `json:"identifier,omitempty"`
 	Assignee   []string       `json:"assignee,omitempty"`
 	Priority   *ShapePriority `json:"priority,omitempty"`
+
+	PriorityNames []string `json:"priority_names,omitempty"`
 }
 
 // ShapePriority reports a priority predicate: one operand for a comparison, a list for in.
@@ -309,6 +312,10 @@ func shapeMatch(m config.DispatchMatch) *ShapeMatch {
 		Assignee:   slices.Clone(m.Assignee),
 	}
 	if m.Priority == nil {
+		return shaped
+	}
+	if m.Priority.Op == "name" {
+		shaped.PriorityNames = slices.Clone(m.Priority.Names)
 		return shaped
 	}
 	shaped.Priority = &ShapePriority{Op: m.Priority.Op}

@@ -3,6 +3,7 @@ import { useEffect, useMemo } from "react";
 import { useEndedQuery, useStateQuery } from "@/api/queries";
 import { activeRows } from "@/lib/active-rows";
 import { buildEnded } from "@/lib/ended";
+import { heldDetailOf } from "@/lib/held-detail";
 import { now, localMidnight } from "@/lib/server-clock";
 import { attentionKey, endedKey, markRead } from "@/lib/unread";
 
@@ -28,6 +29,7 @@ export function useIssueSummary(identifier: string): IssueDetailRow | undefined 
         displayKey: held.display_identifier || held.issue_identifier,
         title: held.issue_title ?? null,
         statusTextFull: held.status_text_full,
+        detail: heldDetailOf(held),
       };
     }
     const ended = pages === undefined ? undefined : buildEnded(pages, state);
