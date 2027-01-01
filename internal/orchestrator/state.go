@@ -2882,6 +2882,7 @@ func watchBasis(entry *PendingReaction) time.Time {
 // dispatch flag or a retry restored after a restart does not list it twice.
 func snapshotBetweenStages(state *State) []SnapshotStageHop {
 	rows := make([]SnapshotStageHop, 0, len(state.StageHops))
+	places := listedPlaces(state)
 	for id, hop := range state.StageHops {
 		if !listedBetweenStages(state, id, hop) {
 			continue
@@ -2910,7 +2911,7 @@ func snapshotBetweenStages(state *State) []SnapshotStageHop {
 			ConfiguredModel: agent.ConfiguredModel,
 		}
 		if held := state.Held[id]; held != nil {
-			hold := snapshotHold(held, listedPlaces(state))
+			hold := snapshotHold(held, places)
 			row.Hold = &hold
 		}
 		rows = append(rows, row)
