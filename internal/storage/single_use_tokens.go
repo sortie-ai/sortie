@@ -41,7 +41,8 @@ type SingleUseTokenStore interface {
 	// ExchangeInvite would accept at now.
 	GetSingleUseToken(ctx context.Context, hash [sha256.Size]byte, now time.Time) (SingleUseToken, bool, error)
 	// ExchangeInvite spends an invite or a reset, sets the user's password,
-	// and ends the user's sessions, all or nothing. It returns the user's ID,
-	// or ErrTokenSpent.
+	// and ends the user's sessions, all or nothing. A password that replaces one
+	// also revokes the user's API tokens, and a first password revokes none. It
+	// returns the user's ID, or ErrTokenSpent.
 	ExchangeInvite(ctx context.Context, hash [sha256.Size]byte, passwordHash string, at time.Time) (string, error)
 }

@@ -78,6 +78,16 @@ func TestIdentityAccessEnds(t *testing.T) {
 
 	createFirstAdministrator(t, s, admin, "Ada")
 	createUser(t, s, user, accessUserName)
+	for _, token := range []storage.APIToken{
+		{ID: "live", RoleCap: storage.RoleViewer},
+		{ID: "expired", ExpiresAt: now},
+		{ID: "revoked"},
+	} {
+		token.PrincipalID, token.Name, token.Prefix, token.Hash = user, token.ID, "sk_", identityHash(token.ID)
+		if err := s.CreateAPIToken(ctx, token, [sha256.Size]byte{}, identityEpoch, by); err != nil {
+			t.Fatalf("CreateAPIToken(%q) = %v, want nil", token.ID, err)
+		}
+	}
 	givePassword(t, s, user, argonHash("first"))
 	binding := storage.RoleBinding{PrincipalID: user, ScopeID: storage.RootScopeID, Role: storage.RoleOperator}
 	if err := s.SaveRoleBinding(ctx, binding, identityEpoch, by); err != nil {
@@ -86,16 +96,6 @@ func TestIdentityAccessEnds(t *testing.T) {
 	for label, expiresAt := range map[string]time.Time{"live": later, "replaced": later, "expired": now, "signed-out": later} {
 		if err := s.CreateAuthSession(ctx, accessSession(label, expiresAt), argonHash("first"), [sha256.Size]byte{}); err != nil {
 			t.Fatalf("CreateAuthSession(%q) = %v, want nil", label, err)
-		}
-	}
-	for _, token := range []storage.APIToken{
-		{ID: "live", RoleCap: storage.RoleViewer},
-		{ID: "expired", ExpiresAt: now},
-		{ID: "revoked"},
-	} {
-		token.PrincipalID, token.Name, token.Prefix, token.Hash = user, token.ID, "sk_", identityHash(token.ID)
-		if err := s.CreateAPIToken(ctx, token, identityEpoch, by); err != nil {
-			t.Fatalf("CreateAPIToken(%q) = %v, want nil", token.ID, err)
 		}
 	}
 	if err := s.DeleteAuthSession(ctx, identityHash("signed-out"), identityEpoch, by); err != nil {
@@ -171,6 +171,16 @@ func TestIdentityAccessEnds(t *testing.T) {
 		t.Fatalf("ExchangeInvite(reset) = %v, want nil", err)
 	}
 	assertSessionFound(t, s, "live", now, false)
+	assertTokenFound(t, s, "live", now, false)
+	stale := storage.APIToken{ID: "stale", PrincipalID: user, Hash: identityHash("stale")}
+	if err := s.CreateAPIToken(ctx, stale, identityHash("live"), now, by); !errors.Is(err, storage.ErrSessionEnded) {
+		t.Errorf("CreateAPIToken(ended session) = %v, want %v", err, storage.ErrSessionEnded)
+	}
+	assertTokenFound(t, s, "stale", now, false)
+	fresh := storage.APIToken{ID: "fresh", PrincipalID: user, Hash: identityHash("fresh")}
+	if err := s.CreateAPIToken(ctx, fresh, [sha256.Size]byte{}, now, by); err != nil {
+		t.Fatalf("CreateAPIToken(fresh) = %v, want nil", err)
+	}
 	err := s.CreateAuthSession(ctx, accessSession("old-password", later), argonHash("first"), [sha256.Size]byte{})
 	if !errors.Is(err, storage.ErrPasswordChanged) {
 		t.Errorf("CreateAuthSession(old password) = %v, want %v", err, storage.ErrPasswordChanged)
@@ -188,10 +198,11 @@ func TestIdentityAccessEnds(t *testing.T) {
 	}
 	setDisabledAt(identityTime(now))
 	assertSessionFound(t, s, "new", now, false)
-	assertTokenFound(t, s, "live", now, false)
+	assertTokenFound(t, s, "fresh", now, false)
 	setDisabledAt("")
 	assertSessionFound(t, s, "new", now, true)
-	assertTokenFound(t, s, "live", now, true)
+	assertTokenFound(t, s, "fresh", now, true)
+	assertTokenFound(t, s, "live", now, false)
 
 	unused := storeAccessLink(t, s, storage.PurposeReset, user, "reset-unused")
 	if err := s.DisablePrincipal(ctx, user, now, by); err != nil {
@@ -200,7 +211,7 @@ func TestIdentityAccessEnds(t *testing.T) {
 	assertEnded := func() {
 		t.Helper()
 		assertSessionFound(t, s, "new", now, false)
-		assertTokenFound(t, s, "live", now, false)
+		assertTokenFound(t, s, "fresh", now, false)
 		if _, err := s.ExchangeInvite(ctx, unused, argonHash("third"), now); !errors.Is(err, storage.ErrTokenSpent) {
 			t.Errorf("ExchangeInvite(unused link) = %v, want %v", err, storage.ErrTokenSpent)
 		}
@@ -216,7 +227,7 @@ func TestIdentityAccessEnds(t *testing.T) {
 	if !errors.Is(err, storage.ErrUnknownPrincipal) {
 		t.Errorf("CreateAuthSession(disabled) = %v, want %v", err, storage.ErrUnknownPrincipal)
 	}
-	err = s.CreateAPIToken(ctx, storage.APIToken{ID: "after", PrincipalID: user, Hash: identityHash("after")}, now, by)
+	err = s.CreateAPIToken(ctx, storage.APIToken{ID: "after", PrincipalID: user, Hash: identityHash("after")}, [sha256.Size]byte{}, now, by)
 	if !errors.Is(err, storage.ErrUnknownPrincipal) {
 		t.Errorf("CreateAPIToken(disabled) = %v, want %v", err, storage.ErrUnknownPrincipal)
 	}

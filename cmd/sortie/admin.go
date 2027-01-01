@@ -56,9 +56,13 @@ var adminCommands = map[string]adminCommand{
 	"service-account set-role": {takesName: true, takesRole: true, run: forKind(serviceAccounts, adminAccountSetRole)},
 	"service-account disable":  {takesName: true, run: forKind(serviceAccounts, adminAccountDisable)},
 
-	"token list":   {takesName: true, run: adminTokenList},
-	"token create": {takesName: true, takesTokenFlags: true, run: adminTokenCreate},
-	"token revoke": {takesName: true, takesTokenID: true, run: adminTokenRevoke},
+	"token list":   {takesName: true, run: forKind(serviceAccounts, adminTokenList)},
+	"token create": {takesName: true, takesTokenFlags: true, run: forKind(serviceAccounts, adminTokenCreate)},
+	"token revoke": {takesName: true, takesTokenID: true, run: forKind(serviceAccounts, adminTokenRevoke)},
+
+	"personal-token list":   {takesName: true, run: forKind(userAccounts, adminTokenList)},
+	"personal-token create": {takesName: true, takesTokenFlags: true, run: forKind(userAccounts, adminTokenCreate)},
+	"personal-token revoke": {takesName: true, takesTokenID: true, run: forKind(userAccounts, adminTokenRevoke)},
 }
 
 type adminCall struct {
@@ -232,8 +236,9 @@ func (c *adminCall) parse(command adminCommand, args []string) error {
 		}
 		c.tokenID, positional = positional[0], positional[1:]
 		// The ID travels in the request path, which a proxy may keep.
-		if strings.HasPrefix(c.tokenID, auth.APITokenPrefix+"_") {
-			return refusef("%s takes the ID of a token, not the token itself, so nothing changed. Run sortie admin token list NAME to find the ID.", c.command)
+		if auth.HasTokenPrefix(c.tokenID) {
+			family, _, _ := strings.Cut(c.command, " ")
+			return refusef("%s takes the ID of a token, not the token itself, so nothing changed. Run sortie admin %s list NAME to find the ID.", c.command, family)
 		}
 	}
 	path, err := resolveWorkflowPath(positional)
@@ -530,11 +535,11 @@ func (c *adminCall) unanswered(ctx context.Context, method string, cause error) 
 	if method == http.MethodGet {
 		return refusef("%s. Nothing changed.", reason)
 	}
-	if c.command == "token create" {
-		return refusef("%s. The token may have been issued or may still be issued, and repeating the command issues another one. Run sortie admin token list NAME first, and revoke a token that you did not receive.", reason)
-	}
-	if account, ok := strings.CutSuffix(c.command, " create"); ok {
-		return refusef("%s. The account may have been created or may still be created, and repeating the command is safe. If the repeat says that the name is taken, this try may have worked. Check with sortie admin %s list.", reason, account)
+	if family, ok := strings.CutSuffix(c.command, " create"); ok {
+		if strings.HasSuffix(family, "token") {
+			return refusef("%s. The token may have been issued or may still be issued, and repeating the command issues another one. Run sortie admin %s list NAME first, and revoke a token that you did not receive.", reason, family)
+		}
+		return refusef("%s. The account may have been created or may still be created, and repeating the command is safe. If the repeat says that the name is taken, this try may have worked. Check with sortie admin %s list.", reason, family)
 	}
 	return refusef("%s. The change may have happened or may still happen, and repeating the command is safe.", reason)
 }
@@ -634,17 +639,23 @@ func adminAuthOff(ctx context.Context, c *adminCall) error {
 }
 
 type adminKind struct {
-	noun string
-	path string
+	noun      string
+	path      string
+	tokenPath string
 }
 
 var (
-	userAccounts    = adminKind{noun: "user", path: "/api/v1/users"}
-	serviceAccounts = adminKind{noun: "service account", path: "/api/v1/service-accounts"}
+	// The token routes of a user under /api/v1/ serve the signed-in user alone.
+	userAccounts    = adminKind{noun: "user", path: "/api/v1/users", tokenPath: "/host/users"}
+	serviceAccounts = adminKind{noun: "service account", path: "/api/v1/service-accounts", tokenPath: "/api/v1/service-accounts"} //nolint:gosec // G101 false positive: a request path
 )
 
 func (k adminKind) pathOf(accountID, action string) string {
 	return k.path + "/" + url.PathEscape(accountID) + "/" + action
+}
+
+func (k adminKind) tokensOf(accountID string) string {
+	return k.tokenPath + "/" + url.PathEscape(accountID) + "/tokens"
 }
 
 func forKind(kind adminKind, run func(context.Context, *adminCall, adminKind) error) func(context.Context, *adminCall) error {
@@ -793,15 +804,15 @@ func (t adminToken) state(now time.Time) string {
 	}
 }
 
-func adminTokenList(ctx context.Context, c *adminCall) error {
-	account, err := c.namedAccount(ctx, serviceAccounts)
+func adminTokenList(ctx context.Context, c *adminCall, kind adminKind) error {
+	account, err := c.namedAccount(ctx, kind)
 	if err != nil {
 		return err
 	}
 	var listed struct {
 		Tokens []adminToken `json:"tokens"`
 	}
-	if err := c.send(ctx, http.MethodGet, serviceAccounts.pathOf(account.ID, "tokens"), nil, &listed); err != nil {
+	if err := c.send(ctx, http.MethodGet, kind.tokensOf(account.ID), nil, &listed); err != nil {
 		return err
 	}
 	now := time.Now()
@@ -814,7 +825,7 @@ func adminTokenList(ctx context.Context, c *adminCall) error {
 }
 
 // The token stands alone on standard output, so that a script can capture it.
-func adminTokenCreate(ctx context.Context, c *adminCall) error {
+func adminTokenCreate(ctx context.Context, c *adminCall, kind adminKind) error {
 	request := struct {
 		Name      string  `json:"name"`
 		Role      *string `json:"role,omitempty"`
@@ -824,7 +835,11 @@ func adminTokenCreate(ctx context.Context, c *adminCall) error {
 		adminToken
 		Token string `json:"token"`
 	}
-	if _, err := c.sendForAccount(ctx, serviceAccounts, "tokens", request, &issued); err != nil {
+	account, err := c.namedAccount(ctx, kind)
+	if err != nil {
+		return err
+	}
+	if err := c.send(ctx, http.MethodPost, kind.tokensOf(account.ID), request, &issued); err != nil {
 		return err
 	}
 	if _, err := fmt.Fprintln(c.stdout, issued.Token); err != nil {
@@ -838,9 +853,13 @@ func adminTokenCreate(ctx context.Context, c *adminCall) error {
 	return nil
 }
 
-func adminTokenRevoke(ctx context.Context, c *adminCall) error {
-	action := "tokens/" + url.PathEscape(c.tokenID) + "/revoke"
-	if _, err := c.sendForAccount(ctx, serviceAccounts, action, nil, nil); err != nil {
+func adminTokenRevoke(ctx context.Context, c *adminCall, kind adminKind) error {
+	account, err := c.namedAccount(ctx, kind)
+	if err != nil {
+		return err
+	}
+	path := kind.tokensOf(account.ID) + "/" + url.PathEscape(c.tokenID) + "/revoke"
+	if err := c.send(ctx, http.MethodPost, path, nil, nil); err != nil {
 		return err
 	}
 	return c.print("The token %s is revoked.", c.tokenID)

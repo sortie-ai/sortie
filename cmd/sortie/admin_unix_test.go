@@ -32,6 +32,7 @@ type socketSortie struct {
 	origin   string
 	db       *sql.DB
 	lastID   int64
+	bearer   string
 }
 
 type socketEvent struct {
@@ -122,6 +123,9 @@ func (s *socketSortie) request(t *testing.T, method, path string, body map[strin
 	}
 	for _, cookie := range cookies {
 		req.AddCookie(cookie)
+	}
+	if s.bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+s.bearer)
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -223,6 +227,20 @@ func TestAdminHostSocketUsers(t *testing.T) {
 	session := s.exchange(t, token, "", http.StatusNoContent, "")
 	s.request(t, http.MethodGet, "/api/v1/state", nil, http.StatusOK, "", session...)
 	s.newEvents(t)
+
+	s.bearer = strings.TrimSuffix(s.runCommand(t, "personal-token", "create", "--name", "ci", "eve"), "\n")
+	s.request(t, http.MethodGet, "/api/v1/state", nil, http.StatusOK, "")
+	_, row, _ := strings.Cut(s.runCommand(t, "personal-token", "list", "eve"), "\n")
+	listed := strings.Fields(row)
+	if len(listed) < 2 || listed[1] != "ci" {
+		t.Fatalf("personal-token list row = %q, want the token named %q", row, "ci")
+	}
+	s.runCommand(t, "personal-token", "revoke", "eve", listed[0])
+	s.request(t, http.MethodGet, "/api/v1/state", nil, http.StatusUnauthorized, "authentication_required")
+	s.bearer = ""
+	s.wantEvents(t, "personal-token create and revoke",
+		socketEvent{action: storage.AuditAPITokenCreated, actor: storage.HostPrincipalID, subject: "eve"},
+		socketEvent{action: storage.AuditAPITokenRevoked, actor: storage.HostPrincipalID, subject: "eve"})
 
 	disabled := s.runCommand(t, "user", "disable", "eve")
 	if want := "eve is disabled.\n"; disabled != want {

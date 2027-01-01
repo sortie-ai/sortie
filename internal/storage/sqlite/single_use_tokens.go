@@ -245,6 +245,12 @@ func (s *Store) ExchangeInvite(ctx context.Context, hash [sha256.Size]byte, pass
 		return "", fmt.Errorf("exchange invite of principal %q: %w", principalID, err)
 	}
 
+	var replacesPassword bool
+	if err := tx.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM passwords WHERE principal_id = ?)`, principalID,
+	).Scan(&replacesPassword); err != nil {
+		return "", fmt.Errorf("exchange invite of principal %q: %w", principalID, err)
+	}
 	if err := upsertPassword(ctx, tx, principalID, passwordHash); err != nil {
 		return "", fmt.Errorf("exchange invite of principal %q: %w", principalID, err)
 	}
@@ -260,6 +266,25 @@ func (s *Store) ExchangeInvite(ctx context.Context, hash [sha256.Size]byte, pass
 		Detail:      purpose,
 	}); err != nil {
 		return "", fmt.Errorf("exchange invite of principal %q: %w", principalID, err)
+	}
+
+	// Whoever knew the replaced password may have created a token.
+	if replacesPassword {
+		tokenIDs, err := revokeAPITokensOf(ctx, tx, principalID, at)
+		if err != nil {
+			return "", fmt.Errorf("exchange invite of principal %q: %w", principalID, err)
+		}
+		for _, tokenID := range tokenIDs {
+			if err := appendAuditEvent(ctx, tx, storage.AuditEvent{
+				At:          at,
+				Attribution: storage.Attribution{Actor: principalID},
+				Action:      storage.AuditAPITokenRevoked,
+				PrincipalID: principalID,
+				ObjectID:    tokenID,
+			}); err != nil {
+				return "", fmt.Errorf("exchange invite of principal %q: %w", principalID, err)
+			}
+		}
 	}
 
 	if err := tx.Commit(); err != nil {

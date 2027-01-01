@@ -154,6 +154,18 @@ var identityAnswers = []identityAnswer{
 		message: "A role is viewer, operator, or admin.",
 	},
 	{
+		cause:   auth.ErrTokenRole,
+		status:  http.StatusBadRequest,
+		code:    "invalid_role",
+		message: "The role of a personal token cannot be above the role of its user.",
+	},
+	{
+		cause:   auth.ErrSessionEnded,
+		status:  http.StatusUnauthorized,
+		code:    "authentication_required",
+		message: "Your session ended before the token was created, so there is no new token. Sign in again.",
+	},
+	{
 		cause:   auth.ErrUserNotFound,
 		status:  http.StatusNotFound,
 		code:    "user_not_found",
@@ -241,7 +253,7 @@ var identityAnswers = []identityAnswer{
 		cause:   auth.ErrTokenNotFound,
 		status:  http.StatusNotFound,
 		code:    "token_not_found",
-		message: "This service account has no token with this identifier.",
+		message: "This account has no token with this identifier.",
 	},
 }
 
@@ -513,20 +525,35 @@ func (s *Server) routeServiceAccountDisable(w http.ResponseWriter, r *http.Reque
 	s.serveDisable(w, r, s.accounts.DisableServiceAccount)
 }
 
-func (s *Server) routeAPITokens(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet:
-		s.handleListAPITokens(w, r)
-	case http.MethodPost:
-		s.handleIssueAPIToken(w, r)
-	default:
-		s.methodNotAllowed(w, r, http.MethodGet, http.MethodPost)
+func serviceAccountTokenOwner(r *http.Request) auth.TokenOwner {
+	return auth.ServiceAccountOwner(r.PathValue("id"))
+}
+
+func userTokenOwner(r *http.Request) auth.TokenOwner {
+	return auth.UserOwner(r.PathValue("id"))
+}
+
+func (s *Server) signedInTokenOwner(r *http.Request) auth.TokenOwner {
+	principal, _ := auth.PrincipalFrom(r.Context())
+	return auth.SessionOwner(principal, s.chain.SessionID(r))
+}
+
+func (s *Server) routeAPITokens(owner func(*http.Request) auth.TokenOwner) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			s.handleListAPITokens(w, r, owner(r))
+		case http.MethodPost:
+			s.handleIssueAPIToken(w, r, owner(r))
+		default:
+			s.methodNotAllowed(w, r, http.MethodGet, http.MethodPost)
+		}
 	}
 }
 
-func (s *Server) handleListAPITokens(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleListAPITokens(w http.ResponseWriter, r *http.Request, owner auth.TokenOwner) {
 	start := time.Now()
-	tokens, err := s.accounts.APITokens(r.Context(), r.PathValue("id"))
+	tokens, err := s.accounts.APITokens(r.Context(), owner)
 	if err != nil {
 		s.identityError(w, r, err)
 		return
@@ -538,14 +565,14 @@ func (s *Server) handleListAPITokens(w http.ResponseWriter, r *http.Request) {
 	s.writeServed(w, r, start, http.StatusOK, resp)
 }
 
-func (s *Server) handleIssueAPIToken(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleIssueAPIToken(w http.ResponseWriter, r *http.Request, owner auth.TokenOwner) {
 	start := time.Now()
 	var body issueAPITokenRequest
 	if !s.readBody(w, r, &body) {
 		return
 	}
 	principal, _ := auth.PrincipalFrom(r.Context())
-	issued, plaintext, err := s.accounts.IssueAPIToken(r.Context(), principal, r.PathValue("id"), auth.APITokenRequest(body))
+	issued, plaintext, err := s.accounts.IssueAPIToken(r.Context(), principal, owner, auth.APITokenRequest(body))
 	if err != nil {
 		s.identityError(w, r, err)
 		return
@@ -565,10 +592,12 @@ func newAPITokenResponse(token auth.APIToken) apiTokenResponse {
 	}
 }
 
-func (s *Server) routeAPITokenRevoke(w http.ResponseWriter, r *http.Request) {
-	s.serveDisable(w, r, func(ctx context.Context, by auth.Principal, accountID string) error {
-		return s.accounts.RevokeAPIToken(ctx, by, accountID, r.PathValue("token_id"))
-	})
+func (s *Server) routeAPITokenRevoke(owner func(*http.Request) auth.TokenOwner) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		s.serveDisable(w, r, func(ctx context.Context, by auth.Principal, _ string) error {
+			return s.accounts.RevokeAPIToken(ctx, by, owner(r), r.PathValue("token_id"))
+		})
+	}
 }
 
 // wakeStreams makes every open stream check its caller again after a request

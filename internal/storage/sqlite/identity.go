@@ -540,18 +540,15 @@ func (s *Store) DisablePrincipal(ctx context.Context, id string, at time.Time, b
 		return fail(storage.ErrLastAdministrator)
 	}
 
-	disabled := identityTime(at)
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE principals SET disabled_at = ? WHERE id = ?`, disabled, id); err != nil {
+		`UPDATE principals SET disabled_at = ? WHERE id = ?`, identityTime(at), id); err != nil {
 		return fail(err)
 	}
 	if err := deleteAuthSessionsOf(ctx, tx, id); err != nil {
 		return fail(err)
 	}
-	if _, err := tx.ExecContext(ctx,
-		`UPDATE api_tokens SET revoked_at = ? WHERE principal_id = ? AND revoked_at = ''`,
-		disabled, id); err != nil {
-		return fail(fmt.Errorf("revoke API tokens: %w", err))
+	if _, err := revokeAPITokensOf(ctx, tx, id, at); err != nil {
+		return fail(err)
 	}
 	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM single_use_tokens WHERE principal_id = ? AND used_at = ''`, id); err != nil {

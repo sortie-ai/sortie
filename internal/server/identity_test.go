@@ -40,7 +40,12 @@ const (
 	identityHash      = "$argon2id$v=19$m=19456,t=2,p=1$c2l4dGVlbiBieXRlIHNsdA$k81ovk8fkH1PorA/36zCkEKia28tQyMQYijfaS5RQy4"
 )
 
-var identityHostRoutes = []string{"POST /host/setup-link", "POST /host/authentication/on", "POST /host/authentication/off"}
+var identityHostRoutes = []string{
+	"POST /host/setup-link", "POST /host/authentication/on", "POST /host/authentication/off",
+	"GET /host/users/x/tokens", "POST /host/users/x/tokens", "POST /host/users/x/tokens/y/revoke",
+}
+
+const identityPersonalTokens = "/api/v1/auth/tokens"
 
 var identityUserRoutes = []string{
 	"GET /api/v1/users", "POST /api/v1/users", "POST /api/v1/users/x/role",
@@ -277,7 +282,12 @@ func identityTokens(accountID string) string {
 
 func (f identityFixture) issueToken(t *testing.T, admin *http.Cookie, accountID string) issuedAPITokenResponse {
 	t.Helper()
-	rec := f.call(t, "POST "+identityTokens(accountID), identityBody("name", "ci"), http.StatusCreated, "", admin)
+	return f.createToken(t, admin, identityTokens(accountID))
+}
+
+func (f identityFixture) createToken(t *testing.T, session *http.Cookie, path string) issuedAPITokenResponse {
+	t.Helper()
+	rec := f.call(t, "POST "+path, identityBody("name", "ci"), http.StatusCreated, "", session)
 	var issued issuedAPITokenResponse
 	identityMust(t, json.Unmarshal(rec.Body.Bytes(), &issued))
 	return issued
@@ -463,8 +473,12 @@ func TestIdentityRouteAccess(t *testing.T) {
 	t.Parallel()
 
 	quiet := slog.New(slog.DiscardHandler)
+	signedInRoutes := []string{
+		"POST /api/v1/auth/sign-out", "GET " + identityPersonalTokens,
+		"POST " + identityPersonalTokens, "POST " + identityPersonalTokens + "/x/revoke",
+	}
 	fresh := identityNewStore(t, quiet)
-	for _, route := range append([]string{"POST /api/v1/auth/sign-out"}, identityUserRoutes...) {
+	for _, route := range append(signedInRoutes, identityUserRoutes...) {
 		fresh.call(t, route, "", http.StatusUnauthorized, "authentication_required")
 	}
 	fresh.call(t, "POST /api/v1/auth/sign-in", identityBody("name", "nobody", "password", identityPassword), http.StatusUnauthorized, "sign_in_refused")
@@ -480,7 +494,9 @@ func TestIdentityRouteAccess(t *testing.T) {
 	for _, route := range identityUserRoutes {
 		legacy.call(t, route, "", http.StatusForbidden, "insufficient_role")
 	}
-	legacy.call(t, "POST /api/v1/auth/sign-out", "", http.StatusUnauthorized, "authentication_required")
+	for _, route := range signedInRoutes {
+		legacy.call(t, route, "", http.StatusUnauthorized, "authentication_required")
+	}
 	legacy.refuseHostRoutes(t, http.StatusForbidden, "insufficient_role")
 
 	f := identitySeeded(t, quiet)
@@ -519,6 +535,8 @@ func TestIdentityViewerToken(t *testing.T) {
 		}
 		route := row.method + " " + path
 		switch {
+		case strings.HasPrefix(path, identityPersonalTokens):
+			f.bearer(t, route, token, http.StatusForbidden, "session_required")
 		case row.method != http.MethodGet,
 			strings.HasPrefix(path, "/api/v1/users"), strings.HasPrefix(path, "/api/v1/service-accounts"):
 			f.bearer(t, route, token, http.StatusForbidden, "insufficient_role")
@@ -531,6 +549,51 @@ func TestIdentityViewerToken(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestIdentityPersonalToken(t *testing.T) {
+	t.Parallel()
+
+	f := identitySeeded(t, slog.New(slog.DiscardHandler))
+	admin := f.session(t, "admin", identityAdminID, "password", time.Now())
+	f.user(t, "vic")
+	f.password(t, "vic")
+	vic := f.session(t, "vic", "id-vic", "password", time.Now())
+	issued := f.createToken(t, vic, identityPersonalTokens)
+	setRole := func(role string) {
+		t.Helper()
+		f.call(t, "POST /api/v1/users/id-vic/role", identityBody("role", role), http.StatusNoContent, "", admin)
+	}
+
+	f.bearer(t, "GET /api/v1/state", issued.Token, http.StatusOK, "")
+	f.bearer(t, "POST /api/v1/refresh", issued.Token, http.StatusForbidden, "insufficient_role")
+	setRole("operator")
+	f.bearer(t, "POST /api/v1/refresh", issued.Token, http.StatusAccepted, "")
+	setRole("viewer")
+	f.bearer(t, "POST /api/v1/refresh", issued.Token, http.StatusForbidden, "insufficient_role")
+
+	own := f.call(t, "GET "+identityPersonalTokens, "", http.StatusOK, "", vic).Body.String()
+	others := f.call(t, "GET "+identityPersonalTokens, "", http.StatusOK, "", admin).Body.String()
+	if !strings.Contains(own, issued.ID) || strings.Contains(others, issued.ID) {
+		t.Errorf("GET %s = %q for the owner and %q for another user, want %q in the first alone", identityPersonalTokens, own, others, issued.ID)
+	}
+	revokeAsAdmin := func(id string) string {
+		t.Helper()
+		route := "POST " + identityPersonalTokens + "/" + id + "/revoke"
+		return f.call(t, route, "", http.StatusNotFound, "token_not_found", admin).Body.String()
+	}
+	if got, want := revokeAsAdmin(issued.ID), revokeAsAdmin("unknown"); got != want {
+		t.Errorf("revoke of another user's token = %q, want the answer for an unknown one %q", got, want)
+	}
+	f.bearer(t, "GET /api/v1/state", issued.Token, http.StatusOK, "")
+
+	reset := f.link(t, admin, "id-vic", "reset")
+	vic = identityCookie(t, f.exchange(t, reset, identityPassword, http.StatusNoContent, ""))
+	f.bearer(t, "GET /api/v1/state", issued.Token, http.StatusUnauthorized, "authentication_required")
+	later := f.createToken(t, vic, identityPersonalTokens)
+	f.bearer(t, "GET /api/v1/state", later.Token, http.StatusOK, "")
+	f.call(t, "POST /api/v1/users/id-vic/disable", "", http.StatusNoContent, "", admin)
+	f.bearer(t, "GET /api/v1/state", later.Token, http.StatusUnauthorized, "authentication_required")
 }
 
 func TestIdentityTokenEnds(t *testing.T) {
@@ -597,6 +660,20 @@ func TestIdentityTokenBodies(t *testing.T) {
 	if got := strings.TrimSpace(rec.Body.String()); got != `{"tokens":[]}` {
 		t.Errorf("GET %s after refused requests = %q, want no token", tokens, got)
 	}
+
+	f.user(t, "vic")
+	roleless := storage.Principal{ID: "id-nora", Kind: storage.PrincipalUser, Name: "nora"}
+	identityMust(t, f.store.CreatePrincipal(t.Context(), roleless, "", nil, time.Now(), storage.Attribution{Actor: identityAdminID}))
+	viewer := f.session(t, "viewer", "id-vic", "password", time.Now())
+	nora := f.session(t, "nora", roleless.ID, "password", time.Now())
+	for session, above := range map[*http.Cookie]string{viewer: "operator", nora: "viewer"} {
+		f.call(t, "POST "+identityPersonalTokens, identityBody("name", "ci", "role", above), http.StatusBadRequest, "invalid_role", session)
+		rec := f.call(t, "GET "+identityPersonalTokens, "", http.StatusOK, "", session)
+		if got := strings.TrimSpace(rec.Body.String()); got != `{"tokens":[]}` {
+			t.Errorf("GET %s after a refused role %q = %q, want no token", identityPersonalTokens, above, got)
+		}
+	}
+	f.call(t, "POST "+identityPersonalTokens, identityBody("name", "ci", "role", "viewer"), http.StatusCreated, "", viewer)
 }
 
 type identityLog struct {
@@ -726,10 +803,18 @@ func TestIdentityAudit(t *testing.T) {
 	wantEvents("sign-in", "signed_in"+self)
 	f.call(t, "POST /api/v1/auth/sign-in", identityBody("name", "eve", "password", "not the password"), http.StatusUnauthorized, "sign_in_refused")
 	wantEvents("refused sign-in")
+	personal := f.createToken(t, session, identityPersonalTokens)
+	wantEvents("personal issue", "api_token_created"+self+" "+personal.ID)
+	f.call(t, "POST "+identityPersonalTokens+"/"+personal.ID+"/revoke", "", http.StatusNoContent, "", session)
+	wantEvents("personal revoke", "api_token_revoked"+self+" "+personal.ID)
+	live := f.createToken(t, session, identityPersonalTokens)
+	wantEvents("second personal issue", "api_token_created"+self+" "+live.ID)
 	f.call(t, "POST /api/v1/auth/sign-out", "", http.StatusNoContent, "", session)
 	wantEvents("sign-out", "signed_out"+self)
-	f.link(t, admin, id, "reset")
+	reset := f.link(t, admin, id, "reset")
 	wantEvents("reset", byAdmin("single_use_token_issued", id))
+	f.exchange(t, reset, identityPassword, http.StatusNoContent, "")
+	wantEvents("reset exchange", "single_use_token_exchanged"+self, "api_token_revoked"+self+" "+live.ID, "signed_in"+self)
 	f.call(t, user+"/disable", "", http.StatusNoContent, "", admin)
 	wantEvents("disable", byAdmin("principal_disabled", id))
 	f.call(t, user+"/disable", "", http.StatusNoContent, "", admin)
@@ -763,16 +848,17 @@ func TestIdentityTokenInPathIsMasked(t *testing.T) {
 	token := f.issueToken(t, admin, account).Token
 	short := token[:len(token)-1]
 	tokens := identityTokens(account) + "/"
-	masked := "path=" + tokens + redact.Marker + "/revoke"
+	personal := f.createToken(t, admin, identityPersonalTokens).Token
 
-	for _, value := range []string{token, short} {
+	for _, tt := range []struct{ tokens, value string }{{tokens, token}, {tokens, short}, {identityPersonalTokens + "/", personal}} {
+		value, masked := tt.value, "path="+tt.tokens+redact.Marker+"/revoke"
 		before := strings.Count(logs.String(), masked)
-		f.call(t, "POST "+tokens+value+"/revoke", "", http.StatusNotFound, "token_not_found", admin)
+		f.call(t, "POST "+tt.tokens+value+"/revoke", "", http.StatusNotFound, "token_not_found", admin)
 		if strings.Count(logs.String(), masked) == before {
 			t.Errorf("revoke with a token of %d characters in the path logged no %q: %s", len(value), masked, logs)
 		}
 	}
-	if logged := logs.String(); strings.Contains(logged, short) {
+	if logged := logs.String(); strings.Contains(logged, short) || strings.Contains(logged, personal) {
 		t.Errorf("log holds the token: %s", logged)
 	}
 }

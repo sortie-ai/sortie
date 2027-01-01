@@ -52,11 +52,13 @@ const apiDescription = "Read and control a running Sortie orchestrator. The API 
 	"- Such a caller must name an IP address, `localhost`, or a name from `server.allowed_hosts` or `server.public_url` in the `Host` header. " +
 	"A database from an earlier release is exempt until `server.allowed_hosts` is set.\n" +
 	"- A `GET` request needs the `viewer` role, and every other request needs the `operator` role. " +
-	"The exceptions are the routes under `/api/v1/users` and `/api/v1/service-accounts`, which need the `admin` role, and sign-out, which needs a credential with any role or none.\n" +
+	"The exceptions are the routes under `/api/v1/users` and `/api/v1/service-accounts`, which need the `admin` role, sign-out, which needs a credential with any role or none, " +
+	"and the personal API token routes under `/api/v1/auth/tokens`, which need the session cookie and no role.\n" +
 	"- `401` means that the request needs a credential, that its API token is not valid, or that a sign-in or a link was refused.\n" +
 	"- While setup is incomplete, the `401` with the code `authentication_required` of a caller that has to complete it carries `setup`: " +
 	"`command` when `sortie admin` reaches this Sortie, and `file` when setup uses the token in the setup file.\n" +
-	"- `403` means that the caller may not make the request: its role is too low, the host name is not allowed without a credential, " +
+	"- `403` means that the caller may not make the request: its role is too low, a personal API token route got an API token or another caller without a session, " +
+	"the host name is not allowed without a credential, " +
 	"a page on another origin sent the request, a state-changing request with the session cookie had neither a `Sec-Fetch-Site` nor an `Origin` header, " +
 	"or the request carried a credential and Sortie could not tell that it was sent over HTTPS. " +
 	"The error `code` says which.\n\n" +
@@ -578,6 +580,9 @@ func withGateRefusals(route apiRoute, access auth.Access) ([]apiResponse, error)
 		if access != auth.AllowAnyone && route.method != http.MethodGet {
 			responses[i].description += " With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed."
 		}
+		if access == auth.RequireSession {
+			responses[i].description += " With the `code` `session_required`, the caller did not come with a session, for example because the request carried an API token."
+		}
 	}
 	return responses, nil
 }
@@ -754,12 +759,15 @@ func (c *contract) openAPI(routes []apiRoute, access map[string]auth.Access) ([]
 			}
 			operation.RequestBody = map[string]any{"required": true, "content": content}
 		}
-		if required := access[route.pattern]; required != auth.AllowAnyone {
-			operation.Security = []map[string][]string{{"bearerAuth": {}}, {"sessionCookie": {}}}
-			if required != auth.RequireCredential && required != auth.RequireAdmin {
-				withoutCredential := map[string][]string{}
-				operation.Security = append(operation.Security, withoutCredential)
-			}
+		bearer, cookie, withoutCredential := map[string][]string{"bearerAuth": {}}, map[string][]string{"sessionCookie": {}}, map[string][]string{}
+		switch access[route.pattern] {
+		case auth.AllowAnyone:
+		case auth.RequireSession:
+			operation.Security = []map[string][]string{cookie}
+		case auth.RequireCredential, auth.RequireAdmin:
+			operation.Security = []map[string][]string{bearer, cookie}
+		default:
+			operation.Security = []map[string][]string{bearer, cookie, withoutCredential}
 		}
 		item, ok := paths[path].(map[string]any)
 		if !ok {

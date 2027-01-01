@@ -394,9 +394,9 @@ func (c *Chain) host(r *http.Request) (Principal, bool) {
 }
 
 func (c *Chain) network(r *http.Request, access Access, state storage.AuthState, _ bool) (Principal, bool, error) {
-	// A RequireCredential route acts on the session of its caller, and network
-	// has none.
-	if access == AllowAnyone || access == RequireCredential || state.Mode != storage.AuthModeOff || !c.trustsNetwork(state) {
+	// RequireCredential and RequireSession routes act on the session or tokens
+	// of their caller, and network has neither.
+	if access == AllowAnyone || access == RequireCredential || access == RequireSession || state.Mode != storage.AuthModeOff || !c.trustsNetwork(state) {
 		return Principal{}, false, nil
 	}
 	p := Principal{ID: storage.NetworkPrincipalID, Role: RoleOperator, Method: methodNetworkTrust}

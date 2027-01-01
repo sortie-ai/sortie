@@ -2,7 +2,7 @@
   "openapi": "3.2.1",
   "info": {
     "title": "Sortie JSON API",
-    "description": "Read and control a running Sortie orchestrator. The API serves its current state, run history, usage statistics and prices, accepts a few operator actions, and streams changes and agent events as they happen.\n\n## Authentication\n\nThe health probes, sign-in, and the link exchange are served to every caller without a credential. Every other route of this API identifies its caller first.\n\n- A caller with a credential sends an API token as `Authorization: Bearer \u003ctoken\u003e`, or the session cookie that sign-in and the link exchange set.\n- While authentication is off, a caller without a credential is served as an `operator` when `server.trust_network` is `true`, or when the database comes from an earlier release that had no authentication.\n- Such a caller must name an IP address, `localhost`, or a name from `server.allowed_hosts` or `server.public_url` in the `Host` header. A database from an earlier release is exempt until `server.allowed_hosts` is set.\n- A `GET` request needs the `viewer` role, and every other request needs the `operator` role. The exceptions are the routes under `/api/v1/users` and `/api/v1/service-accounts`, which need the `admin` role, and sign-out, which needs a credential with any role or none.\n- `401` means that the request needs a credential, that its API token is not valid, or that a sign-in or a link was refused.\n- While setup is incomplete, the `401` with the code `authentication_required` of a caller that has to complete it carries `setup`: `command` when `sortie admin` reaches this Sortie, and `file` when setup uses the token in the setup file.\n- `403` means that the caller may not make the request: its role is too low, the host name is not allowed without a credential, a page on another origin sent the request, a state-changing request with the session cookie had neither a `Sec-Fetch-Site` nor an `Origin` header, or the request carried a credential and Sortie could not tell that it was sent over HTTPS. The error `code` says which.\n\n## Errors\n\nA failed request returns an `error` object with a machine-readable `code` and a human-readable `message`, unless the route documents its own response body. Treat a code you do not know by its HTTP status.\n\n## Compatibility\n\nWithin `v1`, a release only adds to the API.\n\n- Ignore response members, enumerated values and event names you do not know.\n- Anything to be removed is first marked `deprecated` and stays, unchanged, for at least 60 days.\n- A fix for a security or correctness defect in the contract is the only change made without that notice, and the changelog announces it.\n- A route marked `x-stability-level` is not yet stable and may change in any release.\n- Message and display text may be reworded in any release, so branch on codes and enumerated values.",
+    "description": "Read and control a running Sortie orchestrator. The API serves its current state, run history, usage statistics and prices, accepts a few operator actions, and streams changes and agent events as they happen.\n\n## Authentication\n\nThe health probes, sign-in, and the link exchange are served to every caller without a credential. Every other route of this API identifies its caller first.\n\n- A caller with a credential sends an API token as `Authorization: Bearer \u003ctoken\u003e`, or the session cookie that sign-in and the link exchange set.\n- While authentication is off, a caller without a credential is served as an `operator` when `server.trust_network` is `true`, or when the database comes from an earlier release that had no authentication.\n- Such a caller must name an IP address, `localhost`, or a name from `server.allowed_hosts` or `server.public_url` in the `Host` header. A database from an earlier release is exempt until `server.allowed_hosts` is set.\n- A `GET` request needs the `viewer` role, and every other request needs the `operator` role. The exceptions are the routes under `/api/v1/users` and `/api/v1/service-accounts`, which need the `admin` role, sign-out, which needs a credential with any role or none, and the personal API token routes under `/api/v1/auth/tokens`, which need the session cookie and no role.\n- `401` means that the request needs a credential, that its API token is not valid, or that a sign-in or a link was refused.\n- While setup is incomplete, the `401` with the code `authentication_required` of a caller that has to complete it carries `setup`: `command` when `sortie admin` reaches this Sortie, and `file` when setup uses the token in the setup file.\n- `403` means that the caller may not make the request: its role is too low, a personal API token route got an API token or another caller without a session, the host name is not allowed without a credential, a page on another origin sent the request, a state-changing request with the session cookie had neither a `Sec-Fetch-Site` nor an `Origin` header, or the request carried a credential and Sortie could not tell that it was sent over HTTPS. The error `code` says which.\n\n## Errors\n\nA failed request returns an `error` object with a machine-readable `code` and a human-readable `message`, unless the route documents its own response body. Treat a code you do not know by its HTTP status.\n\n## Compatibility\n\nWithin `v1`, a release only adds to the API.\n\n- Ignore response members, enumerated values and event names you do not know.\n- Anything to be removed is first marked `deprecated` and stays, unchanged, for at least 60 days.\n- A fix for a security or correctness defect in the contract is the only change made without that notice, and the changelog announces it.\n- A route marked `x-stability-level` is not yet stable and may change in any release.\n- Message and display text may be reworded in any release, so branch on codes and enumerated values.",
     "license": {
       "name": "Apache-2.0",
       "url": "https://www.apache.org/licenses/LICENSE-2.0"
@@ -146,7 +146,7 @@
           "Sign-in"
         ],
         "summary": "Set a password with a link",
-        "description": "Spends a setup, invite, or reset link, sets the password of its user, ends that user's earlier sessions, and starts a new one. A setup link creates the first administrator and turns authentication on, so it needs `name`, the name of that administrator. An invite or a reset link refuses `name` with `400`. `token` is the part of the link after `#`. A password has 15 to 256 characters. `401` means that the link was used, was replaced, or has expired. `409` means that the name is taken. The `400` with the code `invalid_password_length` of an unused invite or reset link carries `user_name`, the user of the link, so a request with an empty `password` names that user and spends nothing. After `400`, `409`, or `503` with the code `sign_in_busy` the link still works. `503` with the code `authentication_unavailable` means that Sortie could not use its store, and the password may or may not have been set. After `500` with the code `session_not_started` the password is set, so sign in with it.",
+        "description": "Spends a setup, invite, or reset link, sets the password of its user, ends that user's earlier sessions, and starts a new one. A link that replaces a password also revokes that user's personal API tokens, and a link that sets the first password revokes none. A setup link creates the first administrator and turns authentication on, so it needs `name`, the name of that administrator. An invite or a reset link refuses `name` with `400`. `token` is the part of the link after `#`. A password has 15 to 256 characters. `401` means that the link was used, was replaced, or has expired. `409` means that the name is taken. The `400` with the code `invalid_password_length` of an unused invite or reset link carries `user_name`, the user of the link, so a request with an empty `password` names that user and spends nothing. After `400`, `409`, or `503` with the code `sign_in_busy` the link still works. `503` with the code `authentication_unavailable` means that Sortie could not use its store, and the password may or may not have been set. After `500` with the code `session_not_started` the password is set, so sign in with it.",
         "requestBody": {
           "content": {
             "application/json": {
@@ -374,6 +374,235 @@
           {
             "bearerAuth": []
           },
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/auth/tokens": {
+      "get": {
+        "tags": [
+          "Personal API tokens"
+        ],
+        "summary": "List your API tokens",
+        "description": "Returns every personal API token of the signed-in user, revoked and expired ones included, ordered by name without regard to letter case. It never returns a token itself. `role` is the most the token may do, `null` without such a limit. A user with any role or none may call this route with the session cookie, and an API token is refused.",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiTokensResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `session_required`, the caller did not come with a session, for example because the request carried an API token."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Personal API tokens"
+        ],
+        "summary": "Create a personal API token",
+        "description": "Creates a token that acts in the name of the signed-in user. `token` in the answer is served only this once, so store it now. Each request creates another token. `name` is required and follows the rule for user names, and two tokens may share one. With `role`, the token gets the lower of that role and the role the user holds at each request. A `role` above the role the user holds now gets `400` with the `code` `invalid_role`, and so does any `role` from a user who holds none. Without `role`, the token gets the role of the user. `expires_at` is an RFC 3339 time in the future, such as `2027-06-30T00:00:00Z`. Without it, the token does not expire. An empty string is refused, so leave out a member you do not need. `401` also means that the session ended before the token was created, so there is no new token. `409` means that the user is disabled. Disabling the user ends the token, and so does using a link that replaces the user's password.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IssueAPITokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IssuedAPITokenResponse"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed. With the `code` `session_required`, the caller did not come with a session, for example because the request carried an API token."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unsupported Media Type"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ]
+      }
+    },
+    "/api/v1/auth/tokens/{token_id}/revoke": {
+      "post": {
+        "tags": [
+          "Personal API tokens"
+        ],
+        "summary": "Revoke a personal API token",
+        "description": "Revokes a token of the signed-in user, which is refused from its next request on. Revoking a revoked token changes nothing. `404` means that the user has no token with this identifier, which is also the answer for the token of another user. `{token_id}` is the `id` of a token from `GET /api/v1/auth/tokens`, never the token itself, because a proxy in front of Sortie may keep the path of a request.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "token_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Forbidden. With the `code` `insecure_transport`, the request carried a credential and Sortie could not tell that it was sent over HTTPS, so Sortie did not use it. With the `code` `origin_required`, the request carried the session cookie and neither a `Sec-Fetch-Site` nor an `Origin` header, so nothing changed. With the `code` `session_required`, the caller did not come with a session, for example because the request carried an API token."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
           {
             "sessionCookie": []
           }
@@ -1917,7 +2146,7 @@
           "State"
         ],
         "summary": "System state",
-        "description": "Returns a snapshot of the orchestrator. It lists running sessions, the retry queue, issues that are parked, out of budget, waiting on a pull request reaction or between stages, and what needs a person, along with totals, rate limits, the workflow configuration in effect and the health of Sortie's own checks.\n\n`caller` says who asks: `role` is the role this request holds, and `user_name` is `null` unless the caller is a signed-in user. While authentication is off, `sign_in_remedy` says how the host turns it on, and it is `null` otherwise. With `setup_link`, run `sortie admin setup-link`. With `auth_on`, run `sortie admin auth on`. With `setup_file`, complete setup with the token in the setup file. With `stopped_setup_link` and `stopped_auth_on`, stop Sortie first and then run `sortie admin setup-link` or `sortie admin auth on`. `exposure` is `null` unless Sortie serves callers without a credential and listens beyond loopback, has a configured host name, or has served a host name that is not listed. `unlisted_hosts` holds those unlisted names. `503` with the code `authentication_unavailable` also means that Sortie could not read the name of the caller.",
+        "description": "Returns a snapshot of the orchestrator. It lists running sessions, the retry queue, issues that are parked, out of budget, waiting on a pull request reaction or between stages, and what needs a person, along with totals, rate limits, the workflow configuration in effect and the health of Sortie's own checks.\n\n`caller` says who asks: `role` is the role this request holds, and `user_name` is `null` unless the caller is a signed-in user or sends a personal API token. While authentication is off, `sign_in_remedy` says how the host turns it on, and it is `null` otherwise. With `setup_link`, run `sortie admin setup-link`. With `auth_on`, run `sortie admin auth on`. With `setup_file`, complete setup with the token in the setup file. With `stopped_setup_link` and `stopped_auth_on`, stop Sortie first and then run `sortie admin setup-link` or `sortie admin auth on`. `exposure` is `null` unless Sortie serves callers without a credential and listens beyond loopback, has a configured host name, or has served a host name that is not listed. `unlisted_hosts` holds those unlisted names. `503` with the code `authentication_unavailable` also means that Sortie could not read the name of the caller.",
         "responses": {
           "200": {
             "content": {
@@ -2334,7 +2563,7 @@
           "Users"
         ],
         "summary": "Disable a user",
-        "description": "Disables the user for good and ends the user's sessions and links. Disabling a disabled user changes nothing. `409` means that the user is the only administrator. `{id}` is the `id` of a user from `GET /api/v1/users`.",
+        "description": "Disables the user for good and ends the user's sessions, links, and personal API tokens. Disabling a disabled user changes nothing. `409` means that the user is the only administrator. `{id}` is the `id` of a user from `GET /api/v1/users`.",
         "parameters": [
           {
             "in": "path",
@@ -2505,7 +2734,7 @@
           "Users"
         ],
         "summary": "Issue a password reset link",
-        "description": "Returns a link with which the user sets a new password, even while failed sign-ins make the user wait. The old password and the open sessions last until the link is used. The link works once, expires after 24 hours, and replaces the unused link of that user. Sortie does not send it. `409` means that the user is disabled. `link` starts with the scheme and host of `server.public_url`. Without that setting it is a path on the address people use to reach Sortie. `{id}` is the `id` of a user from `GET /api/v1/users`.",
+        "description": "Returns a link with which the user sets a new password, even while failed sign-ins make the user wait. The old password, the open sessions, and the personal API tokens last until the link is used. Using it ends the sessions and, when it replaces a password, revokes those tokens. The link works once, expires after 24 hours, and replaces the unused link of that user. Sortie does not send it. `409` means that the user is disabled. `link` starts with the scheme and host of `server.public_url`. Without that setting it is a path on the address people use to reach Sortie. `{id}` is the `id` of a user from `GET /api/v1/users`.",
         "parameters": [
           {
             "in": "path",
@@ -9888,6 +10117,9 @@
     },
     {
       "name": "Sign-in"
+    },
+    {
+      "name": "Personal API tokens"
     },
     {
       "name": "Users"

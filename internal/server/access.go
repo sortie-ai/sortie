@@ -73,7 +73,8 @@ func (s *Server) gate(w http.ResponseWriter, r *http.Request) {
 	}
 	r = r.WithContext(auth.WithPrincipal(r.Context(), principal))
 	if !access.Admits(principal) {
-		s.refuse(w, r, http.StatusForbidden, "insufficient_role", roleRefusal(access))
+		code, message := accessRefusal(access)
+		s.refuse(w, r, http.StatusForbidden, code, message)
 		return
 	}
 	s.mux.ServeHTTP(w, r)
@@ -101,13 +102,13 @@ func refusalOf(err error) (answer refusal, refused bool) {
 			"This request needs a valid credential, because this store does not serve callers without one. Sign in on the dashboard, send an API token in the Authorization header as a bearer token, or set server.trust_network: true to serve callers without one while authentication is off."}, true
 	case errors.Is(err, auth.ErrTokenNotValid):
 		return refusal{http.StatusUnauthorized, "authentication_required",
-			"This API token is not known here, was revoked, or has expired, or its service account is disabled. An administrator can issue a new one."}, true
+			"This API token is not known here, was revoked, or has expired, or its owner is disabled. A password reset revokes the personal tokens of that user. Create a new personal token, or ask an administrator for a new service account token."}, true
 	case errors.Is(err, auth.ErrCredentialRequired):
 		return refusal{http.StatusUnauthorized, "authentication_required",
 			"This request needs a valid credential. Sign in on the dashboard, or send an API token in the Authorization header as a bearer token."}, true
 	case errors.Is(err, auth.ErrOriginRequired):
 		return refusal{http.StatusForbidden, "origin_required",
-			"Nothing changed. The Origin header is missing, so Sortie cannot tell that your dashboard sent this. A proxy or a browser extension may remove it. A script needs an API token instead."}, true
+			"Nothing changed. The Origin header is missing, so Sortie cannot tell that your dashboard sent this. A proxy or a browser extension may remove it. A script has to send an Origin header with the address it calls, or use an API token."}, true
 	default:
 		return refusal{}, false
 	}
@@ -164,11 +165,15 @@ func (s *Server) refuseWith(w http.ResponseWriter, r *http.Request, status int, 
 	writeJSON(w, logger, status, errorResponse{Error: detail})
 }
 
-func roleRefusal(access auth.Access) string {
-	if access == auth.RequireHost {
-		return "This action is open only to sortie admin on the host that runs Sortie."
+func accessRefusal(access auth.Access) (code, message string) {
+	switch access {
+	case auth.RequireSession:
+		return "session_required", "An API token cannot manage personal tokens. Sign in with your name and password first."
+	case auth.RequireHost:
+		return "insufficient_role", "This action is open only to sortie admin on the host that runs Sortie."
+	default:
+		return "insufficient_role", "This action needs the " + requiredRole(access) + " role."
 	}
-	return "This action needs the " + requiredRole(access) + " role."
 }
 
 func requiredRole(access auth.Access) string {

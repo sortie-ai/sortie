@@ -27,8 +27,11 @@ type APIToken struct {
 // APITokenStore records the API tokens of users and service accounts. It
 // follows the overlap and audit rules of IdentityStore.
 type APITokenStore interface {
-	// CreateAPIToken returns ErrUnknownPrincipal without an enabled owner.
-	CreateAPIToken(ctx context.Context, t APIToken, at time.Time, by Attribution) error
+	// CreateAPIToken returns ErrUnknownPrincipal without an enabled owner. session
+	// is the hash of the session in which the owner asks for the token. When it is
+	// not zero and names no stored session of the owner, the result is
+	// ErrSessionEnded. It is zero when another principal asks.
+	CreateAPIToken(ctx context.Context, t APIToken, session [sha256.Size]byte, at time.Time, by Attribution) error
 	// GetAPIToken returns the token unless it is revoked, has expired by now,
 	// or belongs to a disabled principal.
 	GetAPIToken(ctx context.Context, hash [sha256.Size]byte, now time.Time) (APIToken, bool, error)
