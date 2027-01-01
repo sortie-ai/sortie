@@ -6,58 +6,56 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.34.0] - 2027-01-01
+
 ### Added
 
-- On GitLab and GitHub, prompt templates can use the new `outdated` key of a review comment to see that its line numbers are from an earlier version of the file. ([#1731](https://github.com/sortie-ai/sortie/issues/1731))
-- New settings control who can use Sortie without signing in: `server.trust_network` allows it, and `server.allowed_hosts` and `server.public_url` list the names under which it works. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
-- People can now sign in with a user name and a password, and an administrator can use the API to add users, set their role, disable them, and give each one a single-use link for setting their own password. ([#1757](https://github.com/sortie-ai/sortie/issues/1757))
-- On a new installation, Sortie now shows a one-time link for creating the first administrator account, or saves a code for it in a file when it runs as a service. ([#1504](https://github.com/sortie-ai/sortie/issues/1504))
-- The new `sortie admin` command manages users, turns sign-in on or off, and gets you back in when you have lost access, from the machine that runs Sortie. ([#1504](https://github.com/sortie-ai/sortie/issues/1504))
-- A script can now set up a new installation by choosing the code for the first administrator account in `SORTIE_SETUP_TOKEN`. ([#1504](https://github.com/sortie-ai/sortie/issues/1504))
-- Scripts, CI jobs, and tools such as Prometheus can now use Sortie with an API token of their own, which an administrator issues for a service account through `sortie admin` or the API, can limit to a role, and can revoke at any time. ([#1505](https://github.com/sortie-ai/sortie/issues/1505))
-- Sign-in and API tokens work from other computers over HTTPS, which Sortie can serve itself with the certificate in `server.tls` or get from a proxy you list in `server.trusted_proxies`. ([#1506](https://github.com/sortie-ai/sortie/issues/1506))
-- You can now require sign-in for Sortie and still let monitoring tools such as Prometheus collect its metrics without an API token, by setting `server.metrics_anonymous: true`. ([#1507](https://github.com/sortie-ai/sortie/issues/1507))
-- You can now sign in and out of the dashboard, set your password from an invite or reset link, and create the first administrator of a new installation on a setup screen. ([#1758](https://github.com/sortie-ai/sortie/issues/1758))
-- The dashboard now warns you on every page while it is open to other computers without sign-in, until you dismiss the warning, and shows how to turn sign-in on. ([#1758](https://github.com/sortie-ai/sortie/issues/1758))
+- People can now sign in to Sortie with a user name and a password, as a viewer, an operator, or an administrator. ([#1757](https://github.com/sortie-ai/sortie/issues/1757))
+- On a new installation, you create the first administrator account with a one-time setup code, which a script can choose in advance through `SORTIE_SETUP_TOKEN`. ([#1504](https://github.com/sortie-ai/sortie/issues/1504))
+- The new `sortie admin` command manages users, turns sign-in on or off, and restores access when an administrator is locked out. ([#1504](https://github.com/sortie-ai/sortie/issues/1504))
+- Scripts, CI jobs, and monitoring tools can now use Sortie with their own API tokens, which an administrator can limit to a role and revoke at any time. ([#1505](https://github.com/sortie-ai/sortie/issues/1505))
+- Sortie can now serve HTTPS itself with the certificate in `server.tls`, or accept sign-in through an HTTPS proxy listed in `server.trusted_proxies`. ([#1506](https://github.com/sortie-ai/sortie/issues/1506))
+- With `server.metrics_anonymous`, Prometheus can collect metrics without an API token even when sign-in is on. ([#1507](https://github.com/sortie-ai/sortie/issues/1507))
+- Sortie now warns at start and in the dashboard when other computers can use it without signing in. ([#1758](https://github.com/sortie-ai/sortie/issues/1758))
+- On GitLab and GitHub, prompt templates can now tell that a review comment refers to an older version of the file, through its new `outdated` key. ([#1731](https://github.com/sortie-ai/sortie/issues/1731))
 - Sortie can now wait until the tests and other checks on a pull request have finished before it passes the issue to a person: turn this on with `reactions.ci_failure.hold_handoff`, and list checks it should not wait for in `reactions.ci_failure.ignore_checks`. ([#1670](https://github.com/sortie-ai/sortie/issues/1670))
 
 ### Changed
 
-- A new installation now has to be set up with an administrator account before people can use it, and scripts need an API token, unless you set `server.trust_network: true` to leave it open. A container without a volume for its database counts as new at every start. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
-- While sign-in is off, people or tools such as Prometheus that open a new installation under a name such as `sortie.example.com` now get a `403` error until you add that name to `server.allowed_hosts` or give them an API token to send over HTTPS. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
-- An existing installation that other computers can reach now warns at every start that anyone who reaches it can use it without signing in. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
-- `Retry now` and `Check now` on the dashboard, and the same requests through the API, now fail with an error when Sortie cannot write to its database, instead of going ahead with no record of the request. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
+- A new installation now requires an administrator account, and scripts need an API token, unless you set `server.trust_network: true`. Existing installations stay open until you turn sign-in on, but a container that does not keep its database counts as new at every start. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
+- A new installation without sign-in now answers API and metrics requests only under `localhost`, an IP address, or a host name set in `server.allowed_hosts` or `server.public_url`. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
+- `Retry now` and `Check now` now fail with an error when Sortie cannot write to its database. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
 - On Linux and macOS, only the account that runs Sortie can now read a new database file, and Sortie warns at start when other accounts can read an existing one. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
-- Two copies of Sortie can no longer run on the same database, which used to lose run history and start the same issue twice. Give each project its own database with `db_path`, and stop the old version before you start the new one. ([#1504](https://github.com/sortie-ai/sortie/issues/1504))
+- Sortie no longer starts on a database that another running copy uses, so each project now needs its own database. ([#1504](https://github.com/sortie-ai/sortie/issues/1504))
 - The usage meters on Overview now turn the warning color when you are near a limit, not only when a meter is full. ([#1758](https://github.com/sortie-ai/sortie/issues/1758))
-- While an issue is parked, for example after its agent reports `blocked`, Sortie no longer starts runs for failing checks, review comments, or merge conflicts on its pull request until someone removes the parking label or moves the issue. ([#1689](https://github.com/sortie-ai/sortie/issues/1689))
+- While an issue is parked, which means set aside until a person acts, Sortie no longer starts runs for failing checks, review comments, or merge conflicts on its pull request. ([#1689](https://github.com/sortie-ai/sortie/issues/1689))
 - The Overview page of the dashboard now groups everything that needs your attention by the kind of problem, with the most serious problems first. ([#1670](https://github.com/sortie-ai/sortie/issues/1670))
 - On the dashboard, an issue that Sortie has passed to a person now has an arrow as its mark, so you can tell it apart from one that is still waiting. ([#1670](https://github.com/sortie-ai/sortie/issues/1670))
 
 ### Removed
 
-- A workflow that names the `copilot-cli` or `opencode` agent kind is no longer converted to `agent-client-protocol` and now fails at startup and in `sortie validate` like any unknown agent kind, so name `agent-client-protocol`, set `agent.command` to `copilot --acp` or `opencode acp` with any path or wrapper you used before, and set the model, reasoning level, tool permissions and other settings again, because the old block no longer applies. ([#1603](https://github.com/sortie-ai/sortie/issues/1603))
+- The `copilot-cli` and `opencode` agent kinds, which 1.33.0 still converted with a warning, no longer work, and a workflow that names one fails at start. Their replacement is `agent-client-protocol`, and settings from the old block, tool permissions included, do not carry over. ([#1603](https://github.com/sortie-ai/sortie/issues/1603))
 
 ### Fixed
 
-- An issue whose agent reaches the model's context or output limit now waits for a person when Sortie recognizes the limit, instead of running again and spending quota. ([#1625](https://github.com/sortie-ai/sortie/issues/1625))
-- On trackers whose search lags behind, such as Jira, a parked issue no longer starts again by itself. ([#1625](https://github.com/sortie-ai/sortie/issues/1625))
+- An issue whose agent reaches the model's context or output limit is now parked when Sortie recognizes the limit, instead of running again and spending quota. ([#1625](https://github.com/sortie-ai/sortie/issues/1625))
+- On Jira and other trackers that show recent changes with a delay, a parked issue no longer starts again by itself. ([#1625](https://github.com/sortie-ai/sortie/issues/1625))
 - When an OpenCode Go plan runs out, Sortie now waits for the reset OpenCode reports, instead of using up `agent.max_sessions` on runs that do no work. ([#1677](https://github.com/sortie-ai/sortie/issues/1677))
 - The number of used sessions shown to agents and on running issues now matches the count that `agent.max_sessions` limits. ([#1751](https://github.com/sortie-ai/sortie/pull/1751))
 - On GitLab and GitHub, code review replies written after the commented line changed, and comments written while the agent was working on it, now reach the agent instead of being silently ignored. ([#1731](https://github.com/sortie-ai/sortie/issues/1731))
 - `sortie stats` and the agent tools that read run history now open the right database when its path contains `#`, `%`, or `?`, or starts with `//`. ([#1756](https://github.com/sortie-ai/sortie/issues/1756))
 - `sortie stats` now says whether the database is missing or your account may not read it, instead of printing `unable to open database file` in both cases.
 - `sortie validate` now reports a wrong `server.port` or `server.host`, instead of passing a workflow that Sortie then refuses to start with.
-- After a run for failing checks, review comments, or a merge conflict, Sortie now keeps checking the pull request, so a new problem or a failed fix gets another try within the configured limits and then goes to a person, instead of being missed until a restart. ([#1689](https://github.com/sortie-ai/sortie/issues/1689))
+- After a run for failing checks, review comments, or a merge conflict, Sortie now keeps watching the pull request, instead of missing new problems until a restart. ([#1689](https://github.com/sortie-ai/sortie/issues/1689))
 - On Gitea and Forgejo, a skipped check no longer keeps a pull request from being merged automatically. ([#1670](https://github.com/sortie-ai/sortie/issues/1670))
 - Deleting an issue on GitHub no longer stops Sortie from noticing changes to your other issues. ([#1670](https://github.com/sortie-ai/sortie/issues/1670))
 - Sortie no longer starts an extra agent run for a problem that the agent has just fixed, which cost money and took the issue away from the person reviewing it. ([#1670](https://github.com/sortie-ai/sortie/issues/1670))
 - On phones and in narrow windows, the labels under the progress steps of an issue no longer overlap. ([#1670](https://github.com/sortie-ai/sortie/issues/1670))
-- When the agent refuses an issue, asks for help, or stops for an unclear reason, the issue now waits for a person instead of being started again and again at your expense. ([#1773](https://github.com/sortie-ai/sortie/issues/1773))
+- When the agent refuses an issue, asks for input, or stops for an unclear reason, the issue is now parked instead of being started again and again. ([#1773](https://github.com/sortie-ai/sortie/issues/1773))
 - When Sortie cannot start the agent, for example because it is not installed, it now tries again less and less often, and work continues by itself once you fix the problem. ([#1773](https://github.com/sortie-ai/sortie/issues/1773))
 - With `reactions.merge_completion`, an issue no longer stays open after its pull request is merged because the tracker was slow to show recent changes. ([#1670](https://github.com/sortie-ai/sortie/issues/1670))
 - With `tracker.handoff_state` set, automatic merging now waits until the agent has finished working on the pull request, so the agent's latest changes are no longer left out. ([#1670](https://github.com/sortie-ai/sortie/issues/1670))
-- When you ask for a fix or a review with a label and the issue has used up its budget, the label now stays and the work starts once you raise the budget, instead of the label disappearing with nothing done. ([#1670](https://github.com/sortie-ai/sortie/issues/1670))
+- A label that asks for a fix or a review now stays on an issue that has used up its budget, and the work starts once you raise the budget. ([#1670](https://github.com/sortie-ai/sortie/issues/1670))
 - When Sortie is stopped or restarted while the agent is fixing a failed check, a merge conflict, or a review comment, the fix now starts again instead of being forgotten. ([#1688](https://github.com/sortie-ai/sortie/issues/1688))
 
 ### Security
@@ -1634,7 +1632,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - CI pipeline with `golangci-lint`, `gofmt` enforcement, and test execution via GitHub Actions.
 - Architecture Decision Records (ADR-0001 through ADR-0005).
 
-[Unreleased]: https://github.com/sortie-ai/sortie/compare/v1.33.0...HEAD
+[Unreleased]: https://github.com/sortie-ai/sortie/compare/v1.34.0...HEAD
+[1.34.0]: https://github.com/sortie-ai/sortie/compare/v1.33.0...v1.34.0
 [1.33.0]: https://github.com/sortie-ai/sortie/compare/v1.32.0...v1.33.0
 [1.32.0]: https://github.com/sortie-ai/sortie/compare/v1.31.0...v1.32.0
 [1.31.0]: https://github.com/sortie-ai/sortie/compare/v1.30.0...v1.31.0
