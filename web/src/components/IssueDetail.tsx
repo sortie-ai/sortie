@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useLocation } from "react-router";
 
 import { ApiError } from "@/api/client";
@@ -480,9 +481,16 @@ export function IssueDetail({ identifier, row, peek = false }: IssueDetailProps)
   const location = useLocation();
   const key = row?.displayKey ?? identifier;
   const failure = error instanceof ApiError ? error : undefined;
-  // The first answer decides, because the query repeats a 404 for several seconds before it fails.
-  const isUnknown = failureReason instanceof ApiError && failureReason.status === 404;
-  const data = served ?? (isUnknown ? row?.detail : undefined);
+  // A 404 is kept, because every refetch clears it from the query and the page would lose its details until the next one.
+  const [unknownIdentifier, setUnknownIdentifier] = useState<string>();
+  if (
+    unknownIdentifier !== identifier &&
+    failureReason instanceof ApiError &&
+    failureReason.status === 404
+  ) {
+    setUnknownIdentifier(identifier);
+  }
+  const data = served ?? (unknownIdentifier === identifier ? row?.detail : undefined);
   // Disabled here: IssueStory enables the same cached query, and this reads the pages it loaded.
   const { data: older } = useHistoryRunsQuery(data?.issue_id ?? "", {}, false);
   // The issue endpoint knows an issue only once it has run; a row from the lists keeps a waiting one.
