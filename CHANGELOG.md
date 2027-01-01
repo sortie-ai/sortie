@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- Your `before_run` and `after_run` hooks can now do different work for each dispatch rule or stage, such as opening a pull request after coding but not after planning, with the new `SORTIE_RULE_NAME` and `SORTIE_STAGE` variables. ([#1796](https://github.com/sortie-ai/sortie/issues/1796))
+- Your `after_create`, `before_run`, and `after_run` hooks can now do different work for each dispatch rule or stage, such as opening a pull request after coding but not after planning, with the new `SORTIE_RULE_NAME` and `SORTIE_STAGE` variables. ([#1796](https://github.com/sortie-ai/sortie/issues/1796))
 
 ## [1.34.0] - 2027-01-01
 
