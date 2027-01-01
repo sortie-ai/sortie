@@ -476,6 +476,12 @@ func (p *planner) capHandIssuedTokens() {
 			if _, ended := p.endedAt(token); ended {
 				continue
 			}
+			// An empty cap means no cap, so no cap keeps a token without rights as it is.
+			if account.storedRole == 0 {
+				p.revokeToken(token)
+				p.record(storage.AuditAPITokenRevoked, token.PrincipalID, token.ID, "")
+				continue
+			}
 			issued.tokenIDs = append(issued.tokenIDs, token.ID)
 			if account.storedRole >= entry.Role {
 				continue

@@ -139,6 +139,13 @@ func writeAccessChanges(ctx context.Context, tx *sql.Tx, changes storage.AccessC
 	); err != nil {
 		return fmt.Errorf("save auth state: %w", err)
 	}
+	// An unused setup token would work again once no administrator remains.
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE single_use_tokens SET used_at = ? WHERE purpose = ? AND used_at = '' AND `+administratorExists,
+		identityTime(changes.Events[0].At), storage.PurposeSetup, storage.RootScopeID, storage.RoleAdmin,
+	); err != nil {
+		return fmt.Errorf("end setup token: %w", err)
+	}
 	for _, event := range changes.Events {
 		if err := appendAuditEvent(ctx, tx, event); err != nil {
 			return err

@@ -280,6 +280,24 @@ func hostTurnsModeOff() accessStep {
 	}
 }
 
+func hostIssuesSetupLink(label string) accessStep {
+	return func(t *testing.T, f *accessFixture) {
+		t.Helper()
+		token := storage.SingleUseToken{Purpose: storage.PurposeSetup, Hash: sha256.Sum256([]byte(f.value(label)))}
+		must(t, f.store.ReplaceSingleUseToken(waittest.Context(t), token, time.Now(), byHost), "ReplaceSingleUseToken")
+	}
+}
+
+func setupLinkIsSpent(label string) accessStep {
+	return func(t *testing.T, f *accessFixture) {
+		t.Helper()
+		_, valid, err := f.store.GetSingleUseToken(waittest.Context(t), sha256.Sum256([]byte(f.value(label))), time.Now())
+		if valid || err != nil {
+			t.Errorf("GetSingleUseToken(%s) = valid %t, %v, want false, nil", label, valid, err)
+		}
+	}
+}
+
 func TestReconcileDeclaration(t *testing.T) {
 	t.Parallel()
 
@@ -352,6 +370,20 @@ func TestReconcileDeclaration(t *testing.T) {
 			removed,
 			hostTurnsModeOff(),
 		}, nil},
+		{"setup link outlives no declared administrator", []accessStep{
+			hostIssuesSetupLink("s1"),
+			start(5, entry("bot", admin, "ci=t1")).adds(revised, made, issued, modeOn),
+			removed,
+			setupLinkIsSpent("s1"),
+			hostIssuesSetupLink("s2"),
+			start(5, entry("bot", admin, "ci=t2")).adds(enabled, issued),
+			removed,
+			setupLinkIsSpent("s2"),
+		}, nil},
+		{"hand-made account without a role", []accessStep{
+			byHand("", never, "h1=h1", "h2=h2/viewer"),
+			start(5, entry("bot", admin, "ci=t1")).adds(revised, bound, issued, revoked, revoked, modeOn),
+		}, roles{"t1": admin}},
 		{"hand-made viewer raised twice", []accessStep{
 			byHand("viewer", never, "h=h"),
 			start(5, entry("bot", operator, "ci=t1")).adds(revised, bound, issued, changed),
