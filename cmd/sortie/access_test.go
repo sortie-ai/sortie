@@ -102,6 +102,8 @@ func TestAccessDeclarationShape(t *testing.T) {
 		{name: "empty secret_file", old: "secret: $CI_TOKEN", new: `secret_file: ""`, wantField: token + ".secret_file"},
 		{name: "variable in secret_file", old: "secret: $CI_TOKEN", new: "secret_file: $HOME/token", wantField: token + ".secret_file"},
 		{name: "variable shared with tracker.api_key", rest: "tracker: {api_key: $CI_TOKEN}", wantField: "tracker.api_key"},
+		{name: "variable that overrides a setting", old: "$CI_TOKEN", new: "$SORTIE_TRACKER_API_KEY", wantField: token + ".secret"},
+		{name: "variable of the setup token", old: "$CI_TOKEN", new: "$SORTIE_SETUP_TOKEN", wantField: token + ".secret"},
 	}
 
 	for _, tt := range tests {

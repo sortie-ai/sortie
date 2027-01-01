@@ -3,19 +3,29 @@ package config
 import (
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 
 	"github.com/sortie-ai/sortie/internal/maputil"
 )
 
-// checkAccessVariables reports a setting that references a variable which a
-// secret of the access block names. A start removes such a variable from the
-// environment, so the next reload would expand the setting to an empty text.
+// checkAccessVariables reports a variable that a secret of the access block
+// shares with a setting. A start removes such a variable from the environment,
+// so the next reload would lose the setting. It must run before the environment
+// overrides, whose errors quote the value they read.
 func checkAccessVariables(raw map[string]any) *ConfigError {
-	names := make(map[string]bool)
-	collectSecretVariables(raw["access"], names)
+	names := make(map[string]string)
+	collectSecretVariables("access", raw["access"], names)
 	if len(names) == 0 {
 		return nil
+	}
+	for _, name := range maputil.SortedKeys(names) {
+		if suppliesSetting(name) {
+			return &ConfigError{
+				Field:   names[name],
+				Message: fmt.Sprintf("names $%s, which Sortie reads as a setting; use another variable", name),
+			}
+		}
 	}
 	for _, key := range maputil.SortedKeys(raw) {
 		switch key {
@@ -30,32 +40,39 @@ func checkAccessVariables(raw map[string]any) *ConfigError {
 	return nil
 }
 
-func collectSecretVariables(v any, names map[string]bool) {
+func suppliesSetting(name string) bool {
+	return name == "SORTIE_ENV_FILE" ||
+		slices.ContainsFunc(envOverrides, func(ov envOverride) bool { return ov.EnvVar == name })
+}
+
+// collectSecretVariables adds each variable that a secret under v names, with
+// the key path of that secret, to names.
+func collectSecretVariables(path string, v any, names map[string]string) {
 	switch typed := v.(type) {
 	case map[string]any:
 		for key, child := range typed {
 			if text, ok := child.(string); ok && key == "secret" {
 				os.Expand(text, func(name string) string {
-					names[name] = true
+					names[name] = path + ".secret"
 					return ""
 				})
 				continue
 			}
-			collectSecretVariables(child, names)
+			collectSecretVariables(path+"."+key, child, names)
 		}
 	case []any:
-		for _, child := range typed {
-			collectSecretVariables(child, names)
+		for i, child := range typed {
+			collectSecretVariables(path+"["+strconv.Itoa(i)+"]", child, names)
 		}
 	}
 }
 
-func findVariableReference(path string, v any, names map[string]bool) *ConfigError {
+func findVariableReference(path string, v any, names map[string]string) *ConfigError {
 	switch typed := v.(type) {
 	case string:
 		var found string
 		os.Expand(typed, func(name string) string {
-			if found == "" && names[name] {
+			if found == "" && names[name] != "" {
 				found = name
 			}
 			return ""

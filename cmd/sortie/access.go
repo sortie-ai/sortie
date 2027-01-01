@@ -130,6 +130,9 @@ func resolveDeclaredToken(raw any, path string, names map[string]bool) (auth.Dec
 			return none, accessFault(path+".secret", "expected a variable reference written as $NAME or ${NAME}")
 		}
 		token.Variable = cmp.Or(match[1], match[2])
+		if token.Variable == setupTokenEnv {
+			return none, accessFault(path+".secret", "names $%s, which holds the setup token; use another variable", setupTokenEnv)
+		}
 		return token, nil
 	}
 	file, _ := secretFile.(string)

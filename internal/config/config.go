@@ -613,8 +613,8 @@ var knownTopLevelKeys = map[string]bool{
 // Under [WithLiteralSettings] the values of the keys a kind lists load
 // as written, with no $VAR resolution.
 //
-// The access block always loads as written. A setting that references a
-// variable named by one of its secrets returns a [*ConfigError].
+// The access block always loads as written. A variable that one of its secrets
+// shares with a setting returns a [*ConfigError].
 func NewServiceConfig(raw map[string]any, opts ...ServiceConfigOption) (ServiceConfig, error) {
 	if raw == nil {
 		raw = map[string]any{}
@@ -624,16 +624,16 @@ func NewServiceConfig(raw map[string]any, opts ...ServiceConfigOption) (ServiceC
 		opt(&options)
 	}
 
+	if refErr := checkAccessVariables(raw); refErr != nil {
+		return ServiceConfig{}, refErr
+	}
+
 	envKeys, envAdvisories, err := applyEnvOverrides(raw)
 	if err != nil {
 		return ServiceConfig{}, err
 	}
 	var advisories []Advisory
 	advisories = append(advisories, envAdvisories...)
-
-	if refErr := checkAccessVariables(raw); refErr != nil {
-		return ServiceConfig{}, refErr
-	}
 
 	extensions := make(map[string]any)
 	for k, v := range raw {
