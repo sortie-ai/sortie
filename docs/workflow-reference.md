@@ -2632,7 +2632,12 @@ curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7678/api/v1/state
 
 To [list](#get-apiv1authtokens) or [revoke](#post-apiv1authtokenstoken_idrevoke) your tokens, sign in the same way. An API token cannot create, list, or revoke personal tokens.
 
-**When a token leaks.** Revoke it. If it grants `admin`, that is not enough, because its holder can have gained access that outlives it. Such a token can issue a reset link for any user, its own user included, and whoever opens the link can sign in and create a personal token. It can also add users, service accounts, and service account tokens. After you revoke it, disable every user and service account that you do not recognize, and revoke every service account token that you do not recognize. For each user that the holder can have signed in as, issue a new reset link and have the user open it. This ends the user's sessions, personal tokens, and older link.
+**When a token leaks.** Revoke it. If it grants `admin`, its holder can have gained access that outlives it, whether it is a personal or a service account token. Such a token can issue a reset link for any enabled user, and whoever opens the link signs in as that user and can create personal tokens. It can also add users, service accounts, and service account tokens, and change roles. After you revoke it:
+
+1. Let only trusted addresses reach Sortie, for example at the proxy or the firewall, until you finish. The holder can still have a session of an administrator and use it to regain access while you work.
+2. Disable every user and service account that you do not recognize, and revoke every service account token that you do not recognize.
+3. Check the role of every other user and service account, and restore each one that you did not set.
+4. Issue a new reset link for each user that the holder can have signed in as, and have the user open it. This ends the user's sessions, personal tokens, and older link.
 
 **Create a token on the host.** Whoever controls the host manages the tokens of any user with [`sortie admin`](#sortie-admin-commands):
 
