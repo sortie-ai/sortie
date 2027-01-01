@@ -1136,6 +1136,7 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
 	ReconcileRunningIssues(o.state, ReconcileParams{
 		TrackerAdapter:                    o.trackerAdapter,
 		Router:                            o.router,
+		Dispatch:                          cfg.Dispatch,
 		ActiveStates:                      cfg.Tracker.ActiveStates,
 		TerminalStates:                    cfg.Tracker.TerminalStates,
 		HandoffState:                      cfg.Tracker.HandoffState,
@@ -1625,6 +1626,7 @@ func (o *Orchestrator) makeWorkerFn(resumeSessionID, sshHost, agentKind, templat
 			AgentKind:              agentKind,
 			UsageArrival:           attemptSettings.UsageArrival,
 			AgentSettings:          attemptSettings.Settings,
+			HookRule:               attemptSettings.HookRule,
 			UsageLimitNotified:     usageLimitNotifiedFrom(ctx),
 			OnEvent: func(issueID string, event domain.AgentEvent) {
 				relayed.observe(event.Timestamp)

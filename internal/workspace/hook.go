@@ -25,6 +25,13 @@ const MaxHookOutputBytes = 8 * 1024
 // included in error messages.
 const maxScriptDisplayLen = 200
 
+// Never inherited from the parent process, where a value would stand in
+// for a rule or stage the hook does not run for.
+const (
+	ruleNameEnvKey = "SORTIE_RULE_NAME"
+	stageEnvKey    = "SORTIE_STAGE"
+)
+
 // HookParams holds the inputs for a single hook invocation.
 type HookParams struct {
 	// Script is the shell script body to execute via "sh -c".
@@ -162,8 +169,10 @@ func formatHookOutput(buf *procutil.TailBuffer) string {
 
 // hookEnv builds a restricted environment for the hook subprocess.
 // Only variables in allowedEnvKeys and variables whose name starts
-// with "SORTIE_" are inherited from the parent process. Variables in
-// override take precedence over same-named parent variables.
+// with "SORTIE_" are inherited from the parent process, except
+// SORTIE_RULE_NAME and SORTIE_STAGE, which only override can supply.
+// Variables in override take precedence over same-named parent
+// variables.
 func hookEnv(override map[string]string) []string {
 	parent := os.Environ()
 	env := make([]string, 0, len(allowedEnvKeys)+len(override))
@@ -177,7 +186,7 @@ func hookEnv(override map[string]string) []string {
 		if !allowedEnvKeys[norm] && !strings.HasPrefix(norm, "SORTIE_") {
 			continue
 		}
-		if overrideNorm[norm] {
+		if overrideNorm[norm] || norm == ruleNameEnvKey || norm == stageEnvKey {
 			continue
 		}
 		env = append(env, entry)

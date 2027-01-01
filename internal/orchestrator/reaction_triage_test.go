@@ -735,6 +735,23 @@ func TestReactionTriageGate(t *testing.T) {
 		waittest.Receive(t, pending.Triage.Done, "triage run to finish")
 	})
 
+	t.Run("a started script sees the recorded rule and its stage", func(t *testing.T) {
+		t.Parallel()
+
+		state, params := gateParams(t, &triageGateStore{}, mustTriageWorkspace(t, "ISS-R"))
+		params.Dispatch.Rules = []config.DispatchRule{{Name: "review", Stage: "in-review"}}
+		pending := &PendingReaction{IssueID: "ISS-R", RuleName: "review"}
+		cfg := config.ReactionTriageConfig{Script: writeHookScript(t, triageDumpEnvScript("env.txt")), TimeoutMS: 5000}
+
+		reactionTriageGate(state, params, pending, cfg, gateRequest(params.WorkspaceRoot, "ISS-R", "fp"), discardLogger(), context.Background())
+		waittest.Receive(t, pending.Triage.Done, "triage run to finish")
+
+		env, err := os.ReadFile(filepath.Join(params.WorkspaceRoot, "ISS-R", "env.txt"))
+		if got := string(env); !strings.Contains(got, "SORTIE_RULE_NAME=review") || !strings.Contains(got, "SORTIE_STAGE=in-review") {
+			t.Errorf("triage environment (read error: %v) lacks SORTIE_RULE_NAME=review or SORTIE_STAGE=in-review", err)
+		}
+	})
+
 	t.Run("not done same fingerprint waits without acting", func(t *testing.T) {
 		t.Parallel()
 

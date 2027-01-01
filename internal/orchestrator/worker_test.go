@@ -10113,3 +10113,55 @@ func TestRunWorkerAttempt_VerificationAmountsAddToWorkingSessionAmounts(t *testi
 		})
 	}
 }
+
+func TestMakeWorkerFn_HookRule(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("hook scripts use POSIX shell")
+	}
+	t.Parallel()
+
+	chain, sel := []config.DispatchRule{{Name: "plan", Stage: "Stage:Plan", Next: "build"}, {Name: "build", Stage: "stage:build"}}, config.DispatchSelection{AgentKind: "mock"}
+	const dump = `printf %s "${SORTIE_RULE_NAME-unset}|${SORTIE_STAGE-unset}" >"$SORTIE_WORKSPACE"/`
+	tests := []struct {
+		name, recorded, want string
+		dispatch             config.DispatchConfig
+		attempt              *int
+	}{
+		{name: "first stage", recorded: "plan", want: "plan|Stage:Plan", dispatch: config.DispatchConfig{Rules: chain}},
+		{name: "second stage", recorded: "build", want: "build|stage:build", dispatch: config.DispatchConfig{Rules: chain}},
+		{name: "match, no stage", recorded: "bug", want: "bug|unset", dispatch: config.DispatchConfig{Rules: []config.DispatchRule{{Name: "bug", Match: config.DispatchMatch{Labels: []string{"bug"}}}}}},
+		{name: "dispatch.default run", recorded: "default", want: "unset|unset", dispatch: config.DispatchConfig{Rules: chain, Default: sel}},
+		{name: "no rules", recorded: "", want: "unset|unset"},
+		{name: "removed rule", recorded: "gone", want: "gone|unset", dispatch: config.DispatchConfig{Rules: chain}},
+		{name: "retry after stage edit", recorded: "plan", want: "plan|stage:edited", dispatch: config.DispatchConfig{Rules: []config.DispatchRule{{Name: "plan", Stage: "stage:edited"}}}, attempt: new(1)},
+		{name: "staged default", recorded: "default", want: "default|stage:d", dispatch: config.DispatchConfig{Rules: []config.DispatchRule{{Name: "default", Stage: "stage:d"}}}},
+		{name: "staged default, dispatch.default", recorded: "default", want: "unset|unset", dispatch: config.DispatchConfig{Rules: []config.DispatchRule{{Name: "default", Stage: "stage:d"}}, Default: sel}},
+		{name: "catch-all default, dispatch.default", recorded: "default", want: "default|unset", dispatch: config.DispatchConfig{Rules: []config.DispatchRule{{Name: "default", IsCatchAll: true}}, Default: sel}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			o, issue := turnStartedFixture(t, 1)
+			wm := o.workflowManager.(*stubWorkflowManager)
+			cfg := wm.Config()
+			cfg.Dispatch, cfg.Hooks.BeforeRun, cfg.Hooks.AfterRun = tt.dispatch, dump+"before_run", dump+"after_run"
+			wm.setConfig(cfg)
+			o.trackerAdapter = &mockTrackerAdapter{fetchStatesAndLabelsFn: func(context.Context, []string) (map[string]domain.IssueStateAndLabels, error) {
+				return map[string]domain.IssueStateAndLabels{issue.ID: {State: "To Do", Labels: []string{"stage:tracker"}}}, nil
+			}}
+			o.agentAdapter = &mockAgentAdapter{runTurnFn: func(context.Context, domain.Session, domain.RunTurnParams) (domain.TurnResult, error) {
+				cfg.Dispatch.Rules = []config.DispatchRule{{Name: tt.recorded, Stage: "stage:reloaded"}}
+				wm.setConfig(cfg)
+				return domain.TurnResult{ExitReason: domain.EventTurnCompleted}, nil
+			}}
+
+			o.makeWorkerFn("", "", "mock", "", "", nil, o.resolveAttemptSettings(cfg, DispatchResolution{AgentKind: "mock", RuleName: tt.recorded}))(t.Context(), issue, tt.attempt)
+			result := waittest.Receive(t, o.workerExitCh, "worker exit")
+			before, _ := os.ReadFile(filepath.Join(result.WorkspacePath, "before_run"))
+			after, _ := os.ReadFile(filepath.Join(result.WorkspacePath, "after_run"))
+			if string(before) != tt.want || string(after) != tt.want || result.ExitKind != WorkerExitNormal {
+				t.Errorf("before_run, after_run saw %q, %q with exit %q, want %q from both and %q", before, after, result.ExitKind, tt.want, WorkerExitNormal)
+			}
+		})
+	}
+}

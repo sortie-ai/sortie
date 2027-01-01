@@ -343,6 +343,9 @@ type WorkerDeps struct {
 	// AgentSettings is the settings block resolved for this attempt.
 	AgentSettings config.AgentSettings
 
+	// HookRule is the dispatch rule this attempt's hooks are told about.
+	HookRule workspace.HookRule
+
 	// UsageLimitNotified reports that the dispatch is a retry after a provider
 	// usage-limit refusal, which publishes no session.started event.
 	UsageLimitNotified bool
@@ -934,6 +937,7 @@ func RunWorkerAttempt(ctx context.Context, issue domain.Issue, attempt *int, dep
 					Identifier:    issue.Identifier,
 					IssueID:       issue.ID,
 					Attempt:       attemptInt,
+					Rule:          deps.HookRule,
 					AfterRun:      cfg.Hooks.AfterRun,
 					HookTimeoutMS: cfg.Hooks.TimeoutMS,
 					Logger:        logger,
@@ -1007,6 +1011,7 @@ func RunWorkerAttempt(ctx context.Context, issue domain.Issue, attempt *int, dep
 			Identifier:    issue.Identifier,
 			IssueID:       issue.ID,
 			Attempt:       attemptInt,
+			Rule:          deps.HookRule,
 			AfterCreate:   cfg.Hooks.AfterCreate,
 			BeforeRun:     cfg.Hooks.BeforeRun,
 			HookTimeoutMS: cfg.Hooks.TimeoutMS,
@@ -1054,6 +1059,7 @@ func RunWorkerAttempt(ctx context.Context, issue domain.Issue, attempt *int, dep
 			Identifier:    issue.Identifier,
 			IssueID:       issue.ID,
 			Attempt:       attemptInt,
+			Rule:          deps.HookRule,
 			AfterRun:      cfg.Hooks.AfterRun,
 			HookTimeoutMS: cfg.Hooks.TimeoutMS,
 			Logger:        logger,
@@ -1799,6 +1805,7 @@ func RunWorkerAttempt(ctx context.Context, issue domain.Issue, attempt *int, dep
 				Identifier:            issue.Identifier,
 				IssueID:               issue.ID,
 				Attempt:               attemptInt,
+				Rule:                  deps.HookRule,
 				AfterRun:              cfg.Hooks.AfterRun,
 				HookTimeoutMS:         cfg.Hooks.TimeoutMS,
 				Logger:                logger,
@@ -1840,6 +1847,7 @@ func RunWorkerAttempt(ctx context.Context, issue domain.Issue, attempt *int, dep
 				Identifier:            issue.Identifier,
 				IssueID:               issue.ID,
 				Attempt:               attemptInt,
+				Rule:                  deps.HookRule,
 				AfterRun:              cfg.Hooks.AfterRun,
 				HookTimeoutMS:         cfg.Hooks.TimeoutMS,
 				Logger:                logger,
@@ -1878,6 +1886,7 @@ func RunWorkerAttempt(ctx context.Context, issue domain.Issue, attempt *int, dep
 			Identifier:            issue.Identifier,
 			IssueID:               issue.ID,
 			Attempt:               attemptInt,
+			Rule:                  deps.HookRule,
 			AfterRun:              cfg.Hooks.AfterRun,
 			HookTimeoutMS:         cfg.Hooks.TimeoutMS,
 			Logger:                logger,

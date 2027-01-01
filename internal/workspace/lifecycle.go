@@ -23,11 +23,18 @@ func logHookLeftovers(ctx context.Context, logger *slog.Logger, hook, workspaceP
 		slog.String("hook", hook), slog.String("workspace", workspacePath))
 }
 
+// HookRule is the dispatch rule a hook runs for. The zero value names none.
+type HookRule struct {
+	Name  string // SORTIE_RULE_NAME; empty leaves the variable unset
+	Stage string // SORTIE_STAGE; empty leaves the variable unset
+}
+
 // HookEnv returns the standard SORTIE_* environment variables for
 // hook execution. The attempt value is formatted as a decimal string;
-// a zero or negative attempt is rendered as "0". When sshHost is
-// non-empty, SORTIE_SSH_HOST is included in the returned map.
-func HookEnv(issueID, identifier, workspacePath string, attempt int, sshHost ...string) map[string]string {
+// a zero or negative attempt is rendered as "0". SORTIE_SSH_HOST,
+// SORTIE_RULE_NAME, and SORTIE_STAGE are included only when sshHost,
+// rule.Name, and rule.Stage respectively are non-empty.
+func HookEnv(issueID, identifier, workspacePath string, attempt int, rule HookRule, sshHost ...string) map[string]string {
 	if attempt < 0 {
 		attempt = 0
 	}
@@ -39,6 +46,12 @@ func HookEnv(issueID, identifier, workspacePath string, attempt int, sshHost ...
 	}
 	if len(sshHost) > 0 && sshHost[0] != "" {
 		env["SORTIE_SSH_HOST"] = sshHost[0]
+	}
+	if rule.Name != "" {
+		env[ruleNameEnvKey] = rule.Name
+	}
+	if rule.Stage != "" {
+		env[stageEnvKey] = rule.Stage
 	}
 	return env
 }
@@ -57,6 +70,9 @@ type PrepareParams struct {
 
 	// Attempt is the retry attempt number (0 or positive).
 	Attempt int
+
+	// Rule is the dispatch rule the attempt runs for (for hook env vars).
+	Rule HookRule
 
 	// AfterCreate is the after_create hook script. Empty means no hook.
 	AfterCreate string
@@ -122,7 +138,7 @@ func Prepare(ctx context.Context, params PrepareParams) (PrepareResult, error) {
 		return PrepareResult{}, err
 	}
 
-	env := HookEnv(params.IssueID, params.Identifier, wsResult.Path, params.Attempt, params.SSHHost)
+	env := HookEnv(params.IssueID, params.Identifier, wsResult.Path, params.Attempt, params.Rule, params.SSHHost)
 
 	if wsResult.CreatedNow && params.AfterCreate != "" {
 		logger.InfoContext(ctx, "running hook", slog.String("hook", "after_create"), slog.String("workspace", wsResult.Path))
@@ -206,6 +222,9 @@ type FinishParams struct {
 	// Attempt is the retry attempt number.
 	Attempt int
 
+	// Rule is the dispatch rule the attempt runs for (for hook env vars).
+	Rule HookRule
+
 	// AfterRun is the after_run hook script. Empty means no hook.
 	AfterRun string
 
@@ -250,7 +269,7 @@ func Finish(ctx context.Context, params FinishParams) {
 	}
 
 	detachedCtx := context.WithoutCancel(ctx)
-	env := HookEnv(params.IssueID, params.Identifier, params.Path, params.Attempt, params.SSHHost)
+	env := HookEnv(params.IssueID, params.Identifier, params.Path, params.Attempt, params.Rule, params.SSHHost)
 
 	reviewStatus := params.SelfReviewStatus
 	if reviewStatus == "" {
@@ -343,7 +362,7 @@ func Cleanup(ctx context.Context, params CleanupParams) error {
 	}
 
 	detachedCtx := context.WithoutCancel(ctx)
-	env := HookEnv(params.IssueID, params.Identifier, pathResult.Path, params.Attempt, params.SSHHost)
+	env := HookEnv(params.IssueID, params.Identifier, pathResult.Path, params.Attempt, HookRule{}, params.SSHHost)
 
 	if params.BeforeRemove != "" {
 		logger.InfoContext(ctx, "running hook", slog.String("hook", "before_remove"), slog.String("workspace", pathResult.Path))
@@ -448,7 +467,7 @@ func CleanupByPath(ctx context.Context, params CleanupByPathParams) error {
 	}
 
 	detachedCtx := context.WithoutCancel(ctx)
-	env := HookEnv(params.IssueID, params.Identifier, params.Path, params.Attempt, params.SSHHost)
+	env := HookEnv(params.IssueID, params.Identifier, params.Path, params.Attempt, HookRule{}, params.SSHHost)
 
 	if params.BeforeRemove != "" {
 		logger.InfoContext(ctx, "running hook", slog.String("hook", "before_remove"), slog.String("workspace", params.Path))

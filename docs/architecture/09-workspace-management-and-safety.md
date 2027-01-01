@@ -90,6 +90,15 @@ Hook environment variables available to all hooks:
 - `SORTIE_WORKSPACE`: absolute path to the per-issue workspace directory.
 - `SORTIE_ATTEMPT`: current attempt number.
 
+Hook environment variables available to `after_create`, `before_run`, and `after_run`:
+
+- `SORTIE_RULE_NAME`: the recorded name of the dispatch rule the attempt runs under. Unset when no named rule was selected, as under `dispatch.default`, the workflow-wide fallback, or a rule without a name. A rule that no longer exists when the attempt starts keeps its recorded name here, unless that name is `default`.
+- `SORTIE_STAGE`: the stage label of that rule, spelled as in `WORKFLOW.md`. Unset when `SORTIE_RULE_NAME` is unset, when the rule carries no `stage`, and when the rule no longer exists.
+
+Both values are decided when the attempt starts, from the recorded rule name and the configuration in force, and every hook of the attempt receives the same pair, whatever happens to the issue's labels or `WORKFLOW.md` meanwhile. A retry or reaction continuation decides them again for the rule it runs under. A variable without a value is absent from the environment, not set to an empty string. No hook, `before_remove` included, inherits `SORTIE_RULE_NAME` or `SORTIE_STAGE` from the orchestrator's environment.
+
+A rule named `default` shares its recorded name with the `dispatch.default` selection. Both variables carry that rule's values only when a rule of that name exists and `dispatch.default` can select no issue, because it names neither an agent kind nor a template or because a catch-all rule is configured (Section 5.3.9). Otherwise both are unset. The record does not say which of the two selected a run, so after a reload replaces `dispatch.default` with a rule named `default`, a waiting retry or reaction continuation of that selection receives the rule's values.
+
 Hook environment variables available only to `after_run`:
 
 - `SORTIE_SELF_REVIEW_STATUS`: self-review outcome for the current run: `"disabled"`, `"passed"`, `"cap_reached"`, or `"error"`. Defaults to `"disabled"` when self-review is not configured.
@@ -122,9 +131,10 @@ It executes through the same machinery as the hooks: a local shell with the work
 - It never creates the workspace directory. A missing directory ends the run before a subprocess starts, and the reaction dispatches the agent as it would have without the block. Creating the directory would make the next dispatch see an already-existing workspace, skip `after_create`, and run `before_run` in an empty tree.
 - Every failure is non-fatal. A missing workspace, a failed start, a timeout, a non-zero exit, a missing, oversized, or malformed result file, and an unrecognized disposition each produce one warning record naming the reason and each fall back to `dispatch-agent`, so a broken script costs one log record and one agent turn rather than a stranded reaction.
 
-Environment variables, in addition to the four every hook receives and the `SORTIE_SSH_HOST` value hooks receive when a host preference is set:
+Environment variables, in addition to the variables every hook receives and the `SORTIE_SSH_HOST` value hooks receive when a host preference is set:
 
 - `SORTIE_REACTION_KIND`: the runtime reaction discriminator.
+- `SORTIE_RULE_NAME` and `SORTIE_STAGE`: the values of the rule of the run the reaction follows, set and unset on the terms of Section 9.4. They come from the rule name recorded with the reaction and the configuration in force at the tick that starts the command. A continuation decides its own values when it starts, so a change in between reaches the continuation and not the command already started. When the configuration in force no longer launches the recorded selection, the continuation is routed again (Section 5.3.9) and can run under another rule than the one the command was given.
 - `SORTIE_REACTION_INPUT`: absolute path to a readable JSON document describing the subject. Externally authored text, including review comment bodies, CI check names, and branch names, reaches the command only through this file, never through an environment variable or a shell word.
 - `SORTIE_REACTION_RESULT`: absolute path the command writes its one-object JSON answer to. The file does not exist when the command starts.
 

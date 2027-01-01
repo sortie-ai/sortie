@@ -506,7 +506,7 @@ hooks:
 
 > **Note:** `after_create` runs only when Sortie first creates the per-issue workspace directory, so the directory is empty when the clone runs. If `after_create` fails, Sortie removes the directory before the next retry, so a retry also starts from an empty directory. A clone error such as "destination path already exists" or "directory not empty" does not come from this example on the normal path.
 >
-> Hooks also run with a restricted environment: an allowlist (including `HOME` and `SSH_AUTH_SOCK`) plus `SORTIE_*` variables other than `SORTIE_SETUP_TOKEN`. Sortie strips any variable outside that set, such as `GIT_SSH_COMMAND`, so an SSH clone must reach its key through the SSH agent (`SSH_AUTH_SOCK`) or through `~/.ssh` via `HOME`, not through a stripped variable. See Section 6.2 for the full allowlist.
+> Hooks also run with a restricted environment: an allowlist (including `HOME` and `SSH_AUTH_SOCK`) plus the `SORTIE_*` variables of the Sortie process other than `SORTIE_SETUP_TOKEN`, `SORTIE_RULE_NAME`, and `SORTIE_STAGE`. Sortie strips any variable outside that set, such as `GIT_SSH_COMMAND`, so an SSH clone must reach its key through the SSH agent (`SSH_AUTH_SOCK`) or through `~/.ssh` via `HOME`, not through a stripped variable. See Section 6.2 for the full allowlist.
 
 | Field           | Type                           | Required | Default  | Dynamic Reload         | Description                                                                          |
 | --------------- | ------------------------------ | -------- | -------- | ---------------------- | ------------------------------------------------------------------------------------ |
@@ -788,7 +788,7 @@ reactions:
       timeout_ms: 120000
 ```
 
-**Execution environment.** The command runs with the per-issue workspace directory as its working directory, through the same machinery as `hooks.before_run`: the same restricted environment, the termination of its whole process group when it exits, times out, or is cancelled, and the same 8 KiB captured output tail. It receives the four variables every hook receives (`SORTIE_ISSUE_ID`, `SORTIE_ISSUE_IDENTIFIER`, `SORTIE_WORKSPACE`, `SORTIE_ATTEMPT`), `SORTIE_SSH_HOST` when a host preference is set, and three of its own:
+**Execution environment.** The command runs with the per-issue workspace directory as its working directory, through the same machinery as `hooks.before_run`: the same restricted environment, the termination of its whole process group when it exits, times out, or is cancelled, and the same 8 KiB captured output tail. It receives `SORTIE_ISSUE_ID`, `SORTIE_ISSUE_IDENTIFIER`, `SORTIE_WORKSPACE`, and `SORTIE_ATTEMPT` as every hook does, `SORTIE_SSH_HOST` when a host preference is set, `SORTIE_RULE_NAME` and `SORTIE_STAGE` for the rule of the run the reaction follows (unset in the cases [Section 6.2](#62-hook-environment-variables) describes), and the variables of its own below:
 
 | Variable                | Value                                                                                                    |
 | ----------------------- | -------------------------------------------------------------------------------------------------------- |
@@ -1288,7 +1288,7 @@ Each rule in `dispatch.rules` is a map with the following keys. A rule must carr
 
 | Field | Type | Required | Default | Description |
 | ----- | ---- | -------- | ------- | ----------- |
-| `name` | string | With a settings block, `stage`, or `next` | _(absent)_ | Operator-supplied identifier used in logs, in run history, and to find the rule again after a reload. Must match `^[a-z][a-z0-9_-]*$` when present, and must not be `default`, the name run history and statistics give the `dispatch.default` selection, when the rule carries a settings block. Names are unique. |
+| `name` | string | With a settings block, `stage`, or `next` | _(absent)_ | Operator-supplied identifier used in logs, in run history, in the `SORTIE_RULE_NAME` variable of hooks and triage commands, and to find the rule again after a reload. Must match `^[a-z][a-z0-9_-]*$` when present, and must not be `default`, the name run history and statistics give the `dispatch.default` selection, when the rule carries a settings block. Names are unique. |
 | `stage` | string | No | _(absent)_ | Label that selects this rule. An issue that carries the label runs on the rule wherever it sits in the list. Compared case-insensitively against the adapter-normalized label set; no glob characters and no `$VAR` resolution. A rule with `stage` cannot carry `match` and must have a `name`. See [Stage labels](#stage-labels). |
 | `next` | string | No | _(absent)_ | Name of the rule a successful run advances the issue to. The named rule must exist, must differ from this rule, and must carry `stage`. The rule that carries `next` must have a `name` and may be any rule, with or without `stage`. See [Stage chains](#stage-chains). |
 | `match` | map | No | _(absent)_ | Predicate block. On a rule without `stage`, an absent or empty block matches every issue (catch-all). |
@@ -1588,7 +1588,7 @@ Changing `agent.kind` or `dispatch.default.agent` is rejected when a rule withou
 
 An issue keeps its agent kind, template, and rule until its claim is released. The resolved `(agent_kind, template_id, rule_name)` is recorded at dispatch and reused by retries and reaction-driven continuations for the same claim. Rules are re-evaluated only after the claim is released, with one exception: a waiting retry checks its recorded selection against the configuration in force when its timer fires. Moving a label on, or renaming, an issue whose claim is still held does not re-route it, and that includes moving a stage label; the next claim does. The pair `stage.previous` and `stage.previous_outcome` is part of the selection: a retry or a reaction continuation that keeps its rule renders the same pair, also after a restart, while `stage.current` is read from the configuration in force at each dispatch. A retry that is routed again to another rule renders `stage` as a poll tick does. A stage hop releases the claim, so the next stage always starts on a new claim.
 
-What the selection contains is read from `WORKFLOW.md` at the start of every attempt: the agent settings (`model`, `effort`, and the rest of the kind's block, from the rule and from the top-level block), the template text, and the `agent.*` timeouts. A reload therefore reaches the next attempt of a claim that is already held, while a running session keeps the settings it started with. A retry or continuation that resumes a session resumes it with the settings it resolved, and a change of `model` or `effort` between attempts does not end the session.
+What the selection contains is read from `WORKFLOW.md` at the start of every attempt: the agent settings (`model`, `effort`, and the rest of the kind's block, from the rule and from the top-level block), the template text, the stage label that hooks receive, and the `agent.*` timeouts. A reload therefore reaches the next attempt of a claim that is already held, while a running session keeps the settings it started with. A retry or continuation that resumes a session resumes it with the settings it resolved, and a change of `model` or `effort` between attempts does not end the session.
 
 When the rule named in a held claim no longer exists, or no longer carries a block for the claim's kind, the attempt runs on the top-level block of that kind and Sortie logs one `Info` record naming the rule.
 
@@ -6671,6 +6671,19 @@ All hooks receive the following environment variables:
 | `SORTIE_WORKSPACE`        | Absolute path to the per-issue workspace directory.   |
 | `SORTIE_ATTEMPT`          | Current attempt number (integer).                     |
 
+`after_create`, `before_run`, and `after_run` hooks also receive the following environment variables:
+
+| Variable           | Description |
+| ------------------ | ----------- |
+| `SORTIE_RULE_NAME` | Name of the [dispatch rule](#dispatch-rules) the attempt runs under. Unset when no named rule was selected: a workflow without dispatch rules, a rule without `name`, the workflow-wide fallback, and the `dispatch.default` selection (see below for a rule named `default`). |
+| `SORTIE_STAGE`     | The `stage` label of that rule, spelled as in `WORKFLOW.md`. Unset when `SORTIE_RULE_NAME` is unset, when the rule has no `stage`, and when `WORKFLOW.md` no longer holds the rule. |
+
+An unset variable is absent from the environment, not empty, so a script that runs under `set -u` reads `${SORTIE_STAGE:-}` and `${SORTIE_RULE_NAME:-}`. `SORTIE_STAGE` holds the label, while `stage.current` in the [prompt template](#52-template-input-variables) holds the rule name.
+
+Sortie reads both values when an attempt starts, and they stay the same for that attempt whatever happens to the issue's labels or to `WORKFLOW.md` meanwhile. A retry or reaction continuation that keeps its rule receives the recorded rule name, also after the rule was removed from `WORKFLOW.md` (a rule named `default` excepted), and the stage label from the configuration in force when it starts. A retry that is routed again to another rule receives that rule's values. `before_remove` receives neither variable.
+
+A rule named `default` shares its recorded name with the `dispatch.default` selection. Hooks receive `default` and the rule's stage label while the rule exists and `dispatch.default` can select no issue, because it names neither `agent` nor `template` or because a catch-all rule is configured. Otherwise both variables are unset; give the rule another name to receive them. Sortie decides this from the configuration in force, so after a reload replaces `dispatch.default` with a rule named `default`, a waiting retry or reaction of the `dispatch.default` selection receives that rule's values.
+
 `after_run` hooks also receive the following environment variables:
 
 | Variable                          | Description                                                                                                    |
@@ -6686,8 +6699,8 @@ These allow hooks to make decisions without parsing orchestrator internals.
 Hook subprocesses **do not** inherit the full environment of the Sortie process. They receive a restricted environment consisting of:
 
 - A small allowlist of standard POSIX and infrastructure variables: `PATH`, `HOME`, `SHELL`, `TMPDIR`, `USER`, `LOGNAME`, `TERM`, `LANG`, `LC_ALL`, `SSH_AUTH_SOCK`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`. The last two locate the user's service manager and carry no secret.
-- All parent environment variables whose names start with `SORTIE_`, except `SORTIE_SETUP_TOKEN`.
-- The variables injected by the orchestrator, listed in both tables above. The orchestrator's value wins over a parent variable of the same name.
+- All parent environment variables whose names start with `SORTIE_`, except `SORTIE_SETUP_TOKEN`, `SORTIE_RULE_NAME`, and `SORTIE_STAGE`.
+- The variables injected by the orchestrator, listed in the tables above. The orchestrator's value wins over a parent variable of the same name.
 
 All other parent variables — including secrets such as `JIRA_API_TOKEN`, `AWS_ACCESS_KEY_ID`, `GOOGLE_APPLICATION_CREDENTIALS`, and similar values — are **stripped and not available** inside hooks.
 
@@ -6727,7 +6740,7 @@ hooks:
 
 > **Note:** `after_create` runs only when Sortie first creates the per-issue workspace directory, so the directory is empty when the clone runs. If `after_create` fails, Sortie removes the directory before the next retry, so a retry also starts from an empty directory. A clone error such as "destination path already exists" or "directory not empty" does not come from this example on the normal path.
 >
-> Hooks also run with the restricted environment described in Section 6.2: an allowlist (including `HOME` and `SSH_AUTH_SOCK`) plus `SORTIE_*` variables other than `SORTIE_SETUP_TOKEN`. Sortie strips any variable outside that set, such as `GIT_SSH_COMMAND`, so an SSH clone must reach its key through the SSH agent (`SSH_AUTH_SOCK`) or through `~/.ssh` via `HOME`, not through a stripped variable.
+> Hooks also run with the restricted environment described in Section 6.2: an allowlist (including `HOME` and `SSH_AUTH_SOCK`) plus the `SORTIE_*` variables of the Sortie process other than `SORTIE_SETUP_TOKEN`, `SORTIE_RULE_NAME`, and `SORTIE_STAGE`. Sortie strips any variable outside that set, such as `GIT_SSH_COMMAND`, so an SSH clone must reach its key through the SSH agent (`SSH_AUTH_SOCK`) or through `~/.ssh` via `HOME`, not through a stripped variable.
 
 > **Caveat:** Inline scripts are triple-nested (Bash in YAML in Markdown). IDEs cannot provide syntax highlighting or shell linting for inline scripts. For non-trivial logic, external scripts are more maintainable.
 
@@ -6808,7 +6821,7 @@ Sortie watches `WORKFLOW.md` for filesystem changes and automatically re-reads a
 | `dispatch.rules[].next`                | Future worker exits, not in-flight sessions. A reload that removes `next`, or the rule it names, makes the next exit take the handoff write. |
 | `dispatch.max_consecutive_hops`        | Future worker exits, not in-flight sessions. The count already kept for an issue is unchanged. |
 | `dispatch.partials`                    | Future worker attempts, not in-flight sessions. Sortie reads every partial again on every load and does not watch the files, so an edit to a partial applies at the next tick's defensive reload, or at once when `WORKFLOW.md` is touched. |
-| `dispatch.rules[].<kind>` (rule settings block) | Future worker attempts of claims that hold the rule, not in-flight sessions. The rule's own selection (match, stage, agent, template) reaches future claims only. |
+| `dispatch.rules[].<kind>` (rule settings block) | Future worker attempts of claims that hold the rule, not in-flight sessions. The rule's own selection (match, stage, agent, template) reaches future claims only, but the stage label that hooks receive is read at the start of every attempt. |
 | `notifications` (agent messages)       | Future sessions. The `sortie mcp-server` sidecar re-reads `WORKFLOW.md` at each session start, so backend and cap changes apply to sessions started after the reload, not to in-flight sessions. |
 | `notifications` (events Sortie produces) | The next event. Sortie routes each event against the configuration in force when it decides to send it, so a change to `events` or to a destination applies to the next event and never to one already routed. A reload whose destinations for these events cannot be built, such as an unknown `kind` or a required secret that resolved to an empty string, is rejected and the previous configuration stays in force. The `escalation: comment` of a reaction other than `ci_failure` keeps the value read at startup. |
 | `comment_feed.*`                       | Future worker attempts, not in-flight sessions. A run reads the block once, when it starts, so a reload applies to runs that start after it. |
@@ -7291,7 +7304,7 @@ A complete, production-ready workflow demonstrating all major features:
 
 > **Note:** In this example, `after_create` runs only when Sortie first creates the per-issue workspace directory, so the directory is empty when the clone runs. If `after_create` fails, Sortie removes the directory before the next retry, so a retry also starts from an empty directory. A clone error such as "destination path already exists" or "directory not empty" does not come from this example on the normal path.
 >
-> Hooks also run with a restricted environment: an allowlist (including `HOME` and `SSH_AUTH_SOCK`) plus `SORTIE_*` variables other than `SORTIE_SETUP_TOKEN`. Sortie strips any variable outside that set, such as `GIT_SSH_COMMAND`, so an SSH clone must reach its key through the SSH agent (`SSH_AUTH_SOCK`) or through `~/.ssh` via `HOME`, not through a stripped variable. See Section 6.2 for the full allowlist.
+> Hooks also run with a restricted environment: an allowlist (including `HOME` and `SSH_AUTH_SOCK`) plus the `SORTIE_*` variables of the Sortie process other than `SORTIE_SETUP_TOKEN`, `SORTIE_RULE_NAME`, and `SORTIE_STAGE`. Sortie strips any variable outside that set, such as `GIT_SSH_COMMAND`, so an SSH clone must reach its key through the SSH agent (`SSH_AUTH_SOCK`) or through `~/.ssh` via `HOME`, not through a stripped variable. See Section 6.2 for the full allowlist.
 
 ```markdown
 ---

@@ -17,8 +17,9 @@ import (
 //
 // The subprocess receives a restricted environment: only standard
 // POSIX infrastructure variables and SORTIE_* variables are inherited
-// from the parent process. Variables in params.Env are merged last
-// and override any same-named parent variable.
+// from the parent process, except SORTIE_RULE_NAME and SORTIE_STAGE,
+// which only params.Env can supply. Variables in params.Env are merged
+// last and override any same-named parent variable.
 //
 // On success (exit code 0), returns a [HookResult] with truncated
 // output. On failure, returns a [*HookError] with Op indicating the

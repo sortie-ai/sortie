@@ -19,7 +19,7 @@ Use the same validation profiles as Section 17:
 - Workspace manager with sanitized per-issue workspaces
 - Workspace lifecycle hooks (`after_create`, `before_run`, `after_run`, `before_remove`)
 - Hook timeout config (`hooks.timeout_ms`, default `60000`)
-- Hook environment variables (`SORTIE_ISSUE_ID`, `SORTIE_ISSUE_IDENTIFIER`, `SORTIE_WORKSPACE`, `SORTIE_ATTEMPT`)
+- Hook environment variables (`SORTIE_ISSUE_ID`, `SORTIE_ISSUE_IDENTIFIER`, `SORTIE_WORKSPACE`, `SORTIE_ATTEMPT`, `SORTIE_RULE_NAME`, `SORTIE_STAGE`)
 - SQLite persistence layer with schema migrations
 - Startup recovery from persisted state (retry timers reconstructed from SQLite `due_at`)
 - Agent launch command config (`agent.command`, adapter-defined default)
