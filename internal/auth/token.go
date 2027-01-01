@@ -67,6 +67,12 @@ func newAPIToken(prefix string) string {
 	return body + tokenChecksum(body)
 }
 
+// GenerateServiceAccountToken returns a new API token of a service account,
+// which nothing has stored.
+func GenerateServiceAccountToken() string {
+	return newAPIToken(APITokenPrefix)
+}
+
 func tokenChecksum(body string) string {
 	return fmt.Sprintf("%08x", crc32.ChecksumIEEE([]byte(body)))
 }

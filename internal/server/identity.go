@@ -56,6 +56,7 @@ type serviceAccountResponse struct {
 	Name       string     `json:"name"`
 	Role       *string    `json:"role"` // null when the account holds none
 	Disabled   bool       `json:"disabled"`
+	Declared   bool       `json:"declared"`
 	LastUsedAt *time.Time `json:"last_used_at"` // null until the first use
 }
 
@@ -76,6 +77,7 @@ type apiTokenResponse struct {
 	ExpiresAt  *time.Time `json:"expires_at"`   // null without one
 	LastUsedAt *time.Time `json:"last_used_at"` // null until the first use
 	RevokedAt  *time.Time `json:"revoked_at"`   // null while it is not revoked
+	Declared   bool       `json:"declared"`
 }
 
 type apiTokensResponse struct {
@@ -211,7 +213,7 @@ var identityAnswers = []identityAnswer{
 		cause:   auth.ErrDeclaredAdministrator,
 		status:  http.StatusConflict,
 		code:    "declared_administrator",
-		message: "The access declaration makes a service account an administrator. Remove that binding and restart Sortie first.",
+		message: "The access declaration makes a service account an administrator. Give that account another role or remove its entry, or declare an empty service_accounts list with allow_empty: true if the block is gone, then raise revision and restart Sortie first.",
 	},
 	{
 		cause:   auth.ErrServiceAccountName,
@@ -236,6 +238,12 @@ var identityAnswers = []identityAnswer{
 		status:  http.StatusConflict,
 		code:    "service_account_disabled",
 		message: "The service account is disabled.",
+	},
+	{
+		cause:   auth.ErrDeclaredServiceAccount,
+		status:  http.StatusConflict,
+		code:    "declared_service_account",
+		message: "The access declaration in the configuration manages this service account. Change it there and restart Sortie. A token of the account can still be revoked here.",
 	},
 	{
 		cause:   auth.ErrTokenName,
@@ -513,6 +521,7 @@ func newServiceAccountResponse(account auth.ServiceAccount) serviceAccountRespon
 		Name:       account.Name,
 		Role:       optionalRole(account.Role),
 		Disabled:   account.Disabled,
+		Declared:   account.Declared,
 		LastUsedAt: optionalTime(account.LastUsedAt),
 	}
 }
@@ -589,6 +598,7 @@ func newAPITokenResponse(token auth.APIToken) apiTokenResponse {
 		ExpiresAt:  optionalTime(token.ExpiresAt),
 		LastUsedAt: optionalTime(token.LastUsedAt),
 		RevokedAt:  optionalTime(token.RevokedAt),
+		Declared:   token.Declared,
 	}
 }
 

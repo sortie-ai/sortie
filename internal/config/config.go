@@ -612,6 +612,9 @@ var knownTopLevelKeys = map[string]bool{
 //
 // Under [WithLiteralSettings] the values of the keys a kind lists load
 // as written, with no $VAR resolution.
+//
+// The access block always loads as written. A setting that references a
+// variable named by one of its secrets returns a [*ConfigError].
 func NewServiceConfig(raw map[string]any, opts ...ServiceConfigOption) (ServiceConfig, error) {
 	if raw == nil {
 		raw = map[string]any{}
@@ -628,6 +631,10 @@ func NewServiceConfig(raw map[string]any, opts ...ServiceConfigOption) (ServiceC
 	var advisories []Advisory
 	advisories = append(advisories, envAdvisories...)
 
+	if refErr := checkAccessVariables(raw); refErr != nil {
+		return ServiceConfig{}, refErr
+	}
+
 	extensions := make(map[string]any)
 	for k, v := range raw {
 		if !knownTopLevelKeys[k] {
@@ -636,6 +643,10 @@ func NewServiceConfig(raw map[string]any, opts ...ServiceConfigOption) (ServiceC
 	}
 
 	var literals heldSettings
+	if access, ok := extensions["access"]; ok {
+		literals = append(literals, heldSetting{block: extensions, key: "access", value: access})
+		delete(extensions, "access")
+	}
 	literals.hold(extensions, options.literalSettings)
 	for _, rule := range dispatchRuleMaps(raw) {
 		literals.hold(ruleSettingsKeys(rule), options.literalSettings)
@@ -1851,7 +1862,7 @@ type heldSetting struct {
 	value any
 }
 
-// heldSettings keeps literal settings values out of the $VAR resolution walkers.
+// heldSettings keeps values that load as written out of the $VAR resolution walkers.
 type heldSettings []heldSetting
 
 // hold takes out of each kind block in blocks the keys lookup lists for
@@ -2006,6 +2017,12 @@ func coerceBool(m map[string]any, key string) bool {
 		return false
 	}
 	return b
+}
+
+// CoerceInt converts a decoded integer setting, or a string that spells one,
+// to an int. Its error can repeat the input.
+func CoerceInt(x any) (int, error) {
+	return coerceInt(x)
 }
 
 func coerceInt(x any) (int, error) {

@@ -42,7 +42,15 @@ Every record the HTTP server writes about a request, and every record of an acti
 - A sign-in, exchange, or sign-out request, or one that administers users, service accounts, or API tokens (Section 13.7.2), that answers `503` `authentication_unavailable` or `500` `session_not_started` emits one `Error` record, message `"failed to serve identity request"`, carrying `principal_id`, `auth_method`, `method`, `path`, and `error`.
 - A failed write of a session's last use emits one `Warn` record, message `"failed to record session use"`, carrying `principal_id`, `auth_method`, and `error`, and the request is served.
 - A failed write of an API token's last use emits one `Warn` record, message `"failed to record API token use"`, carrying `principal_id`, `auth_method`, and `error`, and the request is served.
-- No record at `Info` repeats a sign-in, a sign-out, or an action that administers users, service accounts, or API tokens, because its audit event is the record (Section 15.8). No record carries a password, a token, a session identifier, or a user name. A record carries the name of a service account or of an API token only where a client put it into the path of a request. An API token that a client puts into a path does not reach the record, because text in the form of one is masked (Section 15.3).
+- Every start reconciles the `access` declaration, with or without the block (Section 15.8), and emits the records below. `setting` is the key path of the entry concerned, and none of these records carries the name of a service account or of an API token, a token value, or a hash.
+  - `Info` `"access declaration applied"` when a change was stored, carrying `revision` and, under the name of each audit action, the number of its events.
+  - `Warn` `"access declaration is older than the applied one and was not applied; deploy the current declaration, or raise access.revision to replace it with this one"` for a revision lower than the applied one, carrying `revision` and `applied_revision`.
+  - `Warn` `"declared token value was refused because its token has ended; deliver the current value or generate a new one"` for each refused value at each start that applies the block, carrying `setting`, `token_id`, `ended_at`, and `kept_token_ids`, the tokens of the account that stay because of the refusal, empty when none does.
+  - `Warn` `"declared service account has tokens that were issued by hand; declare or revoke them"` for each such account at each start that applies the block while one of those tokens is live, carrying `setting`, `principal_id`, and `token_ids`.
+  - `Warn` `"configuration has no access block, and declared service accounts stay enabled; declare an empty list with allow_empty to disable them"` when there is no block and a declared service account is enabled, carrying `principal_ids`.
+  - `Error` `"no administrator remains and authentication stays on; run sortie admin setup-link on the host"` at each start that leaves the mode `on` without an administrator, carrying `error`.
+  - `Error` `"failed to apply the access declaration"`, carrying `error`, when the reconciliation fails, which ends the start with exit code 1. For a secret that cannot be used, the error names the key path of each faulty entry with its variable or file, and no value.
+- No record at `Info` repeats a sign-in, a sign-out, or an action by which a caller administers users, service accounts, or API tokens, because its audit event is the record (Section 15.8). No record carries a password, a token, a session identifier, or a user name. A record carries the name of a service account or of an API token only where a client put it into the path of a request. An API token that a client puts into a path does not reach the record, because text in the form of one is masked (Section 15.3).
 - On Linux and macOS, a start whose database or journal files every local account may read emits one `Warn` record, message `"database file mode lets other local accounts read it; restrict it with chmod 600 unless another account runs sortie stats"`, carrying `files`.
 
 Setup and the host socket (Section 15.8) add these records. None carries a token, a link with one, or a user name. The setup link that a start prints on a terminal goes straight to standard error and is not a record. A record of a coordinator without a host socket, as on Windows, does not point to `sortie admin setup-link`, which could not reach it.
@@ -316,7 +324,7 @@ The server refuses a state-changing request that a browser sends from a page on 
 On Linux and macOS the server also listens on the host socket of Section 15.8, with or without an HTTP port, and one shutdown ends both listeners and removes the socket file. With `server.tls` set, the HTTP port speaks TLS alone, offers HTTP/2 and HTTP/1.1, and plain HTTP there reaches no route. The host socket never speaks TLS, and the plain HTTP rule refuses nothing that arrives on it. A request on the socket resolves to the `host` principal and meets the same routes, plus the host routes below. The host routes lie outside `/api/v1/`, so the published API description omits them, and they carry no promise of stability. They admit `host` alone, and any other principal answers `403` `insufficient_role`. The same routes answer the administration command when it works on the store itself.
 
 - `POST /host/setup-link` takes an optional `token` and `base_url`. It answers `201` with `link`, and with `expires_at` on a store with the legacy-trust marker alone. It refuses with `409` `setup_complete` once an administrator exists, `400` `invalid_setup_token` for a chosen value of the wrong form, and `409` `no_link_address` where nobody could open the link.
-- `POST /host/authentication/on` and `POST /host/authentication/off` take no body and answer `204`. Turning authentication on refuses with `409` `setup_required` while no administrator exists, and turning it off with `409` `declared_administrator` while the `access` declaration makes a service account an administrator.
+- `POST /host/authentication/on` and `POST /host/authentication/off` take no body and answer `204`. Turning authentication on refuses with `409` `setup_required` while no administrator exists, and turning it off with `409` `declared_administrator` while an enabled declared service account holds `admin` (Section 15.8).
 - `GET /host/users/{id}/tokens`, `POST /host/users/{id}/tokens`, and `POST /host/users/{id}/tokens/{token_id}/revoke` list, create, and revoke the personal tokens of the user `{id}`. They take the bodies and give the success answers and the refusals of the matching routes under `/api/v1/auth/tokens` (Section 13.7.2), apart from those about a session. `404` `user_not_found` answers an `{id}` that names no user, a service account included. Listing and revoking work for a disabled user too, and creating answers `409` `user_disabled`.
 
 #### 13.7.1 Dashboard
@@ -1973,7 +1981,7 @@ API design notes:
 
 - `GET /api/v1/service-accounts`
   - Requires `admin`. Answers `200` with every service account in name order, without regard to letter case, disabled ones included with the role they hold.
-  - The shape is `{"service_accounts": [{"id": "...", "name": "...", "role": "viewer", "disabled": false, "last_used_at": null}]}`. `role` is `null` for a service account that holds none, and `service_accounts` is `[]` when there is none. `last_used_at` is the latest use of any API token of the service account, revoked and expired ones included, and `null` until the first use. The service account and API token routes serve times as RFC 3339 in UTC.
+  - The shape is `{"service_accounts": [{"id": "...", "name": "...", "role": "viewer", "disabled": false, "last_used_at": null, "declared": false}]}`. `role` is `null` for a service account that holds none, and `service_accounts` is `[]` when there is none. `last_used_at` is the latest use of any API token of the service account, revoked and expired ones included, and `null` until the first use. The service account and API token routes serve times as RFC 3339 in UTC. `declared` is always present and is `true` for a service account that an `access` declaration has declared (Section 15.8). It stays `true` on one that a removed entry disabled.
 
 - `POST /api/v1/service-accounts`
   - Requires `admin`. The body is `{"name": "...", "role": "..."}`, and `role` takes the values of `POST /api/v1/users`.
@@ -1983,15 +1991,15 @@ API design notes:
 
 - `POST /api/v1/service-accounts/{id}/role`
   - Requires `admin`. The body is `{"role": "..."}`. Answers `204`, and an unchanged role changes nothing and leaves no audit event.
-  - `400` `invalid_role` answers an unknown role, `404` `service_account_not_found` an identifier that names no service account, a user included, `409` `service_account_disabled` a disabled service account, and `409` `last_administrator` a change that would leave no administrator (Section 19.2). `409` `setup_required` answers the role `admin` while no administrator exists.
+  - `400` `invalid_role` answers an unknown role, `404` `service_account_not_found` an identifier that names no service account, a user included, `409` `service_account_disabled` a disabled service account, and `409` `last_administrator` a change that would leave no administrator (Section 19.2). `409` `declared_service_account` answers an enabled declared service account (Section 15.8). `409` `setup_required` answers the role `admin` while no administrator exists.
 
 - `POST /api/v1/service-accounts/{id}/disable`
-  - Requires `admin`. No request body. Answers `204` and ends the API tokens of the service account from the next request. The disable is final. A repeated disable changes nothing and leaves no audit event.
-  - `404` `service_account_not_found` answers as on the role route, and `409` `last_administrator` answers a disable that would leave no administrator.
+  - Requires `admin`. No request body. Answers `204` and ends the API tokens of the service account from the next request. Only an `access` declaration that names a disabled service account enables it again, at a start that applies it (Section 15.8), and its revoked API tokens stay revoked. A repeated disable changes nothing and leaves no audit event.
+  - `404` `service_account_not_found` answers as on the role route, `409` `declared_service_account` an enabled declared service account, and `409` `last_administrator` a disable that would leave no administrator.
 
 - `GET /api/v1/service-accounts/{id}/tokens`
   - Requires `admin`. Answers `200` with every API token of the service account, revoked and expired ones included, in name order without regard to letter case, then by `id`.
-  - The shape is `{"tokens": [{"id": "...", "name": "...", "role": null, "expires_at": null, "last_used_at": null, "revoked_at": null}]}`, and `tokens` is `[]` when there is none. `role` is the role cap, `null` without one. `expires_at` is `null` for an API token without an expiry, `last_used_at` until the first use, and `revoked_at` while the API token is not revoked. The answer holds no plaintext and no hash.
+  - The shape is `{"tokens": [{"id": "...", "name": "...", "role": null, "expires_at": null, "last_used_at": null, "revoked_at": null, "declared": false}]}`, and `tokens` is `[]` when there is none. `role` is the role cap, `null` without one. `expires_at` is `null` for an API token without an expiry, `last_used_at` until the first use, and `revoked_at` while the API token is not revoked. `declared` is always present and is `true` for an API token that an `access` declaration has declared (Section 15.8), also after the API token ended. The answer holds no plaintext and no hash.
   - `404` `service_account_not_found` answers as on the role route.
 
 - `POST /api/v1/service-accounts/{id}/tokens`
@@ -1999,12 +2007,13 @@ API design notes:
   - `role` is the role cap: each request with the API token holds the lower of the cap and the role of the service account, so a cap above that role is accepted. Without `role` there is no cap.
   - `expires_at` is an RFC 3339 time later than now and before the year 10000 in UTC. Without it the API token does not expire.
   - `201 Created` carries the record in the shape the list gives, plus `token`, the plaintext, which no other response serves.
-  - `400` `invalid_token_name`, `400` `invalid_role`, and `400` `invalid_expiry` answer a member that breaks its rule, `404` `service_account_not_found` answers as on the role route, and `409` `service_account_disabled` answers a disabled service account. A refused request stores nothing.
+  - `400` `invalid_token_name`, `400` `invalid_role`, and `400` `invalid_expiry` answer a member that breaks its rule, `404` `service_account_not_found` answers as on the role route, and `409` `service_account_disabled` answers a disabled service account. `409` `declared_service_account` answers an enabled declared one (Section 15.8). A refused request stores nothing.
 
 - `POST /api/v1/service-accounts/{id}/tokens/{token_id}/revoke`
   - Requires `admin`. No request body. `{token_id}` is the `id` of an API token from the list and never the token itself, because a proxy in front of Sortie may keep the path of a request.
   - `204 No Content` revokes the API token from the next request. A repeated revocation changes nothing and leaves no audit event.
   - `404` `service_account_not_found` answers as on the role route, and `404` `token_not_found` an identifier under which the service account has no API token, the identifier of another account's API token included.
+  - A declared API token is revoked the same way, although its service account takes no other change through the API.
 
 - The JSON shapes above are the recommended baseline for interoperability and debugging ergonomics.
 - Implementations may add fields, but should avoid breaking existing fields within a version.

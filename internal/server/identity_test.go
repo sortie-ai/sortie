@@ -614,6 +614,65 @@ func TestIdentityTokenEnds(t *testing.T) {
 	f.bearer(t, state, disabled.Token, http.StatusUnauthorized, "authentication_required")
 }
 
+func TestIdentityDeclaredServiceAccount(t *testing.T) {
+	t.Parallel()
+
+	logger := slog.New(slog.DiscardHandler)
+	f := identitySeeded(t, logger)
+	admin := f.session(t, "admin", identityAdminID, "password", time.Now())
+	value := auth.GenerateServiceAccountToken()
+	secret := filepath.Join(t.TempDir(), "token")
+	identityMust(t, os.WriteFile(secret, []byte(value), 0o600))
+	identityMust(t, auth.ReconcileDeclaration(t.Context(), f.store, &auth.Declaration{
+		Revision: 1,
+		Accounts: []auth.DeclaredAccount{{
+			Name:   "ci",
+			Role:   auth.RoleViewer,
+			Tokens: []auth.DeclaredToken{{Name: "deploy", File: secret}},
+		}},
+	}, logger))
+	db, err := sql.Open("sqlite", f.path)
+	identityMust(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	const state = "GET /api/v1/state"
+	f.bearer(t, state, value, http.StatusOK, "")
+
+	accounts, err := f.store.ListServiceAccounts(t.Context())
+	identityMust(t, err)
+	if len(accounts) != 1 {
+		t.Fatalf("ListServiceAccounts() = %+v, want the declared account", accounts)
+	}
+	id := accounts[0].ID
+	stored := func() string {
+		t.Helper()
+		accounts, err := f.store.ListServiceAccounts(t.Context())
+		identityMust(t, err)
+		tokens, err := f.store.ListAPITokens(t.Context(), id)
+		identityMust(t, err)
+		return fmt.Sprintf("accounts %+v, tokens %+v, audit events %d", accounts, tokens, identityAuditCount(t, db))
+	}
+	want := stored()
+	account := "/api/v1/service-accounts/" + id
+	for _, tt := range []struct{ route, body string }{
+		{"POST " + account + "/role", identityBody("role", "operator")},
+		{"POST " + identityTokens(id), identityBody("name", "by-hand")},
+		{"POST " + account + "/disable", ""},
+	} {
+		f.call(t, tt.route, tt.body, http.StatusConflict, "declared_service_account", admin)
+		if got := stored(); got != want {
+			t.Errorf("stored after %s = %s, want %s", tt.route, got, want)
+		}
+	}
+
+	tokens, err := f.store.ListAPITokens(t.Context(), id)
+	identityMust(t, err)
+	if len(tokens) != 1 {
+		t.Fatalf("ListAPITokens(%q) = %+v, want the declared token", id, tokens)
+	}
+	f.call(t, "POST "+identityTokens(id)+"/"+tokens[0].ID+"/revoke", "", http.StatusNoContent, "", admin)
+	f.bearer(t, state, value, http.StatusUnauthorized, "authentication_required")
+}
+
 func TestIdentityTokenKindAndRevocation(t *testing.T) {
 	t.Parallel()
 

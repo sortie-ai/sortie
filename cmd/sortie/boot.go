@@ -29,11 +29,11 @@ const (
 
 // workflowValidate is the shared promotion-validation hook every
 // [workflow.Manager] the program constructs wires through
-// [workflow.WithValidateFunc]. It adds the server authentication and TLS keys
-// and the notification destination check to the orchestrator's own rules, so a
-// reload with a wrong key, a destination that cannot be constructed, or a template
-// that fails the template check is rejected and the previous configuration
-// stays in force.
+// [workflow.WithValidateFunc]. It adds the server authentication and TLS keys,
+// the access declaration, and the notification destination check to the
+// orchestrator's own rules, so a reload with a wrong key, a destination that
+// cannot be constructed, or a template that fails the template check is rejected
+// and the previous configuration stays in force.
 var workflowValidate workflow.ValidateFunc = func(cfg config.ServiceConfig) error {
 	trackerMeta, _ := registry.Trackers.Meta(cfg.Tracker.Kind)
 	if err := orchestrator.ValidateConfigForPromotion(cfg, trackerMeta); err != nil {
@@ -43,6 +43,9 @@ var workflowValidate workflow.ValidateFunc = func(cfg config.ServiceConfig) erro
 		return err
 	}
 	if _, err := resolveServerTLS(cfg.ExtensionSection("server")); err != nil {
+		return err
+	}
+	if _, err := resolveAccess(cfg); err != nil {
 		return err
 	}
 	return route.CheckDestinations(cfg.Notifications.Backends, registry.Notifiers)
@@ -89,6 +92,7 @@ type bootResult struct {
 	serverHost      string
 	serverAuth      auth.Settings
 	serverTLS       serverTLS
+	access          *auth.Declaration // nil without an access declaration
 	serverEnabled   bool
 	portIsImplicit  bool
 	dryRun          bool
@@ -299,6 +303,11 @@ func boot(ctx context.Context, p bootParams) (bootResult, int) {
 		logger.Error("server TLS configuration error", slog.Any("error", tlsErr))
 		return bootResult{}, 1
 	}
+	access, accessErr := resolveAccess(cfg)
+	if accessErr != nil {
+		logger.Error("access configuration error", slog.Any("error", accessErr))
+		return bootResult{}, 1
+	}
 
 	trackerCtor, err := registry.Trackers.Get(cfg.Tracker.Kind)
 	if err != nil {
@@ -351,6 +360,7 @@ func boot(ctx context.Context, p bootParams) (bootResult, int) {
 		serverHost:      serverHost,
 		serverAuth:      serverAuth,
 		serverTLS:       tlsFiles,
+		access:          access,
 		serverEnabled:   serverEnabled,
 		portIsImplicit:  !portFlagSet && !hasServerPortExtension(cfg.ExtensionSection("server")),
 		dryRun:          *dryRun,

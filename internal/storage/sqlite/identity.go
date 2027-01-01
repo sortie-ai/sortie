@@ -2,9 +2,7 @@ package sqlite
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -55,23 +53,25 @@ const administratorExists = `EXISTS (SELECT 1 FROM principals p
 	JOIN role_bindings b ON b.principal_id = p.id
 	WHERE p.disabled_at = '' AND b.scope_id = ? AND b.role = ?)`
 
+// querier is the database or one transaction on it.
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
 // GetAuthState implements [storage.IdentityStore].
 func (s *Store) GetAuthState(ctx context.Context) (storage.AuthState, error) {
+	return readAuthState(ctx, s.db)
+}
+
+func readAuthState(ctx context.Context, q querier) (storage.AuthState, error) {
 	var state storage.AuthState
-	var digest string
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT mode, legacy_trust, access_revision, access_digest, `+administratorExists+`
+	if err := q.QueryRowContext(ctx,
+		`SELECT mode, legacy_trust, access_revision, `+administratorExists+`
 		FROM auth_state WHERE id = 1`,
 		storage.RootScopeID, storage.RoleAdmin,
-	).Scan(&state.Mode, &state.LegacyTrust, &state.AccessRevision, &digest, &state.HasAdministrator); err != nil {
+	).Scan(&state.Mode, &state.LegacyTrust, &state.AccessRevision, &state.HasAdministrator); err != nil {
 		return storage.AuthState{}, fmt.Errorf("get auth state: %w", err)
-	}
-	if digest != "" {
-		raw, err := hex.DecodeString(digest)
-		if err != nil || len(raw) != sha256.Size {
-			return storage.AuthState{}, errors.New("get auth state: stored access digest is malformed")
-		}
-		copy(state.AccessDigest[:], raw)
 	}
 	return state, nil
 }
@@ -238,11 +238,15 @@ func (s *Store) ListUsers(ctx context.Context) ([]storage.User, error) {
 
 // ListServiceAccounts implements [storage.IdentityStore].
 func (s *Store) ListServiceAccounts(ctx context.Context) ([]storage.ServiceAccount, error) {
+	return listServiceAccounts(ctx, s.db)
+}
+
+func listServiceAccounts(ctx context.Context, q querier) ([]storage.ServiceAccount, error) {
 	fail := func(err error) ([]storage.ServiceAccount, error) {
 		return nil, fmt.Errorf("list service accounts: %w", err)
 	}
 
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := q.QueryContext(ctx,
 		`SELECT p.id, p.kind, p.name, p.disabled_at, p.declared, COALESCE(b.role, ''), COALESCE(t.last_used_at, '')
 		FROM principals p
 		LEFT JOIN (SELECT principal_id, MAX(last_used_at) AS last_used_at FROM api_tokens GROUP BY principal_id) t
@@ -611,7 +615,7 @@ func principalNameTaken(ctx context.Context, tx *sql.Tx, kind, nameKey string) (
 // insertPrincipal appends no audit event.
 func insertPrincipal(ctx context.Context, tx *sql.Tx, p storage.Principal, nameKey string) error {
 	switch p.ID {
-	case "", storage.HostPrincipalID, storage.NetworkPrincipalID:
+	case "", storage.HostPrincipalID, storage.NetworkPrincipalID, storage.SystemPrincipalID:
 		return fmt.Errorf("insert principal: reserved ID %q", p.ID)
 	}
 	if _, err := tx.ExecContext(ctx,

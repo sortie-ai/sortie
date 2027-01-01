@@ -60,6 +60,7 @@ export interface ApiTokenResponse {
   expires_at: string | null;
   last_used_at: string | null;
   revoked_at: string | null;
+  declared: boolean;
 }
 
 export interface ApiTokensResponse {
@@ -489,6 +490,7 @@ export interface IssuedAPITokenResponse {
   expires_at: string | null;
   last_used_at: string | null;
   revoked_at: string | null;
+  declared: boolean;
   token: string;
 }
 
@@ -908,6 +910,7 @@ export interface ServiceAccountResponse {
   name: string;
   role: "viewer" | "operator" | "admin" | null;
   disabled: boolean;
+  declared: boolean;
   last_used_at: string | null;
 }
 
