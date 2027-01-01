@@ -54,7 +54,8 @@ type jiraStatus struct {
 }
 
 type jiraPriority struct {
-	ID string `json:"id"`
+	ID   string `json:"id"`
+	Name string `json:"name"`
 }
 
 type jiraUser struct {
@@ -112,10 +113,10 @@ type jiraComment struct {
 
 // normalizeSearchIssue maps a Jira API issue to a domain.Issue. The
 // endpoint is used to construct the browse URL, which carries no userinfo
-// of the endpoint. Labels are lowercased, priority parsed as integer (nil
-// on failure), and blocker refs extracted from issuelinks. The description
-// body is extracted per apiVersion: ADF is flattened on "3", the raw
-// wiki-markup string is preserved on "2".
+// of the endpoint. Labels are lowercased, priority id parsed as integer
+// (nil on failure), and blocker refs extracted from issuelinks. The
+// description body is extracted per apiVersion: ADF is flattened on "3", the
+// raw wiki-markup string is preserved on "2".
 func normalizeSearchIssue(apiVersion, endpoint string, ji jiraIssue) domain.Issue {
 	issue := domain.Issue{
 		ID:          ji.ID,
@@ -133,6 +134,7 @@ func normalizeSearchIssue(apiVersion, endpoint string, ji jiraIssue) domain.Issu
 
 	if ji.Fields.Priority != nil {
 		issue.Priority = issuekit.ParsePriorityIntFromString(ji.Fields.Priority.ID)
+		issue.PriorityName = ji.Fields.Priority.Name
 	}
 
 	issue.Labels = issuekit.NormalizeLabels(ji.Fields.Labels)

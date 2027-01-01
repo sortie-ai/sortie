@@ -479,6 +479,7 @@ Fields:
 
 - `rules` (list of `DispatchRule`, optional): list of dispatch rules. Rules without a stage label are evaluated in order and the first match wins; a rule with a stage label is selected by that label before they are evaluated.
 - `default` (object, optional): carries `agent` and `template` overrides applied when no rule matches.
+- `candidate_order` (list, optional): the order in which waiting issues start (see Candidate order below).
 - `max_consecutive_hops` (integer, optional): per-issue ceiling on consecutive automatic hops (see Stage chains below). When absent or null it defaults to the larger of `10` and the number of hops in the longest configured chain. A zero or negative value, a value that is not an integer, and a value below the number of hops in the longest configured chain are configuration errors. Changes take effect for future worker exits, not in-flight sessions.
 - `partials` (list of strings, optional): the files whose define blocks every prompt template of the workflow can call (see Partials below). Each entry is a path or a glob pattern relative to the workflow directory. When absent, null, or an empty list, no partial is selected. A value that is not a list is a configuration error.
 
@@ -520,11 +521,11 @@ An issue that carries the stage labels of several rules is selected by the three
 
 **Match-block keys and semantics**
 
-Match keys are evaluated with AND semantics across keys and OR semantics within a single key. String-valued keys accept either a single string or a list of strings; a scalar is treated as a one-element list. Comparisons against `issue_type`, `assignee`, and `title` are case-insensitive:
+Match keys are evaluated with AND semantics across keys and OR semantics within a single key. String-valued keys accept either a single string or a list of strings; a scalar is treated as a one-element list. Comparisons against `labels`, `issue_type`, priority names, `assignee`, and `title` are case-insensitive:
 
-- `labels` (string or list of glob patterns): matches when the issue carries at least one label matching any pattern; glob syntax (e.g. `bug/*`, `*-urgent`).
+- `labels` (string or list of glob patterns): matches when the issue carries at least one label matching any pattern; glob syntax (e.g. `bug/*`, `*-urgent`). The letter case of a pattern is ignored.
 - `issue_type` (string or list of strings): case-insensitive equality match against the issue type field; matches when the issue type equals any list entry.
-- `priority` (predicate object): numeric comparison via one operator key: `eq`, `in`, `lt`, `lte`, `gt`, or `gte`. The predicate object MUST have exactly one operator key.
+- `priority` (string, list of strings, or predicate object): either the tracker's own names for a priority, compared case-insensitively and without globs, or a predicate object that compares the tracker's number for the priority through one of `eq`, `in`, `lt`, `lte`, `gt`, or `gte`. The predicate object MUST have exactly one operator key. An issue without the name or the number that the rule compares never matches.
 - `identifier` (string or list of glob patterns): matches against the issue identifier string.
 - `assignee` (string or list of strings): case-insensitive equality match against the issue assignee; matches when the assignee equals any list entry.
 - `title` (string or list of phrases): matches when any phrase appears in the issue title as whole words. A `title` key that is null, bare, or an empty list is a configuration error, unlike the other list-valued keys, where it leaves the key out of the match, so a rule whose only key is `title` is never a catch-all. A phrase that is empty or only white space is a configuration error. Phrases are kept as written; normalization happens at match time:
@@ -589,6 +590,37 @@ dispatch:
 ```
 
 A successful run of `specify` adds `stage-implement` to the issue and leaves it active; the next tick dispatches `implement`; a successful run of `implement` ends on `tracker.handoff_state`.
+
+**Candidate order**
+
+`candidate_order` is a non-empty list that sets the order in which the candidates of a poll are considered for dispatch. It selects no rule.
+
+```yaml
+dispatch:
+  candidate_order:
+    - rule: incident                 # meets the conditions of this rule
+    - priority: [Urgent, High]       # the tracker's own names
+    - state: Ready to Deploy
+    - rest                           # every issue no other entry takes
+    - labels: ["priority/low", "chore/*"]
+```
+
+This is the order in which waiting issues start. It does not stop a running session, and an issue that has started keeps its turn: its next session, or a retry, comes before the list. A retry that waits out a backoff holds no slot meanwhile. An issue between two stages, or released from a park, waits again and takes its place in the list.
+
+An entry is the word `rest` or a map of the conditions below. Names within one condition are alternatives, the conditions of one entry must all hold, and a single name may stand without a list.
+
+| Condition | Compared with | Patterns | Letter case |
+| --- | --- | --- | --- |
+| `labels` | The issue's labels | Yes, as in `match` | Ignored |
+| `state` | The issue's state as Sortie reads it | No | Ignored |
+| `priority` | The tracker's own name, or its number through `eq`, `in`, `lt`, `lte`, `gt`, or `gte` | No | Ignored |
+| `rule` | The conditions of the named rule, which are its `match` or its stage label | No | Exact, as in `next` |
+
+- An issue belongs to the first entry it meets. One that meets none belongs to `rest`, which is last when it is not written. An entry after `rest` is normal and is how "do last" is written.
+- Inside an entry, issues are ordered by `priority_rank` (none last), then by creation time (oldest first, empty last), then by identifier.
+- With `candidate_order` absent or null, every issue is in `rest`.
+- `rule` stands for the conditions of the named rule, not for the rule that runs the issue, so an issue that an earlier rule routes keeps its place. A rule with neither a stage label nor a `match` key takes every issue.
+- On a tracker that gives no priority of its own, a `priority` condition matches nothing and draws a warning (Section 6.3).
 
 **Partials**
 
@@ -883,7 +915,7 @@ Rendering requirements:
 Template input variables:
 
 - `issue` (object)
-  - Includes all normalized issue fields, including labels and blockers.
+  - Includes the normalized issue fields, including labels and blockers. `priority_name` is the tracker's own word for the priority, an empty string when there is none. `priority_rank` is not a template field.
 - `attempt` (integer or null)
   - `null`/absent on first attempt.
   - Integer on retry or continuation run.

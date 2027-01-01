@@ -318,7 +318,7 @@ func TestParseQueryFilter(t *testing.T) {
 func TestFetchCandidateIssues(t *testing.T) {
 	t.Parallel()
 
-	t.Run("paginates to exhaustion and sorts by priority then created", func(t *testing.T) {
+	t.Run("paginates to exhaustion in server order", func(t *testing.T) {
 		t.Parallel()
 
 		f := newFakeClient()
@@ -335,10 +335,11 @@ func TestFetchCandidateIssues(t *testing.T) {
 		}
 
 		gotOrder := identifiers(issues)
-		wantOrder := []string{"SOR-7", "SOR-5", "SOR-8"}
+		wantOrder := []string{"SOR-5", "SOR-8", "SOR-7"}
 		if !reflect.DeepEqual(gotOrder, wantOrder) {
-			t.Errorf("FetchCandidateIssues order = %v, want %v (priority asc, nil last, then createdAt)", gotOrder, wantOrder)
+			t.Errorf("FetchCandidateIssues order = %v, want %v (server order)", gotOrder, wantOrder)
 		}
+		adaptertest.AssertCandidatePriority(t, "linear", issues, []string{"SOR-7", "SOR-5"})
 
 		for _, iss := range issues {
 			if iss.Comments != nil {
@@ -468,7 +469,7 @@ func TestFetchCandidateIssues(t *testing.T) {
 		}
 
 		gotOrder := identifiers(issues)
-		wantOrder := []string{"SOR-7", "SOR-5"}
+		wantOrder := []string{"SOR-5", "SOR-7"}
 		if !reflect.DeepEqual(gotOrder, wantOrder) {
 			t.Errorf("FetchCandidateIssues order = %v, want %v (exactly the fixture issues)", gotOrder, wantOrder)
 		}

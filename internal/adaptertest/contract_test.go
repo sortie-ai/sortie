@@ -377,9 +377,9 @@ func packageReferencesIdentifier(files []*ast.File, name string) bool {
 // resolving the "registry" qualifier from each file's own imports. It
 // reports whether the package registers a tracker kind at all, which
 // constructor form it used, and, for RegisterWithMeta, whether the meta
-// literal supplies ValidateTrackerConfig and BlockerSource, and whether
-// BlockerSource is set to registry.BlockersPerIssue.
-func contractRegistrationFacts(fset *token.FileSet, files []*ast.File) (registers bool, usedMeta bool, hasHook bool, hasBlockerSource bool, blockerSourceIsPerIssue bool, pos token.Position) {
+// literal supplies ValidateTrackerConfig, BlockerSource, and IssueFields, and
+// whether BlockerSource is set to registry.BlockersPerIssue.
+func contractRegistrationFacts(fset *token.FileSet, files []*ast.File) (registers bool, usedMeta bool, hasHook bool, hasBlockerSource bool, blockerSourceIsPerIssue bool, hasIssueFields bool, pos token.Position) {
 	for _, file := range files {
 		registryIdent := resolveContractImportName(file, contractRegistryImportPath)
 		if registryIdent == "" {
@@ -415,6 +415,7 @@ func contractRegistrationFacts(fset *token.FileSet, files []*ast.File) (register
 				pos = fset.Position(call.Pos())
 				if len(call.Args) >= 3 {
 					hasHook = compositeLitHasKey(call.Args[2], "ValidateTrackerConfig")
+					hasIssueFields = compositeLitHasKey(call.Args[2], "IssueFields")
 					if val := compositeLitKeyValue(call.Args[2], "BlockerSource"); val != nil {
 						hasBlockerSource = true
 						if sel, ok := val.(*ast.SelectorExpr); ok {
@@ -428,7 +429,7 @@ func contractRegistrationFacts(fset *token.FileSet, files []*ast.File) (register
 			return true
 		})
 	}
-	return registers, usedMeta, hasHook, hasBlockerSource, blockerSourceIsPerIssue, pos
+	return registers, usedMeta, hasHook, hasBlockerSource, blockerSourceIsPerIssue, hasIssueFields, pos
 }
 
 // contractPackageRegistersKind reports whether any file calls Register or
@@ -1521,7 +1522,7 @@ func checkContractMetrics(fset *token.FileSet, file *ast.File, registersTracker 
 // A new tracker kind must not ship without a project page; the file kind
 // is exempt through the allowlist.
 func checkContractProjectLinker(fset *token.FileSet, pkg contractPackage) []contractViolation {
-	registers, _, _, _, _, pos := contractRegistrationFacts(fset, pkg.files)
+	registers, _, _, _, _, _, pos := contractRegistrationFacts(fset, pkg.files)
 	if !registers || contractExempt(pkg.dirName, ruleLINKER) {
 		return nil
 	}
@@ -2632,7 +2633,7 @@ func checkAdapterContractPackage(fset *token.FileSet, pkg contractPackage) []con
 		}
 	}
 
-	registers, usedMeta, hasHook, hasBlockerSource, blockerSourceIsPerIssue, factsPos := contractRegistrationFacts(fset, pkg.files)
+	registers, usedMeta, hasHook, hasBlockerSource, blockerSourceIsPerIssue, hasIssueFields, factsPos := contractRegistrationFacts(fset, pkg.files)
 
 	if !contractExempt(pkg.dirName, ruleMETRICS) {
 		trackerType := contractTrackerAdapterType(pkg.files, "TrackerAdapter")
@@ -2663,6 +2664,13 @@ func checkAdapterContractPackage(fset *token.FileSet, pkg contractPackage) []con
 				text: "tracker kind declares BlockersPerIssue but never references BlockersUnresolved",
 			})
 		}
+	}
+
+	if registers && (!usedMeta || !hasIssueFields) {
+		violations = append(violations, contractViolation{
+			pos:  factsPos,
+			text: "tracker kind registers no declared issue fields",
+		})
 	}
 
 	if !contractExempt(pkg.dirName, ruleIMPORT) {
@@ -3925,6 +3933,7 @@ func init() {
 	registry.Trackers.RegisterWithMeta("fixture", newFixtureAdapter, registry.TrackerMeta{
 		ValidateTrackerConfig: validateConfig,
 		BlockerSource:         registry.BlockersFromCandidates,
+		IssueFields:           registry.DeclareIssueFields(),
 	})
 }
 
@@ -3949,8 +3958,8 @@ func record(metrics Metrics) {
 			wantCount: 1,
 		},
 		{
-			// No meta literal means no declared blocker source either, so
-			// both HOOK and BLOCKER fire.
+			// No meta literal means no declared blocker source or issue
+			// fields either, so their rules fire with HOOK.
 			name:       "a tracker kind registered through plain Register is rejected",
 			dirName:    "fixture",
 			importPath: "github.com/sortie-ai/sortie/internal/tracker/fixture",
@@ -3962,7 +3971,7 @@ func init() {
 	registry.Trackers.Register("fixture", newFixtureAdapter)
 }
 `,
-			wantCount: 2,
+			wantCount: 3,
 		},
 		{
 			name:       "a RegisterWithMeta literal omitting ValidateTrackerConfig is rejected",
@@ -3976,10 +3985,29 @@ func init() {
 	registry.Trackers.RegisterWithMeta("fixture", newFixtureAdapter, registry.TrackerMeta{
 		RequiresProject: true,
 		BlockerSource:   registry.BlockersFromCandidates,
+		IssueFields:     registry.DeclareIssueFields(),
 	})
 }
 `,
 			wantCount: 1,
+		},
+		{
+			name:       "a RegisterWithMeta literal omitting IssueFields is rejected",
+			dirName:    "fixture",
+			importPath: "github.com/sortie-ai/sortie/internal/tracker/fixture",
+			src: `package fixture
+
+import "github.com/sortie-ai/sortie/internal/registry"
+
+func init() {
+	registry.Trackers.RegisterWithMeta("fixture", newFixtureAdapter, registry.TrackerMeta{
+		ValidateTrackerConfig: validateConfig,
+		BlockerSource:         registry.BlockersFromCandidates,
+	})
+}
+`,
+			wantCount:  1,
+			wantSubstr: "registers no declared issue fields",
 		},
 		{
 			name:       "a fully compliant tracker-registering package is accepted",
@@ -3996,6 +4024,7 @@ func init() {
 	registry.Trackers.RegisterWithMeta("fixture", newFixtureAdapter, registry.TrackerMeta{
 		ValidateTrackerConfig: validateConfig,
 		BlockerSource:         registry.BlockersFromCandidates,
+		IssueFields:           registry.DeclareIssueFields(),
 	})
 }
 
@@ -4022,6 +4051,7 @@ func init() {
 	registry.Trackers.RegisterWithMeta("fixture", newFixtureAdapter, registry.TrackerMeta{
 		ValidateTrackerConfig: validateConfig,
 		BlockerSource:         registry.BlockersFromCandidates,
+		IssueFields:           registry.DeclareIssueFields(),
 	})
 }
 
@@ -4050,9 +4080,9 @@ func labelVariants(stored []string, label string) []string { return nil }
 			wantSubstr: "issuekit.LabelVariants",
 		},
 		{
-			// Plain Register carries no meta literal, so BLOCKER also
-			// fires; "file" is allowlisted for HOOK only, so BAN and
-			// BLOCKER both fire.
+			// Plain Register carries no meta literal, so BLOCKER and the
+			// issue fields rule also fire; "file" is allowlisted for HOOK
+			// only.
 			name:       "a package allowlisted for HOOK stays subject to BAN",
 			dirName:    "file",
 			importPath: "github.com/sortie-ai/sortie/internal/tracker/file",
@@ -4066,7 +4096,7 @@ func init() {
 
 func withRetry() error { return nil }
 `,
-			wantCount: 2,
+			wantCount: 3,
 		},
 		{
 			name:       "the github SCM package importing a sibling SCM adapter package is rejected",
@@ -4202,6 +4232,7 @@ func init() {
 	registry.Trackers.RegisterWithMeta("fixture", newFixtureAdapter, registry.TrackerMeta{
 		ValidateTrackerConfig: validateConfig,
 		BlockerSource:         registry.BlockersPerIssue,
+		IssueFields:           registry.DeclareIssueFields(),
 	})
 }
 `,
@@ -4219,6 +4250,7 @@ func init() {
 	registry.Trackers.RegisterWithMeta("fixture", newFixtureAdapter, registry.TrackerMeta{
 		ValidateTrackerConfig: validateConfig,
 		BlockerSource:         registry.BlockersPerIssue,
+		IssueFields:           registry.DeclareIssueFields(),
 	})
 }
 

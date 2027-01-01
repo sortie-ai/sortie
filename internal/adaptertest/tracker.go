@@ -8,6 +8,7 @@ package adaptertest
 
 import (
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -259,5 +260,65 @@ func AssertBlockerIdentifiersMatchIssue(t *testing.T, issue domain.Issue, blocke
 		if refQualifies != issueQualifies {
 			t.Errorf("AssertBlockerIdentifiersMatchIssue: blockers[%d].DisplayID qualified = %v, want %v to match issue.DisplayID", i, refQualifies, issueQualifies)
 		}
+	}
+}
+
+// AssertCandidatePriority pins the clause that a tracker adapter fills the
+// priority and issue type fields its registration of kind declares and no
+// others, and that PriorityRank follows the tracker's priority order.
+// mostUrgentFirst holds identifiers from candidates, one per priority level;
+// every candidate it does not name must have no priority.
+func AssertCandidatePriority(t *testing.T, kind string, candidates []domain.Issue, mostUrgentFirst []string) {
+	t.Helper()
+
+	meta, ok := registry.Trackers.Meta(kind)
+	if !ok || !meta.IssueFields.Declared() {
+		t.Errorf("AssertCandidatePriority: tracker kind %q declares no issue fields", kind)
+		return
+	}
+
+	hasIssueType := false
+	for _, issue := range candidates {
+		hasIssueType = hasIssueType || issue.IssueType != ""
+		if slices.Contains(mostUrgentFirst, issue.Identifier) {
+			continue
+		}
+		if issue.Priority != nil || issue.PriorityName != "" || issue.PriorityRank != nil {
+			t.Errorf("AssertCandidatePriority: issue %q has Priority %v, PriorityName %q, PriorityRank %v, want no priority",
+				issue.Identifier, issue.Priority, issue.PriorityName, issue.PriorityRank)
+		}
+	}
+	if want := meta.IssueFields.Has(registry.IssueFieldIssueType); hasIssueType != want {
+		t.Errorf("AssertCandidatePriority: some candidate has an IssueType = %t, want %t as tracker kind %q declares", hasIssueType, want, kind)
+	}
+
+	previousRank := math.MinInt
+	for _, identifier := range mostUrgentFirst {
+		i := slices.IndexFunc(candidates, func(c domain.Issue) bool { return c.Identifier == identifier })
+		if i < 0 {
+			t.Errorf("AssertCandidatePriority: candidates hold no issue %q", identifier)
+			continue
+		}
+		issue := candidates[i]
+		for _, f := range []struct {
+			field  registry.IssueField
+			filled bool
+		}{
+			{registry.IssueFieldPriorityNumber, issue.Priority != nil},
+			{registry.IssueFieldPriorityName, issue.PriorityName != ""},
+			{registry.IssueFieldPriorityRank, issue.PriorityRank != nil},
+		} {
+			if want := meta.IssueFields.Has(f.field); f.filled != want {
+				t.Errorf("AssertCandidatePriority: issue %q fills %s = %t, want %t as tracker kind %q declares", identifier, f.field, f.filled, want, kind)
+			}
+		}
+		if issue.PriorityRank == nil {
+			t.Errorf("AssertCandidatePriority: issue %q has no PriorityRank, want a rank that rises along %q", identifier, mostUrgentFirst)
+			continue
+		}
+		if *issue.PriorityRank <= previousRank {
+			t.Errorf("AssertCandidatePriority: issue %q PriorityRank = %d, want above %d", identifier, *issue.PriorityRank, previousRank)
+		}
+		previousRank = *issue.PriorityRank
 	}
 }

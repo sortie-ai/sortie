@@ -2712,6 +2712,18 @@
                                 }
                             }
                         ]
+                    },
+                    {
+                        "matcher": { "id": "byName", "options": "earlier_issue_unread" },
+                        "properties": [
+                            {
+                                "id": "color",
+                                "value": {
+                                    "fixedColor": "purple",
+                                    "mode": "fixed"
+                                }
+                            }
+                        ]
                     }
                 ]
             },
@@ -2740,7 +2752,7 @@
                 }
             ],
             "title": "Candidate Holds",
-            "description": "Candidates the dispatch loop held per second by reason (blocked_by, blockers_unresolved, blockers_not_read, blockers_incomplete).",
+            "description": "Candidates the dispatch loop held per second by reason (blocked_by, blockers_unresolved, blockers_not_read, blockers_incomplete, earlier_issue_unread).",
             "type": "timeseries"
         },
         {

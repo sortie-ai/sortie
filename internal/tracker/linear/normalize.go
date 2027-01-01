@@ -336,11 +336,12 @@ type labelCreateData struct {
 // normalizeIssue maps a [linearIssue] to a [domain.Issue].
 //
 // Labels are lowercased, priority 0 maps to nil while 1..4 map to a non-nil
-// pointer, a null description maps to the empty string, and blockers are
-// derived from inverse relations of type "blocks". Comments are left nil; the
-// by-id caller populates them. The caller completes a capped labels
-// connection first, so Labels holds every label. When log is non-nil, a nested
-// inverseRelations connection truncated at its first-page cap emits a WARN.
+// pointer with its name and rank, a null description maps to the empty string,
+// and blockers are derived from inverse relations of type "blocks". Comments
+// are left nil; the by-id caller populates them. The caller completes a capped
+// labels connection first, so Labels holds every label. When log is non-nil, a
+// nested inverseRelations connection truncated at its first-page cap emits a
+// WARN.
 func normalizeIssue(li linearIssue, log *slog.Logger) domain.Issue {
 	labelNames := make([]string, 0, len(li.Labels.Nodes))
 	for _, label := range li.Labels.Nodes {
@@ -368,6 +369,8 @@ func normalizeIssue(li linearIssue, log *slog.Logger) domain.Issue {
 		Title:              li.Title,
 		Description:        description,
 		Priority:           normalizePriority(li.Priority),
+		PriorityName:       priorityName(li.Priority),
+		PriorityRank:       normalizePriority(li.Priority),
 		State:              li.State.Name,
 		BranchName:         li.BranchName,
 		URL:                li.URL,
@@ -392,6 +395,20 @@ func normalizePriority(p *float64) *int {
 		return nil
 	}
 	return &value
+}
+
+// priorityNames holds Linear's names for the priority levels 1 to 4, in level
+// order.
+var priorityNames = []string{"Urgent", "High", "Medium", "Low"}
+
+// priorityName maps a Linear priority float to its name, or the empty string
+// for a value that names no level.
+func priorityName(p *float64) string {
+	level := normalizePriority(p)
+	if level == nil || *level < 1 || *level > len(priorityNames) {
+		return ""
+	}
+	return priorityNames[*level-1]
 }
 
 // resolveAssignee resolves the assignee identity using the displayName, name,
@@ -508,32 +525,4 @@ func sortCommentsByCreatedAt(comments []domain.Comment) {
 	slices.SortFunc(comments, func(a, b domain.Comment) int {
 		return cmp.Or(strings.Compare(a.CreatedAt, b.CreatedAt), strings.Compare(a.ID, b.ID))
 	})
-}
-
-// sortByPriorityThenCreated sorts issues in place by normalized priority
-// ascending, then by creation time ascending. Issues with no priority sort
-// after issues with a priority. This is the dispatch-order source of truth; the
-// server sort hint is not trusted.
-func sortByPriorityThenCreated(issues []domain.Issue) {
-	slices.SortFunc(issues, func(a, b domain.Issue) int {
-		if c := comparePriority(a.Priority, b.Priority); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.CreatedAt, b.CreatedAt)
-	})
-}
-
-// comparePriority orders two normalized priorities ascending, treating a nil
-// priority as lower precedence (sorted last).
-func comparePriority(a, b *int) int {
-	switch {
-	case a == nil && b == nil:
-		return 0
-	case a == nil:
-		return 1
-	case b == nil:
-		return -1
-	default:
-		return cmp.Compare(*a, *b)
-	}
 }

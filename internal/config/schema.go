@@ -136,6 +136,7 @@ var knownFieldsRegistry = map[string]SectionSchema{
 			{Name: "rules", Type: FieldSequence},
 			{Name: "max_consecutive_hops", Type: FieldInt},
 			{Name: "partials", Type: FieldStringList},
+			{Name: "candidate_order", Type: FieldSequence},
 			{Name: "default", Type: FieldMap, Nested: []FieldDef{
 				{Name: "agent", Type: FieldString},
 				{Name: "template", Type: FieldString},

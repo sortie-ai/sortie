@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -35,6 +36,11 @@ func init() {
 		RequiresAPIKey:        true,
 		ValidateTrackerConfig: validateConfig,
 		BlockerSource:         registry.BlockersFromCandidates,
+		IssueFields: registry.DeclareIssueFields(
+			registry.IssueFieldPriorityNumber,
+			registry.IssueFieldPriorityName,
+			registry.IssueFieldPriorityRank,
+		),
 	})
 }
 
@@ -42,6 +48,7 @@ func init() {
 var _ domain.TrackerAdapter = (*LinearAdapter)(nil)
 var _ domain.CommentChangeReader = (*LinearAdapter)(nil)
 var _ domain.ProjectLinker = (*LinearAdapter)(nil)
+var _ domain.PriorityNameReader = (*LinearAdapter)(nil)
 
 // defaultEndpoint is the Linear GraphQL endpoint used when the config omits it.
 const defaultEndpoint = "https://api.linear.app/graphql"
@@ -244,9 +251,9 @@ func (a *LinearAdapter) SetMetrics(m domain.Metrics) {
 }
 
 // FetchCandidateIssues returns issues in the configured active states for the
-// configured team, paginated to exhaustion and sorted client-side by normalized
-// priority then creation time. Comments are nil on every returned issue. An
-// empty active list returns no issue and sends no request.
+// configured team, paginated to exhaustion in server order. Comments are nil on
+// every returned issue. An empty active list returns no issue and sends no
+// request.
 func (a *LinearAdapter) FetchCandidateIssues(ctx context.Context) ([]domain.Issue, error) {
 	active := a.TrackerStates().Active
 	if len(active) == 0 {
@@ -259,11 +266,15 @@ func (a *LinearAdapter) FetchCandidateIssues(ctx context.Context) ([]domain.Issu
 		if fetchErr != nil {
 			return fetchErr
 		}
-		sortByPriorityThenCreated(fetched)
 		issues = fetched
 		return nil
 	})
 	return issues, err
+}
+
+// PriorityNames returns Linear's fixed priority names, most urgent first.
+func (a *LinearAdapter) PriorityNames(_ context.Context) ([]string, error) {
+	return slices.Clone(priorityNames), nil
 }
 
 // FetchIssuesByStates returns issues in the specified states for the configured

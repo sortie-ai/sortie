@@ -19,6 +19,10 @@ type TrackerStates struct {
 
 	// InProgress is tracker.in_progress_state.
 	InProgress string
+
+	// OrderLabels are the label names dispatch.candidate_order writes;
+	// glob patterns are left out.
+	OrderLabels []string
 }
 
 // IssueStateAndLabels is an issue's tracker state and labels as one by-ID
@@ -220,6 +224,14 @@ type TrackerAdapter interface {
 type ProjectLinker interface {
 	// ProjectURL returns the web address of the configured project.
 	ProjectURL() string
+}
+
+// PriorityNameReader is the optional capability a tracker adapter
+// implements when it can list the priority names its tracker knows.
+type PriorityNameReader interface {
+	// PriorityNames returns those names. A nil slice with a nil error
+	// means they are not known yet.
+	PriorityNames(ctx context.Context) ([]string, error)
 }
 
 // BlockerReader is the optional capability a tracker adapter

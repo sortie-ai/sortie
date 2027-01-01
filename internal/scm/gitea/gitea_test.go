@@ -738,6 +738,7 @@ func TestFetchCandidateIssues(t *testing.T) {
 		if len(issues) == 0 {
 			t.Fatal("issues is empty, want at least one active issue")
 		}
+		adaptertest.AssertCandidatePriority(t, "gitea", issues, nil)
 		for _, iss := range issues {
 			if iss.Comments != nil {
 				t.Errorf("issue %s: Comments = %v, want nil", iss.Identifier, iss.Comments)
@@ -2286,6 +2287,7 @@ func TestFetchCandidateIssues_ActiveLabelCheckOrganizationLabelsDenied(t *testin
 		name       string
 		status     int
 		repoLabels string
+		order      []string
 		wantLogs   []string
 		denyLogs   []string
 	}{
@@ -2301,6 +2303,14 @@ func TestFetchCandidateIssues_ActiveLabelCheckOrganizationLabelsDenied(t *testin
 			status:     http.StatusForbidden,
 			repoLabels: `[{"id":1,"name":"backlog"},{"id":2,"name":"in-progress"},{"id":3,"name":"review"}]`,
 			denyLogs:   []string{"level=WARN"},
+		},
+		{
+			name:       "403 with an order label missing warns with the cause",
+			status:     http.StatusForbidden,
+			repoLabels: `[{"id":1,"name":"backlog"},{"id":2,"name":"in-progress"},{"id":3,"name":"review"}]`,
+			order:      []string{"urgent"},
+			wantLogs:   []string{"level=WARN msg=\"organization labels not readable", `candidate order label missing from tracker labels" label=urgent`},
+			denyLogs:   []string{"configured active label missing"},
 		},
 		{
 			name:       "401 fails the read",
@@ -2330,6 +2340,9 @@ func TestFetchCandidateIssues_ActiveLabelCheckOrganizationLabelsDenied(t *testin
 				w.Write([]byte(`[]`)) //nolint:errcheck // test helper
 			})
 			a := mustAdapter(t, mux)
+			a.SetTrackerStates(func() domain.TrackerStates {
+				return domain.TrackerStates{Active: []string{"backlog", "in-progress", "review"}, OrderLabels: tt.order}
+			})
 
 			if _, err := a.FetchCandidateIssues(context.Background()); err != nil {
 				t.Fatalf("FetchCandidateIssues: %v", err)

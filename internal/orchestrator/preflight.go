@@ -200,6 +200,8 @@ func ValidateDispatchConfig(params PreflightParams) PreflightResult {
 			Message: "tracker.active_states is empty, so no issue is dispatched",
 		})
 	}
+	warns = append(warns, inactiveOrderStates(cfg)...)
+	warns = append(warns, unmatchableConditions(cfg, trackerMeta.IssueFields)...)
 
 	// Agent kind must be set for any subsequent agent validation.
 	if cfg.Agent.Kind == "" {
@@ -325,6 +327,77 @@ func ValidateDispatchConfig(params PreflightParams) PreflightResult {
 	}
 
 	return PreflightResult{Errors: errs, Warnings: warns}
+}
+
+// inactiveOrderStates returns one warning for each state that
+// dispatch.candidate_order names and tracker.active_states does not.
+func inactiveOrderStates(cfg config.ServiceConfig) []PreflightWarning {
+	var warns []PreflightWarning
+	for i, entry := range cfg.Dispatch.CandidateOrder {
+		for _, state := range entry.States {
+			if config.ContainsName(cfg.Tracker.ActiveStates, state) {
+				continue
+			}
+			warns = append(warns, PreflightWarning{
+				Check: "dispatch.candidate_order.inactive_state",
+				Message: config.CandidateOrderPath(i) + ".state: " + strconv.Quote(state) +
+					" is not in tracker.active_states, so no waiting issue is in it",
+			})
+		}
+	}
+	return warns
+}
+
+// unmatchableConditions returns one warning for each priority or issue type
+// condition that no issue of the tracker kind can meet. A kind that declares
+// no issue fields draws none.
+func unmatchableConditions(cfg config.ServiceConfig, fields registry.IssueFields) []PreflightWarning {
+	if !fields.Declared() {
+		return nil
+	}
+
+	var warns []PreflightWarning
+	warn := func(path, reason string) {
+		if reason == "" {
+			return
+		}
+		warns = append(warns, PreflightWarning{
+			Check:   "dispatch.condition.never_matches",
+			Message: path + " never matches: tracker kind " + strconv.Quote(cfg.Tracker.Kind) + " " + reason,
+		})
+	}
+
+	for i, rule := range cfg.Dispatch.Rules {
+		match := "dispatch.rules[" + strconv.Itoa(i) + "].match"
+		warn(match+".priority", unmatchablePriority(rule.Match.Priority, fields))
+		if len(rule.Match.IssueType) > 0 && !fields.Has(registry.IssueFieldIssueType) {
+			warn(match+".issue_type", "gives an issue no type; match the label instead, with labels")
+		}
+	}
+	for i, entry := range cfg.Dispatch.CandidateOrder {
+		warn(config.CandidateOrderPath(i)+".priority", unmatchablePriority(entry.Priority, fields))
+	}
+	return warns
+}
+
+// unmatchablePriority says why no issue of a tracker filling fields can meet
+// p, and returns the empty string when one can or p is nil.
+func unmatchablePriority(p *config.PriorityPredicate, fields registry.IssueFields) string {
+	if p == nil {
+		return ""
+	}
+	hasNumber := fields.Has(registry.IssueFieldPriorityNumber)
+	hasName := fields.Has(registry.IssueFieldPriorityName)
+	switch {
+	case !hasNumber && !hasName:
+		return "gives an issue no priority of its own; match the label instead, with labels"
+	case p.Op == "name" && !hasName:
+		return "gives a priority a number and no name; write the number, as in { lte: 2 }"
+	case p.Op != "name" && !hasNumber:
+		return "gives a priority a name and no number; write the name"
+	default:
+		return ""
+	}
 }
 
 // moneyCeilingSetting is one money setting above 0 with the consequence of

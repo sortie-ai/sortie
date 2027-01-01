@@ -83,6 +83,8 @@ export interface IssueDetailRow {
   displayKey: string;
   title: string | null;
   statusTextFull: string;
+  /** Set for an issue the issue endpoint does not know; stands in for its response. */
+  detail?: IssueDetailResponse;
 }
 
 export interface IssueDetailProps {
@@ -472,14 +474,17 @@ function PeekRuns({ detail, now }: PeekRunsProps) {
 }
 
 export function IssueDetail({ identifier, row, peek = false }: IssueDetailProps) {
-  const { data, error } = useIssueQuery(identifier);
+  const { data: served, error, failureReason } = useIssueQuery(identifier);
   const { data: state } = useStateQuery();
   const now = useNow();
   const location = useLocation();
-  // Disabled here: IssueStory enables the same cached query, and this reads the pages it loaded.
-  const { data: older } = useHistoryRunsQuery(data?.issue_id ?? "", {}, false);
   const key = row?.displayKey ?? identifier;
   const failure = error instanceof ApiError ? error : undefined;
+  // The first answer decides, because the query repeats a 404 for several seconds before it fails.
+  const isUnknown = failureReason instanceof ApiError && failureReason.status === 404;
+  const data = served ?? (isUnknown ? row?.detail : undefined);
+  // Disabled here: IssueStory enables the same cached query, and this reads the pages it loaded.
+  const { data: older } = useHistoryRunsQuery(data?.issue_id ?? "", {}, false);
   // The issue endpoint knows an issue only once it has run; a row from the lists keeps a waiting one.
   const isGone = failure?.status === 404 && row === undefined;
   const isHistoryDown = failure?.status === 503 && failure.code === "history_unavailable";

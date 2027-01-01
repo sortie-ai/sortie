@@ -1162,10 +1162,10 @@ func TestEntryResponses_KeysJSON(t *testing.T) {
 			name: "hold by a state slot limit serves its slot and no blockers or reset",
 			body: toHoldResponse(&orchestrator.SnapshotHold{
 				Reason: orchestrator.SkipAgentSlotsFull, Since: startedAt,
-				Slot: &orchestrator.SnapshotSlotHold{Scope: orchestrator.SlotScopeState, State: "In Progress", Used: 2, Limit: 2},
+				Slot: &orchestrator.SnapshotSlotHold{Scope: orchestrator.SlotScopeState, State: "In Progress", Used: 2, Limit: 2, Ahead: 2},
 			}, sentence.Context{}),
 			want: map[string]any{
-				"slot":      map[string]any{"scope": "state", "state": "In Progress", "used": 2, "limit": 2},
+				"slot":      map[string]any{"scope": "state", "state": "In Progress", "used": 2, "limit": 2, "ahead": 2},
 				"blockers":  nil,
 				"resets_at": nil,
 			},
@@ -1176,7 +1176,7 @@ func TestEntryResponses_KeysJSON(t *testing.T) {
 				Reason: orchestrator.SkipAgentSlotsFull, Since: startedAt,
 				Slot: &orchestrator.SnapshotSlotHold{Scope: orchestrator.SlotScopeGlobal, Used: 1, Limit: 1},
 			}, sentence.Context{}),
-			want: map[string]any{"slot": map[string]any{"scope": "global", "used": 1, "limit": 1}},
+			want: map[string]any{"slot": map[string]any{"scope": "global", "used": 1, "limit": 1, "ahead": 0}},
 		},
 		{
 			name: "hold by a spend ceiling serves its reset in UTC and no blockers or slot",

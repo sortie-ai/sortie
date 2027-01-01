@@ -1,0 +1,60 @@
+import type { HeldIssueResponse, IssueDetailResponse } from "@/api/types.gen";
+
+/** The detail of a held issue with no recorded run, which the issue endpoint answers with 404 and only the state knows. */
+export function heldDetailOf(held: HeldIssueResponse): IssueDetailResponse {
+  return {
+    issue_identifier: held.issue_identifier,
+    issue_id: held.issue_id,
+    status: "held",
+    issue: {
+      title: held.issue_title,
+      url: held.issue_url,
+      issue_type: held.issue_type,
+      labels: held.issue_labels,
+      state: held.state,
+    },
+    workspace: null,
+    attempts: null,
+    running: null,
+    retry: null,
+    budget_exhausted: null,
+    parked: null,
+    pending_reactions: null,
+    between_stages: null,
+    handoff_hold: null,
+    recent_events: null,
+    last_error: null,
+    tracked: null,
+    history: {
+      runs: null,
+      next_cursor: null,
+      totals: {
+        run_count: 0,
+        unmeasured_runs: 0,
+        tokens: {
+          input_tokens: 0,
+          output_tokens: 0,
+          total_tokens: 0,
+          cache_read_tokens: 0,
+          cache_write_tokens: 0,
+        },
+        uncached_tokens: 0,
+        tokens_complete: true,
+        estimated_cost_usd: null,
+        cost_status: "unmeasured",
+        unmeasured_cause: null,
+        unmeasured_units: null,
+        vendor_amounts: null,
+        agent_priced_usd: null,
+        agent_priced_models: null,
+      },
+      hops: null,
+      last_stage: null,
+      issue_outcome: null,
+    },
+    pr_loop: null,
+    status_text: held.status_text,
+    status_text_full: held.status_text_full,
+    next_outcomes: null,
+  };
+}

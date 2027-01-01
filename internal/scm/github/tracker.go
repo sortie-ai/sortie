@@ -11,6 +11,10 @@
 // [issuekit.LabelStateModel]. An open issue that carries no configured
 // state label reads no state and is never a candidate; a closed issue
 // reads a terminal state.
+//
+// An issue's priority name is the option chosen in its Priority issue
+// field, and its priority rank is that option's position in the field's
+// definition. No issue has a priority number.
 package github
 
 import (
@@ -24,6 +28,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/sortie-ai/sortie/internal/domain"
 	"github.com/sortie-ai/sortie/internal/httpkit"
@@ -41,6 +47,11 @@ func init() {
 		RequiresTerminalStates: true,
 		ValidateTrackerConfig:  validateConfig,
 		BlockerSource:          registry.BlockersPerIssue,
+		IssueFields: registry.DeclareIssueFields(
+			registry.IssueFieldPriorityName,
+			registry.IssueFieldPriorityRank,
+			registry.IssueFieldIssueType,
+		),
 	})
 }
 
@@ -51,12 +62,16 @@ var (
 
 	_ domain.CommentAuthorAccessReader = (*GitHubAdapter)(nil)
 	_ domain.ProjectLinker             = (*GitHubAdapter)(nil)
+	_ domain.PriorityNameReader        = (*GitHubAdapter)(nil)
 )
 
 // maxPages is the upper bound on paginated fetches. At 50 items per
 // page this allows up to 10,000 results before the adapter stops and
 // returns what it has.
 const maxPages = 200
+
+// searchResultLimit is the most results GitHub serves for one search.
+const searchResultLimit = 1000
 
 // GitHubAdapter implements [domain.TrackerAdapter] against the GitHub
 // REST API. Safe for concurrent use.
@@ -71,6 +86,14 @@ type GitHubAdapter struct {
 	etagCache   *etagCache
 	model       *issuekit.LabelStateModel
 	access      *scmcore.WriteAccessCache
+
+	graphqlClient *httpkit.Client
+
+	searchTruncated atomic.Bool
+
+	priorityMu          sync.Mutex
+	lastPriorityOrder   priorityOrder // guarded by priorityMu
+	priorityReadFailing bool          // guarded by priorityMu
 }
 
 // NewGitHubAdapter creates a [GitHubAdapter] from adapter configuration.
@@ -170,6 +193,8 @@ func NewGitHubAdapter(config map[string]any) (domain.TrackerAdapter, error) {
 		projectURL:  webBase(endpoint) + "/" + owner + "/" + repo,
 		etagCache:   newETagCache(etagCacheSize),
 		model:       issuekit.NewLabelStateModel(source, slog.Default()),
+
+		graphqlClient: newGitHubClient(graphqlBaseURL(endpoint), apiKey, userAgent),
 	}
 	adapter.access = scmcore.NewWriteAccessCache(adapter.lookupWriteAccess)
 	return adapter, nil
@@ -186,6 +211,10 @@ func (a *GitHubAdapter) ProjectURL() string {
 // uses the issues endpoint with client-side state filtering. When queryFilter
 // is set, routes through the search endpoint for server-side filtering.
 // Comments are set to nil on all returned issues.
+//
+// When an issue has a priority name, one more request reads the priority
+// order. A failure of that request does not fail the listing, which keeps
+// the last order read, or no ranks before the first.
 func (a *GitHubAdapter) FetchCandidateIssues(ctx context.Context) ([]domain.Issue, error) {
 	states := a.model.Snapshot()
 	issues := make([]domain.Issue, 0)
@@ -194,17 +223,21 @@ func (a *GitHubAdapter) FetchCandidateIssues(ctx context.Context) ([]domain.Issu
 	}
 
 	err := trackermetrics.Track(a.metrics, "fetch_candidates", func() error {
-		a.model.CheckActiveLabels(ctx, states, func(ctx context.Context) ([]string, error) {
+		a.model.CheckConfiguredLabels(ctx, states, func(ctx context.Context) ([]string, error) {
 			return readRepositoryLabelNames(ctx, a.client, a.owner, a.repo)
 		})
 
 		var fetchErr error
 		if a.queryFilter != "" {
 			issues, fetchErr = a.fetchCandidatesViaSearch(ctx, states)
+		} else {
+			issues, fetchErr = a.fetchCandidatesViaIssues(ctx, states)
+		}
+		if fetchErr != nil {
 			return fetchErr
 		}
-		issues, fetchErr = a.fetchCandidatesViaIssues(ctx, states)
-		return fetchErr
+		a.rankByPriority(ctx, issues)
+		return nil
 	})
 	return issues, err
 }
@@ -263,7 +296,14 @@ func (a *GitHubAdapter) fetchCandidatesViaSearch(ctx context.Context, states iss
 		"order":    {"asc"},
 		"per_page": {"50"},
 	}
+	// An issue field qualifier matches nothing without this flag, which
+	// also changes how several repo, org, or user qualifiers combine, so
+	// no other filter gets it.
+	if strings.Contains(strings.ToLower(a.queryFilter), "field.") {
+		params.Set("advanced_search", "true")
+	}
 
+	totalCount := 0
 	paginator := httpkit.NewLinkPaginator(a.client, "/search/issues", params, func(body []byte) ([]domain.Issue, error) {
 		var page searchResponse
 		if err := json.Unmarshal(body, &page); err != nil {
@@ -273,6 +313,7 @@ func (a *GitHubAdapter) fetchCandidatesViaSearch(ctx context.Context, states iss
 				Err:     err,
 			}
 		}
+		totalCount = page.TotalCount
 		if page.IncompleteResults {
 			slog.Warn("github search returned incomplete results",
 				slog.Int("total_count", page.TotalCount))
@@ -302,7 +343,20 @@ func (a *GitHubAdapter) fetchCandidatesViaSearch(ctx context.Context, states iss
 	if err != nil {
 		return nil, err
 	}
+	a.reportSearchTruncation(totalCount)
 	return a.model.Candidates(states, open), nil
+}
+
+// reportSearchTruncation warns once for a run of truncated listings, and
+// again only after a listing that stayed within the limit.
+func (a *GitHubAdapter) reportSearchTruncation(totalCount int) {
+	truncated := totalCount > searchResultLimit
+	if a.searchTruncated.Swap(truncated) || !truncated {
+		return
+	}
+	slog.Warn("github search truncated at its result limit",
+		slog.Int("total_count", totalCount),
+		slog.Int("limit", searchResultLimit))
 }
 
 // FetchIssueByID returns a fully populated issue including comments,

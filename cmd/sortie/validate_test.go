@@ -1986,6 +1986,43 @@ func TestValidateDispatch_ValidRulesPassThrough(t *testing.T) {
 	}
 }
 
+func TestValidateDispatch_PriorityNeverMatches(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		kind        string
+		project     string
+		wantWarning string
+	}{
+		{kind: "gitea", project: "acme/widgets", wantWarning: "with labels"},
+		{kind: "jira", project: "PROJ"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.kind, func(t *testing.T) {
+			t.Parallel()
+
+			wfPath := writeCustomWorkflowFile(t, t.TempDir(), fmt.Appendf(nil,
+				"---\ntracker:\n  kind: %s\n  endpoint: https://tracker.example.com\n  api_key: user@example.com:token\n"+
+					"  project: %s\n  active_states: [backlog]\n  terminal_states: [done]\nagent:\n  kind: mock\n%s---\nDo {{ .issue.title }}.\n",
+				tt.kind, tt.project, titleRuleDispatch("        priority: Urgent\n")))
+
+			code, out := validateJSON(t, wfPath)
+
+			if code != 0 {
+				t.Fatalf("run(validate, kind %q) = %d, want 0; errors: %+v", tt.kind, code, out.Errors)
+			}
+			warning := diagWithCheck(out.Warnings, "dispatch.condition.never_matches")
+			switch {
+			case tt.wantWarning == "" && warning != nil:
+				t.Errorf("run(validate, kind %q) warning = %q, want none", tt.kind, warning.Message)
+			case tt.wantWarning != "" && (warning == nil || !strings.Contains(warning.Message, tt.wantWarning)):
+				t.Errorf("run(validate, kind %q) warnings = %+v, want never_matches containing %q", tt.kind, out.Warnings, tt.wantWarning)
+			}
+		})
+	}
+}
+
 func TestValidateWorkspaceRetentionDaysOutOfRange(t *testing.T) {
 	t.Parallel()
 

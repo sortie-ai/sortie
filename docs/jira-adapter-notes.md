@@ -2,7 +2,7 @@
 
 Notes for a developer changing Sortie's Jira tracker adapter: the decisions it encodes, the places Jira's model does not line up with ours, and the failure modes worth recognizing before you spend a day rediscovering one.
 
-Last updated: 2026-10-10
+Last updated: 2027-01-01
 
 ## One adapter, two products
 
@@ -38,7 +38,9 @@ The fragment is wrapped in parentheses when it is appended, and that is load-bea
 
 ## Field mapping traps
 
-Priority reads the priority object's id, never its name. Names are workflow text an admin can edit; the id is the numeric scheme the domain's integer priority expects. A non-integer id yields no priority rather than a guess.
+The priority object's id is the number that rule conditions compare, and a non-integer id yields no priority rather than a guess. The object's name fills the priority name, which is the better condition in a rule or in the candidate order, because an id says nothing about urgency once a site adds or reorders priorities. The adapter reads no list of a site's priority names, so a name Jira does not have draws no warning.
+
+The order comes from the listing. The candidate query sorts by `priority DESC`, and the adapter ranks each priority id by its first appearance across all pages, so a site's own value such as "Undefined" ranks where Jira puts it. An issue without a priority takes no rank, because Data Center lists unset issues first and Cloud lists them last. The agent's `search_issues` tool runs the same query.
 
 Timestamps are stored verbatim as strings. Only the comment change read parses one, the comment's `created`, to order its result. Anything that parses them must accept Jira's millisecond-and-offset form as well as RFC 3339. Do not assume RFC 3339 alone.
 

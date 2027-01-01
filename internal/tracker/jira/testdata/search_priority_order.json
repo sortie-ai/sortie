@@ -1,0 +1,8 @@
+{
+  "issues": [
+    { "id": "10001", "key": "PROJ-1", "fields": { "summary": "Tidy the changelog", "status": { "name": "To Do" }, "priority": null, "labels": [], "issuetype": { "name": "Task" }, "issuelinks": [], "created": "2025-01-10T09:00:00.000+0000" } },
+    { "id": "10002", "key": "PROJ-2", "fields": { "summary": "Payments are down", "status": { "name": "To Do" }, "priority": { "id": "10000", "name": "Incident" }, "labels": [], "issuetype": { "name": "Bug" }, "issuelinks": [], "created": "2025-01-13T09:00:00.000+0000" } },
+    { "id": "10003", "key": "PROJ-3", "fields": { "summary": "Login loops", "status": { "name": "To Do" }, "priority": { "id": "1", "name": "Highest" }, "labels": [], "issuetype": { "name": "Bug" }, "issuelinks": [], "created": "2025-01-12T09:00:00.000+0000" } },
+    { "id": "10004", "key": "PROJ-4", "fields": { "summary": "Add an export button", "status": { "name": "In Progress" }, "priority": { "id": "3", "name": "Medium" }, "labels": [], "issuetype": { "name": "Story" }, "issuelinks": [], "created": "2025-01-11T09:00:00.000+0000" } }
+  ]
+}

@@ -125,7 +125,8 @@ func shortCommit(commit string) string {
 }
 
 // HoldWords is the operator text of a hold: Reason is the short sentence
-// without a final period, and Release is one sentence ending with a period.
+// without a final period, and Release is one sentence ending with a period, or
+// empty when Reason leaves nothing to add.
 type HoldWords struct {
 	Reason  string
 	Release string
@@ -677,6 +678,7 @@ var holdTemplates = map[orchestrator.SkipReason]string{
 	orchestrator.SkipBlockersUnresolved:  "hold_blockers_unresolved",
 	orchestrator.SkipBlockersNotRead:     "hold_blockers_not_read",
 	orchestrator.SkipBlockersIncomplete:  "hold_blockers_incomplete",
+	orchestrator.SkipEarlierIssueUnread:  "hold_earlier_issue_unread",
 	orchestrator.SkipSSHHostsFull:        "hold_ssh_hosts",
 	orchestrator.SkipDailySpendCeiling:   "hold_spend_daily",
 	orchestrator.SkipWeeklySpendCeiling:  "hold_spend_weekly",
@@ -699,7 +701,7 @@ func selectHold(h *orchestrator.SnapshotHold, c Context) (string, map[string]any
 		"Blockers":  blockers,
 		"Several":   len(blockers) > 1,
 		"State":     strings.TrimSpace(slot.State),
-		"Used":      slot.Used,
+		"Ahead":     slot.Ahead,
 		"Limit":     slot.Limit,
 		"HasReset":  h.ResetsAt.After(c.Now),
 		"ResetsIn":  secondsUntil(c.Now, h.ResetsAt),

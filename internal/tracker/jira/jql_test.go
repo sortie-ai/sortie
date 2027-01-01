@@ -67,32 +67,32 @@ func TestBuildCandidateJQL(t *testing.T) {
 			name:    "basic",
 			project: "PROJ",
 			states:  []string{"To Do", "In Progress"},
-			want:    `project = "PROJ" AND status IN ("To Do", "In Progress") ORDER BY priority ASC, created ASC`,
+			want:    `project = "PROJ" AND status IN ("To Do", "In Progress") ORDER BY priority DESC, created ASC`,
 		},
 		{
 			name:        "with query filter",
 			project:     "PROJ",
 			states:      []string{"To Do"},
 			queryFilter: "component = 'api' OR component = 'web'",
-			want:        `project = "PROJ" AND status IN ("To Do") AND (component = 'api' OR component = 'web') ORDER BY priority ASC, created ASC`,
+			want:        `project = "PROJ" AND status IN ("To Do") AND (component = 'api' OR component = 'web') ORDER BY priority DESC, created ASC`,
 		},
 		{
 			name:    "state with embedded quote",
 			project: "PROJ",
 			states:  []string{`Do"ne`},
-			want:    `project = "PROJ" AND status IN ("Done") ORDER BY priority ASC, created ASC`,
+			want:    `project = "PROJ" AND status IN ("Done") ORDER BY priority DESC, created ASC`,
 		},
 		{
 			name:    "empty states",
 			project: "PROJ",
 			states:  []string{},
-			want:    `project = "PROJ" AND status IN () ORDER BY priority ASC, created ASC`,
+			want:    `project = "PROJ" AND status IN () ORDER BY priority DESC, created ASC`,
 		},
 		{
 			name:    "project with quote",
 			project: `PRO"J`,
 			states:  []string{"To Do"},
-			want:    `project = "PROJ" AND status IN ("To Do") ORDER BY priority ASC, created ASC`,
+			want:    `project = "PROJ" AND status IN ("To Do") ORDER BY priority DESC, created ASC`,
 		},
 	}
 	for _, tt := range tests {

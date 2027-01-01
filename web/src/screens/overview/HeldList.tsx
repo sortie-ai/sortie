@@ -18,7 +18,7 @@ export function HeldList({ rows, count, now }: HeldListProps) {
     return undefined;
   }
   return (
-    <Panel title="Not dispatched" meta={plural(count, "issue", "issues")}>
+    <Panel title="Not dispatched" meta={`${plural(count, "issue", "issues")} in dispatch order`}>
       <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-canvas">
         {rows.map((row) => (
           <HeldItem key={row.issue_id} row={row} now={now} />

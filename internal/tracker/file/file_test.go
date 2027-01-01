@@ -170,6 +170,7 @@ func TestFetchCandidateIssues(t *testing.T) {
 			t.Errorf("PROJ-1.BlockedBy = %v, want one blocker with ID 10002", proj1.BlockedBy)
 		}
 		adaptertest.AssertCandidateBlockerSource(t, registry.BlockersFromCandidates, proj1, 1)
+		adaptertest.AssertCandidatePriority(t, "file", issues, []string{"PROJ-2", "PROJ-1"})
 	})
 
 	t.Run("no active states returns none", func(t *testing.T) {

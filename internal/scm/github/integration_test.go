@@ -82,7 +82,7 @@ func TestIntegration_FetchCandidateIssues(t *testing.T) {
 		// dependency summary proved it has none, not that a real
 		// blocker was read and found terminal.
 		if iss.Priority != nil {
-			t.Errorf("issue %s: Priority should always be nil (GitHub has no native priority)", iss.ID)
+			t.Errorf("issue %s: Priority should always be nil (GitHub gives a priority no number)", iss.ID)
 		}
 		// All labels should be lowercased.
 		for _, l := range iss.Labels {

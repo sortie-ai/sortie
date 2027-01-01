@@ -60,7 +60,7 @@ func TestNormalizeIssue_AllFields(t *testing.T) {
 		t.Errorf("Description = %q, want %q", got.Description, "Users want dark mode.")
 	}
 	if got.Priority != nil {
-		t.Errorf("Priority = %v, want nil (GitHub has no native priority)", got.Priority)
+		t.Errorf("Priority = %v, want nil (GitHub gives a priority no number)", got.Priority)
 	}
 	if got.State != "in-progress" {
 		t.Errorf("State = %q, want %q", got.State, "in-progress")

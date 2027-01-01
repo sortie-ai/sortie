@@ -1,6 +1,7 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -424,7 +425,7 @@ func TestFetchCandidateIssues_RequiresConfiguredStateLabel(t *testing.T) {
 func TestFetchCandidateIssues_CommentsNil(t *testing.T) {
 	t.Parallel()
 
-	fixture := loadFixture(t, "issues.json")
+	fixture := bytes.Replace(loadFixture(t, "issues.json"), []byte(`"type": null`), []byte(`"type": {"name": "Bug"}`), 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		w.Write(fixture) //nolint:errcheck // test helper
@@ -437,6 +438,7 @@ func TestFetchCandidateIssues_CommentsNil(t *testing.T) {
 		t.Fatalf("FetchCandidateIssues: %v", err)
 	}
 
+	adaptertest.AssertCandidatePriority(t, "github", issues, nil)
 	for _, iss := range issues {
 		if iss.Comments != nil {
 			t.Errorf("issue %s: Comments should be nil in candidate list", iss.Identifier)
@@ -2029,6 +2031,82 @@ func TestFetchCandidateIssues_SearchAPIError(t *testing.T) {
 	a := mustAdapter(t, cfg)
 	_, err := a.FetchCandidateIssues(context.Background())
 	assertTrackerErrorKind(t, err, domain.ErrTrackerTransport)
+}
+
+func TestGitHubPriorityOrder(t *testing.T) {
+	t.Parallel()
+
+	const (
+		listing = `[
+			{"number":1,"state":"open","labels":[{"name":"backlog"}],"type":{"name":"Bug"},
+			 "issue_field_values":[{"issue_field_name":"Priority","data_type":"single_select","single_select_option":{"id":20,"name":"Low"}}]},
+			{"number":2,"state":"open","labels":[{"name":"backlog"}],
+			 "issue_field_values":[{"issue_field_name":"priority","data_type":"single_select","single_select_option":{"id":30,"name":"Urgent"}}]},
+			{"number":3,"state":"open","labels":[{"name":"backlog"}],
+			 "issue_field_values":[{"issue_field_name":"Priority","data_type":"single_select","single_select_option":{"id":10,"name":"High"}}]},
+			{"number":4,"state":"open","labels":[{"name":"backlog"}],
+			 "issue_field_values":[{"issue_field_name":"Effort","data_type":"single_select","single_select_option":{"id":40,"name":"High"}}]}
+		]`
+		definition = `{"data":{"repository":{"issueFields":{"nodes":[{},{"name":"Priority","options":[
+			{"name":"Low","priority":4},{"name":"Urgent","priority":1},{"name":"High","priority":2}]}]}}}}`
+		httpError = ""
+	)
+
+	tests := []struct {
+		name       string
+		reads      []string
+		wantRanked bool
+	}{
+		{name: "positions of the definition", reads: []string{definition}, wantRanked: true},
+		{name: "no order read yet", reads: []string{httpError}},
+		{name: "HTTP error keeps the last order", reads: []string{definition, httpError}, wantRanked: true},
+		{name: "GraphQL errors keep the last order", reads: []string{definition, `{"errors":[{"message":"denied"}]}`}, wantRanked: true},
+		{name: "missing field keeps the last order", reads: []string{definition, `{"data":{"repository":{"issueFields":{"nodes":[{}]}}}}`}, wantRanked: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var reads atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if serveLabelCatalog(w, r) {
+					return
+				}
+				if r.URL.Path != "/graphql" {
+					_, _ = io.WriteString(w, listing)
+					return
+				}
+				n := int(reads.Add(1))
+				if n > len(tt.reads) || tt.reads[n-1] == httpError {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				_, _ = io.WriteString(w, tt.reads[n-1])
+			}))
+			defer srv.Close()
+			a := mustAdapter(t, validConfig(srv.URL))
+
+			var issues []domain.Issue
+			for range tt.reads {
+				var err error
+				if issues, err = a.FetchCandidateIssues(context.Background()); err != nil {
+					t.Fatalf("FetchCandidateIssues: %v", err)
+				}
+			}
+
+			if got := int(reads.Load()); got != len(tt.reads) {
+				t.Fatalf("definition reads = %d, want %d", got, len(tt.reads))
+			}
+			if tt.wantRanked {
+				adaptertest.AssertCandidatePriority(t, "github", issues, []string{"2", "3", "1"})
+				return
+			}
+			if len(issues) != 4 || slices.ContainsFunc(issues, func(i domain.Issue) bool { return i.PriorityRank != nil }) {
+				t.Errorf("FetchCandidateIssues() = %+v, want 4 issues without a rank", issues)
+			}
+		})
+	}
 }
 
 func TestFetchIssueByID_NonNotFoundError(t *testing.T) {

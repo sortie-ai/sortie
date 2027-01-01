@@ -412,6 +412,10 @@ type Orchestrator struct {
 	// completed" record, nil before the first. Read and written only by
 	// handleTick.
 	lastTickSummary []slog.Attr
+
+	// checkedPriorityNames holds the written priority names last compared
+	// with the tracker's. Read and written only by handleTick.
+	checkedPriorityNames []string
 }
 
 // NewOrchestrator creates an [Orchestrator] with all dependencies wired.
@@ -725,15 +729,6 @@ func (o *Orchestrator) handleWorkerExit(ctx context.Context, workerExit WorkerRe
 	}
 	o.applyQueuedAheadOfExit(ctx, exitingIssueIDs)
 
-	// HandleWorkerExit drops the running entry, so the state an exit's own
-	// retry will need is read before it.
-	exitStates := make(map[string]string, len(exits))
-	for _, result := range exits {
-		if entry := o.state.Running[result.IssueID]; entry != nil {
-			exitStates[result.IssueID] = entry.Issue.State
-		}
-	}
-
 	cfg := o.workflowManager.Config()
 	rates := o.workflowManager.Rates()
 	o.updateRouter(cfg)
@@ -774,13 +769,7 @@ func (o *Orchestrator) handleWorkerExit(ctx context.Context, workerExit WorkerRe
 		})
 		o.recordOutcome(result, outcome)
 	}
-	reservedByState := make(map[string]int)
-	for _, result := range exits {
-		if retry := o.state.RetryAttempts[result.IssueID]; retry != nil && !retry.waitsForCapacity {
-			reservedByState[strings.ToLower(exitStates[result.IssueID])]++
-		}
-	}
-	o.wakeCapacityWaitingRetries(ctx, reservedByState)
+	o.wakeCapacityWaitingRetries(ctx)
 	o.updateGauges(time.Now())
 	o.notifyObservers()
 }
@@ -1239,7 +1228,9 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
 
 	o.pollHealth.record(time.Now(), pollOutcomeSucceeded, nil)
 
-	sorted := SortForDispatch(issues)
+	o.checkPriorityNames(ctx, cfg.Dispatch)
+
+	sorted := SortForDispatch(issues, cfg.Dispatch)
 	o.once.setCandidates(sorted)
 	input := o.once.dispatchInput(sorted)
 
@@ -1252,9 +1243,13 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
 	activeSet := stateSet(cfg.Tracker.ActiveStates)
 	terminalSet := stateSet(cfg.Tracker.TerminalStates)
 
+	// A retry that waits for a free slot goes ahead of every waiting issue.
+	o.wakeCapacityWaitingRetries(ctx)
+	kept := keptSlots(o.state)
+
 	// Break only on exhausted global capacity; skip individual issues whose
 	// per-state limit is full so other states can still dispatch.
-	pass := &TickResolution{offset: o.state.BlockerReadOffset}
+	pass := &TickResolution{round: o.state.BlockerRound}
 	passStart := time.Now().UTC()
 	usageGrace := time.Duration(cfg.Polling.IntervalMS) * time.Millisecond
 	var usageHold func(domain.Issue) *HeldEntry
@@ -1267,10 +1262,10 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
 	held := newHeldPass(o.state.Held, passStart, spendHoldEntry(spendHold, o.state.SpendCeilings), usageHold)
 
 	var dispatched, dispatchedByRule, dispatchedByDefault, dispatchedByFallback int
-	var heldByBlockers, blockersUnresolvedHeld, blockersNotReadHeld, blockersIncompleteHeld int
+	var heldByBlockers, blockersUnresolvedHeld, blockersNotReadHeld, blockersIncompleteHeld, earlierIssueUnreadHeld int
 	var readFailures int
 	for i, issue := range input {
-		if GlobalAvailableSlots(o.state.MaxConcurrentAgents, len(o.state.Running)) == 0 {
+		if globalSlotsBeyond(o.state, kept) == 0 {
 			held.holdEligible(input[i:], o.state, activeSet, terminalSet, HeldEntry{
 				Reason: SkipAgentSlotsFull,
 				Slot:   &SlotHold{Scope: SlotScopeGlobal, Used: len(o.state.Running), Limit: o.state.MaxConcurrentAgents},
@@ -1278,7 +1273,7 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
 			o.once.deferAll(input[i:], deferSlot)
 			break
 		}
-		if o.hostPool.IsSSHEnabled() && !o.hostPool.HasCapacity() {
+		if o.hostPool.IsSSHEnabled() && !o.hostPool.HasCapacityBeyond(kept.total) {
 			held.holdEligible(input[i:], o.state, activeSet, terminalSet, HeldEntry{Reason: SkipSSHHostsFull})
 			o.once.deferAll(input[i:], deferSlot)
 			break
@@ -1287,7 +1282,7 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
 			o.once.drop(issue.ID)
 			continue
 		}
-		if !HasAvailableSlots(o.state, issue.State) {
+		if !hasSlotBeyond(o.state, kept, issue.State) {
 			held.holdEligible(input[i:i+1], o.state, activeSet, terminalSet, HeldEntry{
 				Reason: SkipAgentSlotsFull,
 				Slot: &SlotHold{
@@ -1320,6 +1315,8 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
 				blockersNotReadHeld++
 			case SkipBlockersIncomplete:
 				blockersIncompleteHeld++
+			case SkipEarlierIssueUnread:
+				earlierIssueUnreadHeld++
 			}
 			o.once.declined(issue, decision.Reason)
 			continue
@@ -1338,6 +1335,7 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
 		if usageHold != nil {
 			if entry := usageLimitHeldEntry(o.state, resolution.AgentKind, o.configuredModelOf(cfg, resolution), usageGrace, passStart); entry != nil {
 				held.hold(issue, *entry)
+				pass.passOver(issue.ID)
 				o.once.declined(issue, SkipUsageLimit)
 				continue
 			}
@@ -1351,6 +1349,7 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
 			)
 			o.metrics.IncDispatches(outcomeError)
 			o.metrics.IncDispatchRuleMatch(resolution.MatchedAt.String(), normalizeDispatchRuleName(resolution.RuleName))
+			pass.passOver(issue.ID)
 			o.once.dispatchFailed(issue)
 			continue
 		}
@@ -1362,6 +1361,7 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
 			)
 			o.metrics.IncDispatches(outcomeError)
 			o.metrics.IncDispatchRuleMatch(resolution.MatchedAt.String(), normalizeDispatchRuleName(resolution.RuleName))
+			pass.passOver(issue.ID)
 			o.once.dispatchFailed(issue)
 			continue
 		}
@@ -1385,6 +1385,7 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
 			)
 			o.metrics.IncDispatches(outcomeError)
 			o.metrics.IncDispatchRuleMatch(resolution.MatchedAt.String(), normalizeDispatchRuleName(resolution.RuleName))
+			pass.passOver(issue.ID)
 			o.once.dispatchFailed(issue)
 			continue
 		}
@@ -1484,12 +1485,14 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
 				)
 			}
 		}
-		logging.WithIssue(o.logger, issue.ID, issue.Identifier).Info("issue dispatched",
+		dispatchAttrs := []any{
 			slog.String("agent_kind", resolution.AgentKind),
 			slog.String("rule_name", resolution.RuleName),
 			slog.String("model", attemptSettings.Settings.Model),
 			slog.String("effort", attemptSettings.Settings.Effort),
-		)
+		}
+		dispatchAttrs = append(dispatchAttrs, DispatchOrderAttrs(input[i], cfg.Dispatch)...)
+		logging.WithIssue(o.logger, issue.ID, issue.Identifier).Info("issue dispatched", dispatchAttrs...)
 		o.metrics.IncDispatches(outcomeSuccess)
 		o.metrics.IncDispatchRuleMatch(resolution.MatchedAt.String(), normalizeDispatchRuleName(resolution.RuleName))
 		switch resolution.MatchedAt {
@@ -1503,12 +1506,13 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
 		dispatched++
 	}
 
-	if len(o.state.Running) == 0 {
+	// A kept slot's retry is still to run, and its session frees a slot.
+	if len(o.state.Running) == 0 && kept.total == 0 {
 		o.once.dropSlotWaiters()
 	}
 	o.once.endPoll(false)
 
-	o.state.BlockerReadOffset = nextBlockerReadOffset(pass)
+	endBlockerRound(o.state, pass)
 	o.state.Held = held.entries()
 
 	switch {
@@ -1537,6 +1541,7 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
 		slog.Int("blockers_unresolved", blockersUnresolvedHeld),
 		slog.Int("blockers_not_read", blockersNotReadHeld),
 		slog.Int("blockers_incomplete", blockersIncompleteHeld),
+		slog.Int("earlier_issue_unread", earlierIssueUnreadHeld),
 		slog.Int("budget_exhausted", len(o.state.BudgetExhausted)),
 	}
 	level := slog.LevelInfo
@@ -1769,9 +1774,9 @@ func (o *Orchestrator) onRetryFire(issueID string) {
 
 // activateReconstructedRetries starts timers for retry entries populated by
 // [PopulateRetries] during startup recovery (TimerHandle == nil).
-// scheduledDelayMS > 0 gets a [time.AfterFunc]; past-due entries are written
-// directly to retryTimerCh, relying on the channel buffer sizing to tolerate
-// immediate-fire entries written before the loop drains it.
+// scheduledDelayMS > 0 gets a [time.AfterFunc]; past-due entries keep a slot
+// and are written directly to retryTimerCh, relying on the channel buffer
+// sizing to tolerate immediate-fire entries written before the loop drains it.
 func (o *Orchestrator) activateReconstructedRetries() {
 	for issueID, entry := range o.state.RetryAttempts {
 		if entry.TimerHandle != nil {
@@ -1783,6 +1788,7 @@ func (o *Orchestrator) activateReconstructedRetries() {
 				func() { o.onRetryFire(issueID) },
 			)
 		} else {
+			entry.keepsSlot = true
 			o.retryTimerCh <- issueID
 		}
 	}

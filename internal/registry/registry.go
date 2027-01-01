@@ -155,6 +155,52 @@ type TrackerMeta struct {
 	// BlockerSource declares where this adapter's blocker data comes
 	// from. The empty value is read as BlockersFromCandidates.
 	BlockerSource BlockerSource
+
+	// IssueFields declares which priority and type fields the adapter
+	// fills on an issue. Required.
+	IssueFields IssueFields
+}
+
+// IssueField names an issue field that only some trackers can fill.
+type IssueField string
+
+const (
+	// IssueFieldPriorityNumber is the tracker's own priority number.
+	IssueFieldPriorityNumber IssueField = "priority_number"
+
+	// IssueFieldPriorityName is the tracker's own word for a priority.
+	IssueFieldPriorityName IssueField = "priority_name"
+
+	// IssueFieldPriorityRank is the place in the tracker's priority order.
+	IssueFieldPriorityRank IssueField = "priority_rank"
+
+	// IssueFieldIssueType is the tracker-defined issue type.
+	IssueFieldIssueType IssueField = "issue_type"
+)
+
+// IssueFields declares which [IssueField] values a tracker adapter fills.
+// The zero value is undeclared; construct a declared value with
+// [DeclareIssueFields].
+type IssueFields struct {
+	fields   []IssueField
+	declared bool
+}
+
+// DeclareIssueFields returns a declared [IssueFields] holding the given
+// fields. Called with no arguments, it declares that the adapter fills none.
+func DeclareIssueFields(fields ...IssueField) IssueFields {
+	return IssueFields{fields: slices.Clone(fields), declared: true}
+}
+
+// Declared reports whether f was built by [DeclareIssueFields].
+func (f IssueFields) Declared() bool {
+	return f.declared
+}
+
+// Has reports whether f declares that the adapter fills field. An
+// undeclared value has none.
+func (f IssueFields) Has(field IssueField) bool {
+	return slices.Contains(f.fields, field)
 }
 
 // BlockerSource declares where a tracker adapter's blocker data comes

@@ -474,8 +474,8 @@ type RetryEntry struct {
 	holdRearmed bool
 
 	// waitsForCapacity is true when HandleRetryTimer re-armed this entry
-	// because no orchestrator slot or SSH host was free, so a worker exit
-	// that frees one makes it due at once. Runtime-only.
+	// because no orchestrator slot or SSH host was free, so that it is made
+	// due at once when a slot is free for it. Runtime-only.
 	waitsForCapacity bool
 
 	// capacityState is the issue state the fire that set waitsForCapacity
@@ -485,6 +485,10 @@ type RetryEntry struct {
 	// dueBeforeRequestMS is the DueAtMS the entry had before the first request
 	// that made it due now; zero when no request did. Runtime-only.
 	dueBeforeRequestMS int64
+
+	// keepsSlot is true while the retry is about to fire, until the fire
+	// removes the entry. Runtime-only.
+	keepsSlot bool
 }
 
 // ReactionKindCI is the reaction kind for CI failure reactions.
@@ -1689,10 +1693,11 @@ type State struct {
 	// reset when the sweep fires. Runtime-only.
 	SweepTickCounter int
 
-	// BlockerReadOffset is the position, among a tick's needy candidates, at
-	// which the per-pass blocker-read budget resumes. Mutated once per tick
-	// by the event loop. Runtime-only.
-	BlockerReadOffset int
+	// BlockerRound holds the IDs of the issues whose blockers are not read
+	// again until the current round ends: those a read found not ready and
+	// those their agent cannot start. Mutated only by the event loop.
+	// Runtime-only.
+	BlockerRound map[string]struct{}
 
 	// Held maps the ID of each candidate the latest dispatch pass held back
 	// to its hold. Replaced wholesale by a pass that ran the dispatch loop
@@ -1805,6 +1810,7 @@ func NewState(pollIntervalMS, maxConcurrentAgents, maxTokens int, maxConcurrentB
 		PendingReactions:          make(map[string]*PendingReaction),
 		QueuedWatches:             make(map[string]*PendingReaction),
 		FixEnds:                   make(map[string]fixEnd),
+		BlockerRound:              make(map[string]struct{}),
 		AutoMergeAuthLogged:       make(map[string]struct{}),
 		TokenBudgetIncomplete:     make(map[string]struct{}),
 		MoneyBudgetIncomplete:     make(map[string]struct{}),
@@ -1876,6 +1882,7 @@ type SnapshotSlotHold struct {
 	State string    `json:"state,omitempty"`
 	Used  int       `json:"used"`
 	Limit int       `json:"limit"`
+	Ahead int       `json:"ahead"` // rows of the held list that stand before the issue
 }
 
 // SnapshotHold is a read-only view of the hold the latest dispatch pass gave
@@ -2903,7 +2910,7 @@ func snapshotBetweenStages(state *State) []SnapshotStageHop {
 			ConfiguredModel: agent.ConfiguredModel,
 		}
 		if held := state.Held[id]; held != nil {
-			hold := snapshotHold(held)
+			hold := snapshotHold(held, listedPlaces(state))
 			row.Hold = &hold
 		}
 		rows = append(rows, row)

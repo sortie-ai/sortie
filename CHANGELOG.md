@@ -9,6 +9,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - Your `after_create`, `before_run`, and `after_run` hooks can now do different work for each dispatch rule or stage, such as opening a pull request after coding but not after planning, with the new `SORTIE_RULE_NAME` and `SORTIE_STAGE` variables. ([#1796](https://github.com/sortie-ai/sortie/issues/1796))
+- You can now choose which waiting issues start first, by label, state, priority, or dispatch rule, with the new `dispatch.candidate_order` list. On GitHub, issues with a value in the Priority field now start before the others even without the list, including those marked Low. ([#1628](https://github.com/sortie-ai/sortie/issues/1628), [#1666](https://github.com/sortie-ai/sortie/issues/1666))
+
+### Fixed
+
+- On Jira sites with custom priorities, waiting issues now start in the order of importance that Jira shows, instead of sometimes leaving the most urgent ones for last. ([#1628](https://github.com/sortie-ai/sortie/issues/1628))
+- A label with capital letters in `match.labels`, such as `Bug`, now works in a dispatch rule, instead of never matching. After the upgrade, such a rule can send issues to a different agent. ([#1628](https://github.com/sortie-ai/sortie/issues/1628))
 
 ## [1.34.0] - 2027-01-01
 

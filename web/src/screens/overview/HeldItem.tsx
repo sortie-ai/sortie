@@ -28,9 +28,11 @@ export function HeldItem({ row, now }: HeldItemProps) {
       <p className="text-body-md text-ink-body">
         <ServedText text={row.hold.reason_text} />
       </p>
-      <p className="text-body-sm text-ink-muted">
-        <ServedText text={row.hold.release_text} />
-      </p>
+      {row.hold.release_text === "" ? undefined : (
+        <p className="text-body-sm text-ink-muted">
+          <ServedText text={row.hold.release_text} />
+        </p>
+      )}
       <div className="col-start-2 row-span-3 row-start-1 flex flex-col items-end justify-between gap-xs max-md:col-start-1 max-md:row-span-1 max-md:row-start-auto max-md:flex-row-reverse max-md:items-center max-md:justify-end">
         {/* Takes the first line's height, so the age stands on the title's baseline. */}
         <span className="text-body-sm leading-(--text-body-md--line-height) whitespace-nowrap text-ink-muted tabular-nums">

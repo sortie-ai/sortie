@@ -43,6 +43,10 @@ type DispatchConfig struct {
 	// Partials lists the files dispatch.partials selects, in load order,
 	// each file once. Empty when the key is absent.
 	Partials []DispatchPartial
+
+	// CandidateOrder holds the dispatch.candidate_order entries in the
+	// order written. Nil when the key is absent or null.
+	CandidateOrder []CandidateEntry
 }
 
 // DispatchPartial is one file that dispatch.partials selects.
@@ -110,13 +114,15 @@ type DispatchMatch struct {
 	Title []string
 }
 
-// PriorityPredicate carries a single numeric operator and its
-// operand. Exactly one of Value or Values is meaningful depending on
-// Op: "in" uses Values; all other operators use Value.
+// PriorityPredicate is a condition on an issue's priority: either one
+// numeric operator and its operand, or the tracker's own names. Op selects
+// the operand: "in" uses Values, "name" uses Names, and every other
+// operator uses Value. "name" is never written as an operator.
 type PriorityPredicate struct {
 	Op     string
 	Value  int
 	Values []int
+	Names  []string
 }
 
 // DispatchSelection carries the rule-level overrides for agent kind
@@ -184,6 +190,22 @@ var ruleKeyAllowed = map[string]bool{
 // lowercased and untrimmed, and a stage label is taken literally.
 func StageLabelsEqual(a, b string) bool {
 	return strings.EqualFold(a, b)
+}
+
+// ContainsName reports whether names holds value, ignoring letter case.
+// An empty value is in no list, so an issue without an assignee never
+// satisfies an assignee rule.
+func ContainsName(names []string, value string) bool {
+	if value == "" {
+		return false
+	}
+	lower := strings.ToLower(value)
+	for _, name := range names {
+		if strings.ToLower(name) == lower {
+			return true
+		}
+	}
+	return false
 }
 
 // RuleByName returns the rule with exactly the given name. An empty name is
@@ -409,6 +431,11 @@ func BuildDispatchConfig(raw map[string]any, workflowDir string, agentKindProbe 
 		return DispatchConfig{}, err
 	}
 
+	candidateOrder, err := parseCandidateOrder(dispatchMap["candidate_order"], rules)
+	if err != nil {
+		return DispatchConfig{}, err
+	}
+
 	defaultSel, err := parseDispatchDefault(dispatchMap["default"], agentKindProbe)
 	if err != nil {
 		return DispatchConfig{}, err
@@ -453,6 +480,7 @@ func BuildDispatchConfig(raw map[string]any, workflowDir string, agentKindProbe 
 		MaxConsecutiveHops:        maxHops,
 		MaxConsecutiveHopsWritten: dispatchMap["max_consecutive_hops"] != nil,
 		Partials:                  partials,
+		CandidateOrder:            candidateOrder,
 	}, nil
 }
 
@@ -863,15 +891,24 @@ func parseTitlePhrases(raw any, present bool, field string) ([]string, error) {
 		}
 	}
 
-	for j, phrase := range phrases {
-		if strings.TrimFunc(phrase, unicode.IsSpace) == "" {
-			return nil, &ConfigError{
-				Field:   fmt.Sprintf("%s[%d]", field, j),
-				Message: "a phrase needs a character other than white space",
+	if err := rejectBlank(phrases, field, "phrase"); err != nil {
+		return nil, err
+	}
+	return phrases, nil
+}
+
+// rejectBlank returns a fault for the first of values that holds only white
+// space; noun names one value in the message.
+func rejectBlank(values []string, field, noun string) error {
+	for i, value := range values {
+		if strings.TrimFunc(value, unicode.IsSpace) == "" {
+			return &ConfigError{
+				Field:   fmt.Sprintf("%s[%d]", field, i),
+				Message: "a " + noun + " needs a character other than white space",
 			}
 		}
 	}
-	return phrases, nil
+	return nil
 }
 
 func errTitleNeedsPhrase(field string) error {
@@ -928,6 +965,12 @@ func parseStringList(raw any, field string) ([]string, error) {
 	return out, nil
 }
 
+// isGlobPattern reports whether s holds a character [path.Match] reads as
+// something other than itself.
+func isGlobPattern(s string) bool {
+	return strings.ContainsAny(s, `*?[\`)
+}
+
 // validateGlobPatterns rejects malformed glob patterns at load time.
 func validateGlobPatterns(patterns []string, field string) error {
 	for i, p := range patterns {
@@ -941,16 +984,39 @@ func validateGlobPatterns(patterns []string, field string) error {
 	return nil
 }
 
-// parsePriorityPredicate decodes a single-operator numeric predicate.
+// parsePriorityPredicate decodes a priority condition: the tracker's own
+// names, or a single-operator numeric predicate. A nil raw is a condition
+// without a name.
 func parsePriorityPredicate(raw any, field string) (*PriorityPredicate, error) {
-	predMap, ok := raw.(map[string]any)
-	if !ok {
-		return nil, &ConfigError{
-			Field:   field,
-			Message: fmt.Sprintf("expected map, got %T", raw),
+	notAPriority := &ConfigError{
+		Field:   field,
+		Message: "expected a priority name, a list of names, or one of eq, in, lt, lte, gt, gte",
+	}
+	switch v := raw.(type) {
+	case map[string]any:
+		return parsePriorityOperator(v, field)
+	case nil, string:
+	case []any:
+		isNotText := func(elem any) bool {
+			_, ok := elem.(string)
+			return !ok
 		}
+		if slices.ContainsFunc(v, isNotText) {
+			return nil, notAPriority
+		}
+	default:
+		return nil, notAPriority
 	}
 
+	names, err := parseNameList(raw, field)
+	if err != nil {
+		return nil, err
+	}
+	return &PriorityPredicate{Op: "name", Names: names}, nil
+}
+
+// parsePriorityOperator decodes a single-operator numeric predicate.
+func parsePriorityOperator(predMap map[string]any, field string) (*PriorityPredicate, error) {
 	var opFound string
 	for k := range predMap {
 		if !priorityOpAllowed[k] {
@@ -1359,7 +1425,7 @@ func expandPartialEntry(root, entry, field string) ([]string, *ConfigError) {
 	}
 
 	pattern := filepath.ToSlash(inner)
-	if !strings.ContainsAny(pattern, `*?[\`) {
+	if !isGlobPattern(pattern) {
 		return []string{pattern}, nil
 	}
 

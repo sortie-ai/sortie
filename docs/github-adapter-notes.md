@@ -2,7 +2,7 @@
 
 What to know before you change `internal/scm/github`: the design decisions behind it, the places GitHub's model does not line up with ours, and the traps that cost someone a day.
 
-Last updated: 2026-12-31
+Last updated: 2027-01-01
 
 ## Shape of the package
 
@@ -28,7 +28,9 @@ One consequence: the pull request payload under the current pin carries no merge
 
 **The adapter creates no labels.** The repository is expected to carry the state labels before Sortie starts. Creating them would need broader permissions and would write into a namespace the repository's own conventions own. This is the opposite of the Gitea adapter's choice, and the difference is not arbitrary: GitHub's label-add route fails loudly on a name it will not accept, so an operator sees the failure. Gitea's does not, which is why that adapter creates on demand instead.
 
-**The Priority issue field is not read.** GitHub offers Priority as an issue field, and the adapter ignores it. Priority labels reach the domain through the label list like any other label; the numeric priority field stays unset, which the domain reads as "no numeric priority".
+**GitHub's own priority is the option of the `Priority` issue field.** The value is in `issue_field_values` on the issue payloads the adapter already reads, so it costs no request. It counts when the field name is `Priority`, ignoring letter case, and the data type is `single_select`. A renamed field is not found, and a field the token cannot see reads as no priority. The numeric priority stays unset, and priority labels reach the domain through the label list like any other label.
+
+**The level order comes from the field's definition, never from the code.** The candidate fetch reads it through GraphQL (`repository.issueFields`) after either listing route, and only when a candidate has a value, so a repository that does not use the field pays nothing. A level's position is the option's `priority`, not its place in the array, and an option without one has no rank. A failed read never fails the listing. The adapter keeps the last order read, which is empty before the first success, and warns once until a read succeeds.
 
 **The issue type is optional.** Organization and personal repositories both support issue types, but an issue nobody has given a type returns `null`, and the field normalizes to empty. Do not build anything that assumes it is populated.
 
@@ -61,7 +63,9 @@ With no operator query filter set, candidates come from the plain issues list ro
 
 The reason the plain route is the default is the rate-limit budget, not the expressiveness: search carries its own, far stricter per-minute budget separate from the primary hourly one. Routing candidate polling through search when nothing requires it spends the wrong budget.
 
-The search route also caps total results and reports whether a result set is incomplete. The adapter keeps the partial page and warns; it does not treat an incomplete result as a failure.
+The search route also caps total results and reports whether a result set is incomplete. The adapter keeps the partial page and warns; it does not treat an incomplete result as a failure. A total over 1,000 draws its own warning, once until a listing stays within the limit, and the newest issues are the ones missing.
+
+A query filter that contains `field.` is sent with `advanced_search=true`, without which it matches nothing. No other filter gets the flag, because it changes how several `repo`, `org`, or `user` qualifiers combine.
 
 One deliberate asymmetry: when `FetchIssuesByStates` looks up terminal states through search, the operator's query filter is **not** appended. An operator filter must not be able to hide a terminal issue from that lookup.
 
@@ -178,7 +182,7 @@ Keep the fail-open arm. Turning an unverifiable check into a hard failure would 
 The primary hourly budget, the search per-minute budget, and the GraphQL budget are independent, and the adapter's design responds to each:
 
 - Candidate polling stays off the search route unless an operator filter requires it, because search draws on the smaller budget.
-- The GraphQL reads are each gated: the review decision is one call per read, the merge commit is one call only for a pull request already known to be merged, and the commit rollup is one call only for a token that was refused the check runs.
+- The GraphQL reads are each gated: the review decision is one call per read, the merge commit is one call only for a pull request already known to be merged, the commit rollup is one call only for a token that was refused the check runs, and the priority field's definition is one call for each candidate listing in which an issue has a value, which includes the listing behind the agent's `search_issues` tool.
 - One `FetchPullRequestChecks` takes six requests on single-page results: the routes under "The checks of a pull request head". The fallback adds one per kept workflow run and the rollup.
 - The review watch reads the decision on each pass that finds no actionable comment. A pull request held past the watch window because it waits on a required approval keeps that watch running, so at the default poll interval each held pull request costs 30 GraphQL points and at least 60 REST reads an hour, and keeps its issue's state read running on every reconcile tick, for as long as the approval takes.
 - The per-issue state reads used by reconciliation go through a bounded, per-path ETag cache. The cache stores the issue's labels and closed flag rather than a derived state, so a not-modified response is derived again under the state lists in force, and does not charge the primary budget. This matters precisely because reconciliation polls the same issues over and over. The cache size is an operator-tunable extension key that bounds these state reads only, and zero disables every conditional request the adapter sends, the comment change read's included.
@@ -202,7 +206,7 @@ The project value is `owner/repo` and is rejected if either half is empty or the
 
 ## What to verify, and what is unobserved
 
-**GitHub Enterprise Server is the standing blind spot.** Nothing about the route surface, the version-header behavior, or the dependency routes has been observed against a GHES instance. The endpoint handling for GHES is a fact about our adapter, not about a server. This matters most for the blockers route: the adapter fixes its blocker source at registration and cannot vary it per endpoint, so if GHES answered "no dependencies" with a not-found on that list route, it would have to be escalated rather than absorbed. Treat any GHES claim as unverified until someone runs the probes.
+**GitHub Enterprise Server is the standing blind spot.** Nothing about the route surface, the version-header behavior, the dependency routes, or the priority field has been observed against a GHES instance. The endpoint handling for GHES is a fact about our adapter, not about a server. This matters most for the blockers route: the adapter fixes its blocker source at registration and cannot vary it per endpoint, so if GHES answered "no dependencies" with a not-found on that list route, it would have to be escalated rather than absorbed. Treat any GHES claim as unverified until someone runs the probes.
 
 The GraphQL query text is pinned by request-shape unit tests rather than by a live probe. Those tests are what stop a well-meaning edit from asking for the speculative merge commit; do not delete them when refactoring.
 

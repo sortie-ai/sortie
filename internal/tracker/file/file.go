@@ -32,6 +32,11 @@ import (
 func init() {
 	registry.Trackers.RegisterWithMeta("file", NewFileAdapter, registry.TrackerMeta{
 		BlockerSource: registry.BlockersFromCandidates,
+		IssueFields: registry.DeclareIssueFields(
+			registry.IssueFieldPriorityNumber,
+			registry.IssueFieldPriorityRank,
+			registry.IssueFieldIssueType,
+		),
 	})
 }
 
@@ -711,6 +716,7 @@ func normalize(raw rawIssue) domain.Issue {
 	}
 
 	iss.Priority = issuekit.ParsePriorityIntStrict(raw.Priority)
+	iss.PriorityRank = issuekit.ParsePriorityIntStrict(raw.Priority)
 	iss.Labels = issuekit.NormalizeLabels(raw.Labels)
 
 	// Parent: nil stays nil.

@@ -2,181 +2,21 @@ package orchestrator
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sortie-ai/sortie/internal/domain"
 	"github.com/sortie-ai/sortie/internal/waittest"
 )
-
-func issueWithPriority(id string, p *int, createdAt string) domain.Issue {
-	return domain.Issue{
-		ID:         id,
-		Identifier: id,
-		Title:      "title-" + id,
-		State:      "To Do",
-		Priority:   p,
-		CreatedAt:  createdAt,
-	}
-}
-
-func identifiers(issues []domain.Issue) []string {
-	ids := make([]string, len(issues))
-	for i, issue := range issues {
-		ids[i] = issue.Identifier
-	}
-	return ids
-}
-
-func equalStringSlice(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
-func TestSortForDispatch(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name   string
-		input  []domain.Issue
-		wantID []string // expected identifiers in sorted order
-	}{
-		{
-			name:   "empty input returns nil",
-			input:  nil,
-			wantID: nil,
-		},
-		{
-			name:   "single issue",
-			input:  []domain.Issue{issueWithPriority("A-1", new(1), "2025-01-01T00:00:00Z")},
-			wantID: []string{"A-1"},
-		},
-		{
-			name: "priority ordering ascending",
-			input: []domain.Issue{
-				issueWithPriority("P3", new(3), "2025-01-01T00:00:00Z"),
-				issueWithPriority("P1", new(1), "2025-01-01T00:00:00Z"),
-				issueWithPriority("P2", new(2), "2025-01-01T00:00:00Z"),
-			},
-			wantID: []string{"P1", "P2", "P3"},
-		},
-		{
-			name: "nil priority sorts last",
-			input: []domain.Issue{
-				issueWithPriority("P2", new(2), "2025-01-01T00:00:00Z"),
-				issueWithPriority("NIL", nil, "2025-01-01T00:00:00Z"),
-				issueWithPriority("P1", new(1), "2025-01-01T00:00:00Z"),
-			},
-			wantID: []string{"P1", "P2", "NIL"},
-		},
-		{
-			name: "all nil priorities fall through to created_at",
-			input: []domain.Issue{
-				issueWithPriority("C", nil, "2025-03-01T00:00:00Z"),
-				issueWithPriority("A", nil, "2025-01-01T00:00:00Z"),
-				issueWithPriority("B", nil, "2025-02-01T00:00:00Z"),
-			},
-			wantID: []string{"A", "B", "C"},
-		},
-		{
-			name: "same priority created_at tiebreaker oldest first",
-			input: []domain.Issue{
-				issueWithPriority("NEW", new(2), "2025-12-01T00:00:00Z"),
-				issueWithPriority("OLD", new(2), "2025-01-01T00:00:00Z"),
-				issueWithPriority("MID", new(2), "2025-06-01T00:00:00Z"),
-			},
-			wantID: []string{"OLD", "MID", "NEW"},
-		},
-		{
-			name: "empty created_at sorts last",
-			input: []domain.Issue{
-				issueWithPriority("EMPTY", new(1), ""),
-				issueWithPriority("HAS", new(1), "2025-01-01T00:00:00Z"),
-			},
-			wantID: []string{"HAS", "EMPTY"},
-		},
-		{
-			name: "both empty created_at falls through to identifier",
-			input: []domain.Issue{
-				issueWithPriority("B-1", new(1), ""),
-				issueWithPriority("A-1", new(1), ""),
-			},
-			wantID: []string{"A-1", "B-1"},
-		},
-		{
-			name: "identifier tiebreaker lexicographic",
-			input: []domain.Issue{
-				issueWithPriority("C-1", new(1), "2025-01-01T00:00:00Z"),
-				issueWithPriority("A-1", new(1), "2025-01-01T00:00:00Z"),
-				issueWithPriority("B-1", new(1), "2025-01-01T00:00:00Z"),
-			},
-			wantID: []string{"A-1", "B-1", "C-1"},
-		},
-		{
-			name: "full three-key composite",
-			input: []domain.Issue{
-				issueWithPriority("Z-1", new(2), "2025-01-01T00:00:00Z"),
-				issueWithPriority("A-1", nil, "2025-01-01T00:00:00Z"),
-				issueWithPriority("B-1", new(1), "2025-06-01T00:00:00Z"),
-				issueWithPriority("C-1", new(1), "2025-01-01T00:00:00Z"),
-				issueWithPriority("D-1", nil, ""),
-			},
-			// P1 created oldest: C-1, then B-1; P2: Z-1; nil+dated: A-1; nil+empty: D-1
-			wantID: []string{"C-1", "B-1", "Z-1", "A-1", "D-1"},
-		},
-		{
-			name: "input slice not modified",
-			input: []domain.Issue{
-				issueWithPriority("B", new(2), "2025-01-01T00:00:00Z"),
-				issueWithPriority("A", new(1), "2025-01-01T00:00:00Z"),
-			},
-			wantID: []string{"A", "B"},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			// Capture original order for mutation check.
-			var origIDs []string
-			for _, issue := range tt.input {
-				origIDs = append(origIDs, issue.Identifier)
-			}
-
-			got := SortForDispatch(tt.input)
-			gotIDs := identifiers(got)
-
-			if tt.wantID == nil {
-				if got != nil {
-					t.Fatalf("SortForDispatch() = %v, want nil", gotIDs)
-				}
-				return
-			}
-			if !equalStringSlice(gotIDs, tt.wantID) {
-				t.Errorf("SortForDispatch() identifiers = %v, want %v", gotIDs, tt.wantID)
-			}
-
-			// Verify input was not modified.
-			afterIDs := identifiers(tt.input)
-			if !equalStringSlice(afterIDs, origIDs) {
-				t.Errorf("input modified: was %v, now %v", origIDs, afterIDs)
-			}
-		})
-	}
-}
 
 func TestEvaluateCandidate_ReopenAfterTerminalRelease(t *testing.T) {
 	t.Parallel()
@@ -1466,265 +1306,125 @@ func budgetWindowIssues() []domain.Issue {
 	return issues
 }
 
-// advanceBlockerReadOffset delegates to the production rule so these
-// tests cannot pass against a stale copy of it.
-func advanceBlockerReadOffset(pass *TickResolution) int {
-	return nextBlockerReadOffset(pass)
+func blockerQueue(ids ...string) []domain.Issue {
+	issues := make([]domain.Issue, len(ids))
+	for i, id := range ids {
+		issues[i] = candidate(id, id)
+		issues[i].BlockersUnresolved = !strings.HasSuffix(id, "-noread")
+		if strings.HasSuffix(id, "-backend") {
+			issues[i].Labels = []string{"backend"}
+		}
+	}
+	return issues
 }
 
-// TestEvaluateCandidate_ReadBudgetWindow pins the read-budget window
-// over a fixture with more needy candidates than maxBlockerReadsPerPass:
-// each pass reads exactly the budget, holds the remainder as
-// blockers_not_read, and the offset rotation reaches every needy
-// candidate within the starvation bound.
-func TestEvaluateCandidate_ReadBudgetWindow(t *testing.T) {
+func TestHandleTick_BlockerReadRounds(t *testing.T) {
 	t.Parallel()
 
-	active := []string{"To Do"}
-	terminal := []string{"Done"}
-	activeSet := stateSet(active)
-	terminalSet := stateSet(terminal)
-	transientErr := &domain.TrackerError{Kind: domain.ErrTrackerTransport}
+	type poll struct {
+		arrives    string
+		noFreeSlot bool
+		want       []string
+	}
 
-	const needyCount = 6
-	issues := budgetWindowIssues()
-
-	resolver := &fakeBlockerResolver{
-		needsReadFn: func(issue domain.Issue) bool { return issue.BlockersUnresolved },
-		resolveFn: func(_ context.Context, issue domain.Issue) (domain.Issue, error) {
-			issue.BlockersUnresolved = true
-			return issue, transientErr
+	tests := []struct {
+		name  string
+		slots int
+		queue []string
+		setup func(h *runHarness)
+		polls []poll
+	}{
+		{
+			name:  "an issue arriving on top in mid-round goes first",
+			queue: []string{"1-blocked", "2-blocked", "3-blocked", "4-blocked", "5-blocked"},
+			polls: []poll{{}, {arrives: "0-ready", want: []string{"0-ready"}}},
+		},
+		{
+			name:  "nothing starts ahead of an unread issue, across a tick without a free slot",
+			slots: 1,
+			queue: []string{"1-blocked", "2-blocked", "3-blocked", "4-blocked", "5-ready", "6-noread"},
+			polls: []poll{{}, {noFreeSlot: true}, {want: []string{"5-ready"}}},
+		},
+		{
+			name:  "issues held by their agent's usage limit leave reads for another agent",
+			queue: []string{"1-ready", "2-ready", "3-ready", "4-ready", "5-ready-backend"},
+			setup: func(h *runHarness) {
+				h.state.UsageLimitHolds[UsageLimitHoldKey{AgentKind: "kind-a"}] = UsageLimitHold{ResetsAt: time.Now().Add(time.Hour)}
+			},
+			polls: []poll{{}, {want: []string{"5-ready-backend"}}},
+		},
+		{
+			name:  "an issue found ready is read again in the same round",
+			queue: []string{"1-ready", "2-blocked", "3-blocked", "4-blocked", "5-ready", "6-ready", "7-ready", "8-ready"},
+			setup: func(h *runHarness) {
+				h.state.ParkReleases["1-ready"] = &ParkedEntry{Identifier: "1-ready"}
+				var commentReads atomic.Int32
+				h.tracker.fetchCommentsFn = func(context.Context, string) ([]domain.Comment, error) {
+					if commentReads.Add(1) == 1 {
+						return nil, &domain.TrackerError{Kind: domain.ErrTrackerTransport}
+					}
+					return nil, nil
+				}
+			},
+			polls: []poll{{}, {want: []string{"1-ready", "5-ready", "6-ready", "7-ready"}}},
+		},
+		{
+			name:  "a forbidden read does not hold an issue that needs none",
+			queue: []string{"1-forbidden", "2-ready", "3-noread"},
+			polls: []poll{{want: []string{"3-noread"}}},
 		},
 	}
 
-	s := NewState(1000, 10, 0, nil, AgentTotals{})
-	offset := 0
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	wantPasses := (needyCount + maxBlockerReadsPerPass - 1) / maxBlockerReadsPerPass
-	var perPassReads [][]string
-	var perPassNotRead []int
-
-	for passNum := range wantPasses {
-		pass := &TickResolution{offset: offset}
-		before := len(resolver.callOrder)
-		notRead := 0
-
-		for _, issue := range issues {
-			decision := EvaluateCandidate(context.Background(), issue, s, activeSet, terminalSet, resolver, pass)
-			if decision.Reason == SkipBlockersNotRead {
-				notRead++
+			cfg := runConfig(t, rawWithBackendRule(map[string]any{"kind": "kind-a", "command": "a-cmd"}, "kind-b"))
+			cfg.Agent.MaxConcurrentAgents = cmp.Or(tt.slots, cfg.Agent.MaxConcurrentAgents)
+			h := newRunHarness(t, cfg, "kind-a", "kind-b")
+			h.build()
+			t.Cleanup(h.state.WorkerWg.Wait)
+			h.o.blockerResolver = &fakeBlockerResolver{
+				needsReadFn: func(issue domain.Issue) bool { return issue.BlockersUnresolved },
+				resolveFn: func(_ context.Context, issue domain.Issue) (domain.Issue, error) {
+					if strings.HasSuffix(issue.ID, "-forbidden") {
+						return issue, &domain.TrackerError{Kind: domain.ErrTrackerAPI, Status: 403}
+					}
+					issue.BlockersUnresolved = false
+					if strings.HasSuffix(issue.ID, "-blocked") {
+						issue.BlockedBy = []domain.BlockerRef{{ID: "dep", State: "To Do"}}
+					}
+					return issue, nil
+				},
 			}
-		}
-
-		perPassReads = append(perPassReads, resolver.callOrder[before:])
-		perPassNotRead = append(perPassNotRead, notRead)
-		offset = advanceBlockerReadOffset(pass)
-
-		if passNum < wantPasses-1 {
-			if pass.reads != maxBlockerReadsPerPass {
-				t.Fatalf("pass %d: reads = %d, want the full budget %d (not yet the last pass)", passNum, pass.reads, maxBlockerReadsPerPass)
+			h.tracker.candidates = blockerQueue(tt.queue...)
+			if tt.setup != nil {
+				tt.setup(h)
 			}
-		}
-	}
 
-	if len(perPassReads[0]) != maxBlockerReadsPerPass {
-		t.Errorf("pass 0 reads = %d, want %d", len(perPassReads[0]), maxBlockerReadsPerPass)
-	}
-	if perPassNotRead[0] != needyCount-maxBlockerReadsPerPass {
-		t.Errorf("pass 0 blockers_not_read count = %d, want %d", perPassNotRead[0], needyCount-maxBlockerReadsPerPass)
-	}
+			for i, p := range tt.polls {
+				if p.arrives != "" {
+					h.tracker.candidates = append(h.tracker.candidates, blockerQueue(p.arrives)...)
+				}
+				delete(h.state.Running, "busy")
+				if p.noFreeSlot {
+					h.state.Running["busy"] = &RunningEntry{Issue: candidate("busy", "busy")}
+				}
+				before := maps.Clone(h.state.Running)
 
-	totalReads := 0
-	for _, reads := range perPassReads {
-		totalReads += len(reads)
-	}
-	if totalReads != needyCount {
-		t.Errorf("total reads across %d passes = %d, want %d (every needy candidate read within the starvation bound)", wantPasses, totalReads, needyCount)
-	}
+				h.o.handleTick(t.Context())
 
-	// The candidates a read was attempted on, across every pass in order,
-	// are the first pass's four followed by the second pass's two: the
-	// rotation covers the whole population without repeating anyone early.
-	var gotOrder []string
-	for _, reads := range perPassReads {
-		gotOrder = append(gotOrder, reads...)
-	}
-	wantOrder := []string{"N-1", "N-2", "N-3", "N-4", "N-5", "N-6"}
-	if !equalStringSlice(gotOrder, wantOrder) {
-		t.Errorf("read order across passes = %v, want %v", gotOrder, wantOrder)
-	}
-}
-
-// TestEvaluateCandidate_OffsetResetsOnCapacityBreak pins that the
-// offset-advance rule resets to zero on a pass that ends by walking
-// only part of the list (a capacity break), not only on a pass that
-// completes its walk without exhausting the budget.
-func TestEvaluateCandidate_OffsetResetsOnCapacityBreak(t *testing.T) {
-	t.Parallel()
-
-	active := []string{"To Do"}
-	terminal := []string{"Done"}
-	activeSet := stateSet(active)
-	terminalSet := stateSet(terminal)
-
-	issues := budgetWindowIssues()
-	resolver := &fakeBlockerResolver{
-		needsReadFn: func(issue domain.Issue) bool { return issue.BlockersUnresolved },
-		resolveFn: func(_ context.Context, issue domain.Issue) (domain.Issue, error) {
-			issue.BlockersUnresolved = false
-			return issue, nil
-		},
-	}
-
-	s := NewState(1000, 10, 0, nil, AgentTotals{})
-	pass := &TickResolution{offset: 0}
-
-	// A capacity break stops the walk after two candidates, well under
-	// the read budget.
-	for _, issue := range issues[:2] {
-		EvaluateCandidate(context.Background(), issue, s, activeSet, terminalSet, resolver, pass)
-	}
-
-	if pass.reads != 2 {
-		t.Fatalf("pass.reads = %d, want 2 before checking the reset rule", pass.reads)
-	}
-	if got := advanceBlockerReadOffset(pass); got != 0 {
-		t.Errorf("offset after a capacity break with %d reads (below budget) = %d, want 0", pass.reads, got)
-	}
-}
-
-// TestEvaluateCandidate_DispatchedOrderPreservingSubsequence pins that
-// a budget-bounded pass's dispatched issues form an order-preserving
-// subsequence of what an equivalent budget-lifted resolution (the same
-// candidates fully read across enough passes) would have dispatched.
-// Whole-sequence equality is not asserted: it is not satisfiable once
-// the budget binds.
-func TestEvaluateCandidate_DispatchedOrderPreservingSubsequence(t *testing.T) {
-	t.Parallel()
-
-	active := []string{"To Do"}
-	terminal := []string{"Done"}
-	activeSet := stateSet(active)
-	terminalSet := stateSet(terminal)
-
-	issues := budgetWindowIssues()
-	resolveOK := func(_ context.Context, issue domain.Issue) (domain.Issue, error) {
-		issue.BlockersUnresolved = false
-		return issue, nil
-	}
-
-	// Budget-bounded run: one pass, offset 0.
-	boundedResolver := &fakeBlockerResolver{
-		needsReadFn: func(issue domain.Issue) bool { return issue.BlockersUnresolved },
-		resolveFn:   resolveOK,
-	}
-	boundedState := NewState(1000, 10, 0, nil, AgentTotals{})
-	boundedPass := &TickResolution{offset: 0}
-	var boundedDispatched []string
-	for _, issue := range issues {
-		decision := EvaluateCandidate(context.Background(), issue, boundedState, activeSet, terminalSet, boundedResolver, boundedPass)
-		if decision.Dispatch {
-			boundedDispatched = append(boundedDispatched, issue.ID)
-		}
-	}
-
-	// Budget-lifted run: enough passes over an independent state to
-	// read every needy candidate at least once.
-	liftedResolver := &fakeBlockerResolver{
-		needsReadFn: func(issue domain.Issue) bool { return issue.BlockersUnresolved },
-		resolveFn:   resolveOK,
-	}
-	liftedState := NewState(1000, 10, 0, nil, AgentTotals{})
-	var liftedDispatched []string
-	offset := 0
-	wantPasses := (len(issues) + maxBlockerReadsPerPass - 1) / maxBlockerReadsPerPass
-	for range wantPasses {
-		pass := &TickResolution{offset: offset}
-		for _, issue := range issues {
-			decision := EvaluateCandidate(context.Background(), issue, liftedState, activeSet, terminalSet, liftedResolver, pass)
-			if decision.Dispatch {
-				liftedDispatched = append(liftedDispatched, issue.ID)
+				var started []string
+				for id := range h.state.Running {
+					if before[id] == nil {
+						started = append(started, id)
+					}
+				}
+				slices.Sort(started)
+				if !slices.Equal(started, p.want) {
+					t.Errorf("handleTick() poll %d of queue %q started %q, want %q", i+1, tt.queue, started, p.want)
+				}
 			}
-		}
-		offset = advanceBlockerReadOffset(pass)
-	}
-
-	if len(boundedDispatched) == 0 {
-		t.Fatal("bounded run dispatched nothing; the test fixture does not exercise the budget")
-	}
-	if len(boundedDispatched) >= len(liftedDispatched) {
-		t.Fatalf("bounded dispatched %v, lifted dispatched %v: the budget must strictly reduce what one pass dispatches for this assertion to have teeth",
-			boundedDispatched, liftedDispatched)
-	}
-	if !isOrderPreservingSubsequence(boundedDispatched, liftedDispatched) {
-		t.Errorf("bounded dispatched %v is not an order-preserving subsequence of lifted dispatched %v", boundedDispatched, liftedDispatched)
-	}
-}
-
-// isOrderPreservingSubsequence reports whether sub appears in full,
-// in order, within full (not necessarily contiguous).
-func isOrderPreservingSubsequence(sub, full []string) bool {
-	i := 0
-	for _, v := range full {
-		if i < len(sub) && sub[i] == v {
-			i++
-		}
-	}
-	return i == len(sub)
-}
-
-// TestEvaluateCandidate_BudgetSpentWithoutBinding pins the case where a
-// pass spends its whole read budget on the last needy candidates and
-// denies none: the budget did not bind, so no candidate is waiting for
-// a later pass and the window must not step over anything. Advancing
-// here would make the next pass skip exactly those candidates, so the
-// two passes would alternate between reading everything and reading
-// nothing.
-func TestEvaluateCandidate_BudgetSpentWithoutBinding(t *testing.T) {
-	t.Parallel()
-
-	activeSet := stateSet([]string{"To Do"})
-	terminalSet := stateSet([]string{"Done"})
-
-	issues := make([]domain.Issue, maxBlockerReadsPerPass)
-	for i := range issues {
-		id := fmt.Sprintf("E-%d", i+1)
-		issues[i] = domain.Issue{ID: id, Identifier: id, Title: "T", State: "To Do", BlockersUnresolved: true}
-	}
-
-	resolver := &fakeBlockerResolver{
-		needsReadFn: func(issue domain.Issue) bool { return issue.BlockersUnresolved },
-		resolveFn: func(_ context.Context, issue domain.Issue) (domain.Issue, error) {
-			issue.BlockersUnresolved = false
-			issue.BlockedBy = nil
-			return issue, nil
-		},
-	}
-
-	s := NewState(1000, 10, 0, nil, AgentTotals{})
-	offset := 0
-
-	for passNum := range 2 {
-		pass := &TickResolution{offset: offset}
-		before := len(resolver.callOrder)
-		dispatched := 0
-
-		for _, issue := range issues {
-			if EvaluateCandidate(context.Background(), issue, s, activeSet, terminalSet, resolver, pass).Dispatch {
-				dispatched++
-			}
-		}
-
-		if got := len(resolver.callOrder) - before; got != maxBlockerReadsPerPass {
-			t.Errorf("pass %d: read %d candidates, want %d", passNum+1, got, maxBlockerReadsPerPass)
-		}
-		if dispatched != len(issues) {
-			t.Errorf("pass %d: dispatched %d, want %d", passNum+1, dispatched, len(issues))
-		}
-
-		offset = advanceBlockerReadOffset(pass)
-		if offset != 0 {
-			t.Errorf("pass %d: next offset = %d, want 0 because no candidate was denied a read", passNum+1, offset)
-		}
+		})
 	}
 }

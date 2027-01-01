@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -115,31 +116,42 @@ func TestHeld(t *testing.T) {
 				t.Errorf("RuntimeSnapshot().BetweenStages = %+v, want one row holding %q", snap.BetweenStages, SkipStageHopUnconfirmed)
 			}
 		}},
-		{"held rows are never nil, carry a labels list, and sort by identifier then issue ID", func(t *testing.T) {
+		{"held rows are never nil, carry a labels list, stand in pass order, and count the listed rows ahead", func(t *testing.T) {
 			state := NewState(1000, 1, 0, nil, AgentTotals{})
 			if got := snapshotHeld(state); got == nil {
 				t.Error("snapshotHeld(no records) = nil, want an empty slice")
 			}
+			global := HeldEntry{Reason: SkipAgentSlotsFull, Slot: &SlotHold{Scope: SlotScopeGlobal, Used: 1, Limit: 1}}
+			perState := HeldEntry{Reason: SkipAgentSlotsFull, Slot: &SlotHold{Scope: SlotScopeState, State: "To Do", Used: 1, Limit: 1}}
+			state.StageHops["id-b"] = &StageHopEntry{Identifier: "MT-2"}
 			pass := newHeldPass(nil, t0, nil, nil)
-			for _, held := range []domain.Issue{
-				{ID: "a", Identifier: "MT-2"},
-				{ID: "z", Identifier: "MT-1"},
-				{ID: "b", Identifier: "MT-1"},
-			} {
-				pass.hold(held, HeldEntry{Reason: SkipBlockedBy})
-			}
+			pass.hold(domain.Issue{ID: "id-c", Identifier: "MT-3"}, HeldEntry{Reason: SkipBlockedBy})
+			pass.hold(domain.Issue{ID: "id-b", Identifier: "MT-2"}, global)
+			pass.hold(domain.Issue{ID: "id-a", Identifier: "MT-1"}, perState)
+			pass.hold(domain.Issue{ID: "id-d", Identifier: "MT-4"}, global)
 			state.Held = pass.entries()
 
+			snap := RuntimeSnapshot(state, t1)
+
 			var ids []string
-			for _, row := range snapshotHeld(state) {
+			ahead := map[string]int{}
+			for _, row := range snap.Held {
 				ids = append(ids, row.IssueID)
 				if row.IssueLabels == nil {
-					t.Errorf("snapshotHeld() row %s IssueLabels = nil, want an empty list", row.IssueID)
+					t.Errorf("RuntimeSnapshot().Held row %s IssueLabels = nil, want an empty list", row.IssueID)
+				}
+				if row.Hold.Slot != nil {
+					ahead[row.IssueID] = row.Hold.Slot.Ahead
 				}
 			}
-
-			if want := []string{"b", "z", "a"}; !slices.Equal(ids, want) {
-				t.Errorf("snapshotHeld() IssueIDs = %v, want %v", ids, want)
+			if want := []string{"id-c", "id-a", "id-d"}; !slices.Equal(ids, want) {
+				t.Errorf("RuntimeSnapshot().Held IssueIDs = %v, want %v", ids, want)
+			}
+			if want := map[string]int{"id-a": 1, "id-d": 2}; !maps.Equal(ahead, want) {
+				t.Errorf("RuntimeSnapshot().Held slot Ahead = %v, want %v", ahead, want)
+			}
+			if len(snap.BetweenStages) != 1 || snap.BetweenStages[0].Hold == nil || snap.BetweenStages[0].Hold.Slot == nil || snap.BetweenStages[0].Hold.Slot.Ahead != 1 {
+				t.Errorf("RuntimeSnapshot().BetweenStages = %+v, want one row whose slot hold has 1 ahead", snap.BetweenStages)
 			}
 		}},
 		{"a registered secret is masked in the title and in blocker and slot states", func(t *testing.T) {

@@ -63,6 +63,7 @@ func scheduleReactionContinuation(
 	now time.Time,
 	pending *PendingReaction,
 ) {
+	params.KeepsSlot = true
 	ScheduleRetry(state, params, onFire)
 	if pending != nil {
 		pending.fixUnstarted = true
