@@ -1695,7 +1695,7 @@ type State struct {
 
 	// BlockerRound holds the IDs of the issues whose blockers are not read
 	// again until the current round ends: those a read found not ready and
-	// those their agent cannot start. Mutated only by the event loop.
+	// those a later check of their own held. Mutated only by the event loop.
 	// Runtime-only.
 	BlockerRound map[string]struct{}
 

@@ -88,7 +88,7 @@ An adapter derives a blocker's state from the state lists in force when its oper
 For a tracker adapter whose candidate fetch cannot carry blockers, a pass reads them one candidate at a time, in dispatch order, and makes at most 4 such reads. No waiting issue starts while one before it, with a slot free for it, has not had its blockers read in the current round:
 
 - A read that finds an issue not ready (an open blocker, an incomplete list, or a failed read) counts until the round ends. Later passes hold the issue without reading it, with `blockers_not_read`, and a failed read therefore does not stop the issues behind it.
-- A ready issue whose agent cannot start it (usage limit, agent kind, prompt template, or attempt settings) joins the round too, so the issues of one agent do not take every read. A ready issue held by a spend window does not join it and is read again.
+- A ready issue that a later check of its own holds joins the round too, so such issues do not take every read: its agent cannot start it (usage limit, agent kind, prompt template, or attempt settings), its stage hop is not confirmed, or the comment reads of its park release failed. A ready issue held by a spend window does not join it and is read again.
 - A candidate the pass has no read left for is held with `blockers_not_read`, and every later candidate that would otherwise be ready, one that needs no read included, is held with `earlier_issue_unread`.
 - After a failure the next read would repeat, such as a 401, 403, or 429, the pass reads no more, holds the candidates that need a read with `blockers_unresolved`, and lets later candidates that need none start.
 

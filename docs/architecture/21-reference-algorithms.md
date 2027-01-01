@@ -221,6 +221,12 @@ on_tick(state, once):
           once.drop(issue.id)                            // the run does not wait for the window to reset
           once.outcomes[issue.id] = (issue.identifier, stopped)
         continue
+      issue, dispatch_read, dispatchable = hold_for_stage_hop(issue, state)   // Section 16.4
+      if not dispatchable:
+        pass.round.add(issue.id)                         // a check of its own holds it, so it takes no further read
+        if once != null:
+          once.defer(issue.id, tick)                     // evaluated again on the next tick
+        continue
       # Right after rule resolution and before the adapter lookup.
       # The model is the one the dispatch is configured with, not the runtime's
       # default when the settings name none.
@@ -232,11 +238,6 @@ on_tick(state, once):
         pass.round.add(issue.id)                         // so one agent's issues do not take every blocker read
         if once != null:
           once.drop(issue.id)                            // the run does not wait for the reset
-        continue
-      issue, dispatch_read, dispatchable = hold_for_stage_hop(issue, state)   // Section 16.4
-      if not dispatchable:
-        if once != null:
-          once.defer(issue.id, tick)                     // evaluated again on the next tick
         continue
       # An issue with a pending park release reads its comments once its
       # agent kind, template, and attempt settings pass (Section 16.4), then
@@ -250,6 +251,7 @@ on_tick(state, once):
         if err != null:
           release_host(issue.id)
           hold(issue, park_comments_unread)
+          pass.round.add(issue.id)
           if once != null:
             once.defer(issue.id, tick)                   // the next tick reads again
           continue
@@ -257,6 +259,7 @@ on_tick(state, once):
         if err != null:
           release_host(issue.id)
           hold(issue, park_comments_unread)
+          pass.round.add(issue.id)
           if once != null:
             once.defer(issue.id, tick)                   // the next tick reads again
           continue

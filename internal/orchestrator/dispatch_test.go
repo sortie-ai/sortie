@@ -10,7 +10,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1354,19 +1353,27 @@ func TestHandleTick_BlockerReadRounds(t *testing.T) {
 			polls: []poll{{}, {want: []string{"5-ready-backend"}}},
 		},
 		{
-			name:  "an issue found ready is read again in the same round",
-			queue: []string{"1-ready", "2-blocked", "3-blocked", "4-blocked", "5-ready", "6-ready", "7-ready", "8-ready"},
+			name:  "issues whose stage hop stays unconfirmed leave reads for the ones behind",
+			queue: []string{"1-ready", "2-ready", "3-ready", "4-ready", "5-ready"},
 			setup: func(h *runHarness) {
-				h.state.ParkReleases["1-ready"] = &ParkedEntry{Identifier: "1-ready"}
-				var commentReads atomic.Int32
-				h.tracker.fetchCommentsFn = func(context.Context, string) ([]domain.Comment, error) {
-					if commentReads.Add(1) == 1 {
-						return nil, &domain.TrackerError{Kind: domain.ErrTrackerTransport}
-					}
-					return nil, nil
+				for _, id := range []string{"1-ready", "2-ready", "3-ready", "4-ready"} {
+					h.state.StageHops[id] = &StageHopEntry{Identifier: id, TargetLabel: "stage-x"}
 				}
 			},
-			polls: []poll{{}, {want: []string{"1-ready", "5-ready", "6-ready", "7-ready"}}},
+			polls: []poll{{}, {want: []string{"5-ready"}}},
+		},
+		{
+			name:  "issues whose comments stay unread leave reads for the ones behind",
+			queue: []string{"1-ready", "2-ready", "3-ready", "4-ready", "5-ready"},
+			setup: func(h *runHarness) {
+				for _, id := range []string{"1-ready", "2-ready", "3-ready", "4-ready"} {
+					h.state.ParkReleases[id] = &ParkedEntry{Identifier: id}
+				}
+				h.tracker.fetchCommentsFn = func(context.Context, string) ([]domain.Comment, error) {
+					return nil, &domain.TrackerError{Kind: domain.ErrTrackerTransport}
+				}
+			},
+			polls: []poll{{}, {want: []string{"5-ready"}}},
 		},
 		{
 			name:  "a forbidden read does not hold an issue that needs none",

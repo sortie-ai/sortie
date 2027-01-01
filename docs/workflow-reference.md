@@ -3726,7 +3726,7 @@ The `hold` object of a held row and of a between-stages row has these members.
 | ------------------------------------------------------------- | ------------------------------- |
 | `blocked_by`                                                  | A blocker is in a non-terminal state or has none. |
 | `blockers_unresolved`                                         | Reading the blockers failed, or an earlier failure halted blocker reads for the pass. |
-| `blockers_not_read`                                           | The pass did not read the issue's blockers. A pass reads the blockers of a limited number of issues. It also passes over an issue that an earlier poll of the round read and found blocked or unreadable, or whose agent could not start it. A round ends with the first poll that leaves no issue unread. |
+| `blockers_not_read`                                           | The pass did not read the issue's blockers. A pass reads the blockers of a limited number of issues. It also passes over an issue that an earlier poll of the round read and found blocked or unreadable, or that a later check held, such as an agent's usage limit or a failed comment read. A round ends with the first poll that leaves no issue unread. |
 | `blockers_incomplete`                                         | The tracker declared the blocker list incomplete. |
 | `earlier_issue_unread`                                        | The blockers of an issue ahead of this one are not read yet. A later poll reads them. |
 | `agent_slots_full`                                            | The global agent slot limit or the limit of the issue's state is taken. |

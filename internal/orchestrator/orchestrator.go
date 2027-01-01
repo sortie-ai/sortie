@@ -1326,6 +1326,7 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
 			if o.state.StageHops[issue.ID] != nil {
 				held.hold(issue, HeldEntry{Reason: SkipStageHopUnconfirmed})
 			}
+			pass.passOver(issue.ID)
 			o.once.deferFor(issue.ID, deferTick)
 			continue
 		}
@@ -1399,6 +1400,7 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
 				o.hostPool.ReleaseHost(issue.ID)
 				issueLog.Warn("park release comment read failed, holding issue", slog.Any("error", err))
 				held.hold(issue, HeldEntry{Reason: SkipParkCommentsUnread})
+				pass.passOver(issue.ID)
 				o.once.deferFor(issue.ID, deferTick)
 				continue
 			}
@@ -1407,6 +1409,7 @@ func (o *Orchestrator) handleTick(ctx context.Context) {
 				o.hostPool.ReleaseHost(issue.ID)
 				issueLog.Warn("park release posted-comment record read failed, holding issue", slog.Any("error", err))
 				held.hold(issue, HeldEntry{Reason: SkipParkCommentsUnread})
+				pass.passOver(issue.ID)
 				o.once.deferFor(issue.ID, deferTick)
 				continue
 			}
