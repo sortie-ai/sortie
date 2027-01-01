@@ -3591,7 +3591,7 @@ Each row of `handoff_holds`, and the `handoff_hold` object of the per-issue resp
 | `ends_at` | string or `null` | When the limit runs out, in UTC. `null` while the issue is parked. |
 | `used_fixes` | integer | The CI fixes used. |
 | `last_check` | object or `null` | What the latest check of the pull request found, in the form of a `ci` row's `last_check`. `null` before the first one. |
-| `status_text`, `status_text_full` | string | Both read "The handoff waits for the checks of commit {commit}.", and name "the pull request" in place of the commit while none is known. |
+| `status_text`, `status_text_full` | string | Both read "The handoff waits for the checks of commit {commit}", the full one with a final period, and name "the pull request" in place of the commit while none is known. |
 
 **Between-stages fields:**
 

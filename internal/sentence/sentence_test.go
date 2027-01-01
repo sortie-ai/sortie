@@ -219,6 +219,17 @@ func TestFor(t *testing.T) {
 		{name: "spend ceiling whose reset is not ahead", entry: spend(orchestrator.SkipDailySpendCeiling, now), short: "Daily spend ceiling reached"},
 		{name: "held waiting for the stage move", entry: holding(orchestrator.SnapshotHold{Reason: orchestrator.SkipStageHopUnconfirmed}), short: "Waiting to confirm the stage move"},
 
+		{
+			"handoff held for the checks of a commit",
+			Entry{HandoffHold: &orchestrator.SnapshotHandoffHold{Commit: "c0a1b2d3e4f5"}},
+			"The handoff waits for the checks of commit `c0a1b2d`", "The handoff waits for the checks of commit `c0a1b2d`.",
+		},
+		{
+			"handoff held with no known commit",
+			Entry{HandoffHold: &orchestrator.SnapshotHandoffHold{}},
+			"The handoff waits for the checks of the pull request", "The handoff waits for the checks of the pull request.",
+		},
+
 		{"finished without an ending", finished(Finished{}), "Not active; no ending recorded", ""},
 		{"finished merged", finished(Finished{Outcome: &Outcome{Kind: "merged", MergePath: "auto_merge", PRNumber: 88}}), "Merged #88", ""},
 		{"finished handed off", finished(Finished{Outcome: &Outcome{Kind: "handed_off", State: "In Review"}}), "Handed off to In Review", ""},

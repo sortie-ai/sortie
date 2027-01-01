@@ -55,7 +55,7 @@ const (
 const handedWithoutPass = "Handed off without passed checks"
 
 // A run can end without Sortie learning which commit it left.
-const heldForChecks = "The handoff waits for the checks of {{if .Commit}}commit `{{.Commit}}`{{else}}the pull request{{end}}."
+const heldForChecks = "The handoff waits for the checks of {{if .Commit}}commit `{{.Commit}}`{{else}}the pull request{{end}}"
 
 // Fragments shared by the hold templates.
 const (
@@ -227,7 +227,7 @@ var table = map[string]parts{
 		short: "{{.KindInitial}} escalated on #{{.PR}}",
 		long:  "Sortie escalated {{.KindInline}} on PR #{{.PR}}." + usedCount,
 	},
-	"held_handoff": {short: heldForChecks, long: heldForChecks},
+	"held_handoff": {short: heldForChecks, long: heldForChecks + "."},
 	"held_handed_without_pass": {
 		short: handedWithoutPass,
 		long:  "{{.Text}}",

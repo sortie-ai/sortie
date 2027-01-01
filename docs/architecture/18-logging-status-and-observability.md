@@ -668,7 +668,7 @@ Minimum endpoints:
             "pending": 2,
             "passing": 3
           },
-          "status_text": "The handoff waits for the checks of commit `c0a1b2d`.",
+          "status_text": "The handoff waits for the checks of commit `c0a1b2d`",
           "status_text_full": "The handoff waits for the checks of commit `c0a1b2d`."
         }
       ],
@@ -779,7 +779,7 @@ Minimum endpoints:
           "agent_kind": "claude-code",
           "configured_model": "claude-sonnet-4-20250514",
           "dispatched_at": "2026-02-24T20:04:00Z",
-          "status_text": "The handoff waits for the checks of commit `c0a1b2d`.",
+          "status_text": "The handoff waits for the checks of commit `c0a1b2d`",
           "status_text_full": "The handoff waits for the checks of commit `c0a1b2d`."
         }
       ],
@@ -2287,7 +2287,7 @@ API design notes:
   - The readiness probe's checks, status codes, and draining behavior are unchanged. Its `workflow` check passes while a configuration is in effect, its `preflight` reads the result the poll tick stores where `health.preflight` records it, and its `database` pings per probe.
 - The key is additive; no existing key changes name, type, or meaning: `version` is the Sortie version the readiness probe serves, and `started_at` is the time the process started, in UTC. The process start is taken before the startup work, so `started_at` and the readiness probe's `uptime_seconds` name one instant, and both count the startup duration.
 - Every row of `running`, `retrying`, `budget_exhausted`, `parked`, `handoff_holds`, `pending_reactions`, `between_stages`, and `held`, on `GET /api/v1/state` and in the per-issue response, every entry of `active`, the per-issue response itself, and every `issue_outcome` carry `status_text` and `status_text_full`: a plain English sentence that says what the issue is doing, what it waits on, or how it ended. `status_text` is short, for a row or a lane; `status_text_full` is long, for the issue page. The keys are additive; no existing key changes name, type, or meaning, and every structured field a sentence is built from stays served, so a client that needs data does not parse text.
-  - Both keys are always present and never empty. A short sentence ends without a period and a long one with a period, except the sentence of a handoff hold, which is one text with a period in both forms. Sentences are English and are not translated.
+  - Both keys are always present and never empty. A short sentence ends without a period and a long one with a period. Sentences are English and are not translated.
   - A sentence does not name what the response carrying it already shows. No long sentence, next outcome, or attention item's `why_text` or `clears_text` names the issue key, so the issue reads as "the issue" or is left implied. Only an operator action's `outcome_text`, which a client shows on its own, names the issue.
   - Sortie renders each sentence on the request, from the snapshot, the `config` the state route serves, and run history, and stores none, except the text of why a handoff hold ended, which the issue outcome stores because the limit, the counts, and the permission it names are stored nowhere else. A relative time in a sentence, such as "in 40s", is measured from `generated_at`.
   - A sentence states only a fact Sortie records for the row, in `config`, or in run history. A figure Sortie does not have reads as not measured, never as zero, and a figure that is only a lower bound reads as at least. A sentence states no cost (one that did would word it as an estimate) and no clock time or date. It uses stage wording only when the workflow has stage chains.
@@ -2299,7 +2299,7 @@ API design notes:
 
     | Served on | `status_text` | `status_text_full` |
     | --- | --- | --- |
-    | A handoff hold row, and the `active` entry and per-issue response of status `handoff_held` | `The handoff waits for the checks of commit <commit>.`, or `of the pull request` while no commit is known | The same |
+    | A handoff hold row, and the `active` entry and per-issue response of status `handoff_held` | `The handoff waits for the checks of commit <commit>`, or `of the pull request` while no commit is known | The same, with a final period |
     | A `ci` pending reaction row whose escalation the end of a hold began, with the `active` entry and per-issue response it decides | `Handed off without passed checks` | `handoff_checks.text` |
     | A per-issue response or history group of status `history` whose outcome has `handoff_checks` | As for any `history` | `handoff_checks.text` |
     | The `issue_outcome` object | As for any outcome | As for any outcome |
