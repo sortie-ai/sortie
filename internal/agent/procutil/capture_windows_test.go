@@ -728,7 +728,9 @@ func TestScanSurvivors(t *testing.T) {
 	child := uint32(newCaptureTestHeldMember(t, job).Process.Pid) //nolint:gosec // G115: a Windows PID fits in uint32
 	rootCreated := creationTimeOf(t, root)
 	alive := processLifetime{created: rootCreated, exited: time.Now()}
-	recycled := processLifetime{created: rootCreated.Add(-time.Hour), exited: rootCreated.Add(-time.Millisecond)}
+	// An ancestor of this test process can be the child of a real earlier holder
+	// of its identifier, so the lifetime predates every running process.
+	recycled := processLifetime{created: time.Unix(0, 0), exited: time.Unix(1, 0)}
 
 	tests := []struct {
 		name           string

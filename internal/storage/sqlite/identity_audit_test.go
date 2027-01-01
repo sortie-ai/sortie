@@ -183,7 +183,7 @@ func TestIdentityAuditTrail(t *testing.T) {
 	createToken := func(id string) func(time.Time) error {
 		return func(at time.Time) error {
 			token := storage.APIToken{ID: id, PrincipalID: userID, Name: tokenName, Hash: secretHash(id)}
-			return s.CreateAPIToken(ctx, token, at, byUser)
+			return s.CreateAPIToken(ctx, token, [sha256.Size]byte{}, at, byUser)
 		}
 	}
 	revoke := func(owner string) func(time.Time) error {

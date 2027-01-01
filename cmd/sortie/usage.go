@@ -170,7 +170,8 @@ Commands:
   user list                         List users with their role and state
   user create --role ROLE NAME      Add a user
   user set-role --role ROLE NAME    Change the role of a user
-  user disable NAME                 Disable a user
+  user disable NAME                 Disable a user and end their personal
+                                    API tokens
   user invite NAME                  Print a link with which a user sets a
                                     password
   user reset NAME                   Print a link with which a user sets a
@@ -188,21 +189,29 @@ Commands:
                                     Issue an API token for a service account
                                     and print it once
   token revoke NAME TOKEN-ID        Revoke an API token
+  personal-token list NAME          List the personal API tokens of a user
+  personal-token create --name TOKEN-NAME [--role ROLE] [--expires-at TIME] NAME
+                                    Issue a personal API token for a user
+                                    and print it once
+  personal-token revoke NAME TOKEN-ID
+                                    Revoke a personal API token of a user
 
 Flags:
-  --role ROLE       viewer, operator, or admin; optional with token create,
-                    where it limits what the token may do
+  --role ROLE       viewer, operator, or admin; optional with token create
+                    and personal-token create, where it limits what the
+                    token may do
   --name TOKEN-NAME
-                    With token create, the name of the token
+                    With token create and personal-token create, the name
+                    of the token
   --expires-at TIME
-                    With token create, when the token stops working, written
-                    like 2027-06-30T00:00:00Z
+                    With token create and personal-token create, when the
+                    token stops working, written like 2027-06-30T00:00:00Z
   --base-url URL    With setup-link, the address people use to reach Sortie
   --env-file PATH   Path to .env file for config overrides; must exist
 
 Flags come before NAME, TOKEN-ID, and the workflow path, which is
-./WORKFLOW.md by default. TOKEN-ID is the ID that token list shows, never the
-token.
+./WORKFLOW.md by default. TOKEN-ID is the ID that token list or
+personal-token list shows, never the token.
 
 Global flags:
   -h, --help        Print this help message and quit

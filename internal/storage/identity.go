@@ -45,6 +45,7 @@ var (
 	ErrSetupComplete     = errors.New("setup is complete")
 	ErrLastAdministrator = errors.New("no administrator would remain")
 	ErrTokenSpent        = errors.New("token is not usable")
+	ErrSessionEnded      = errors.New("session has ended")
 
 	ErrDeclaredAdministrator = errors.New("a declaration makes a principal an administrator")
 )
@@ -150,9 +151,10 @@ func isReservedPrincipalName(key string) bool {
 // database.
 //
 // A write of these contracts that changes a record appends one AuditEvent in the
-// same transaction. A write that changes nothing or returns an error appends
-// none. The caller is by, and its Actor is required. A sign-in and an exchange
-// take no by, because the credential they accept says who acts.
+// same transaction. An exchange that revokes API tokens also appends one more
+// for each. A write that changes nothing or returns an error appends none. The
+// caller is by, and its Actor is required. A sign-in and an exchange take no by,
+// because the credential they accept says who acts.
 type IdentityStore interface {
 	GetAuthState(ctx context.Context) (AuthState, error)
 	// CreatePrincipal stores p with the identities that resolve to it and with

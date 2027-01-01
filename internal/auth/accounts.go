@@ -57,6 +57,33 @@ type APIToken struct {
 	RevokedAt  time.Time // zero while the token is not revoked
 }
 
+// TokenOwner says whose API tokens a call is about. Build it with
+// [ServiceAccountOwner], [UserOwner], or [SessionOwner].
+type TokenOwner struct {
+	kind    principalKind
+	id      string
+	session [sha256.Size]byte // zero when another principal asks
+}
+
+// ServiceAccountOwner returns the service account as the owner of tokens.
+func ServiceAccountOwner(accountID string) TokenOwner {
+	return TokenOwner{kind: serviceAccountKind, id: accountID}
+}
+
+// UserOwner returns the user as the owner of tokens, for a call in which
+// another principal asks.
+func UserOwner(userID string) TokenOwner {
+	return TokenOwner{kind: userKind, id: userID}
+}
+
+// SessionOwner returns the signed-in user as the owner of tokens, for a call
+// that the user makes in the session with that identifier.
+func SessionOwner(signedIn Principal, sessionID string) TokenOwner {
+	owner := UserOwner(signedIn.ID)
+	owner.session = sha256.Sum256([]byte(sessionID))
+	return owner
+}
+
 // APITokenRequest is what the caller chooses about a new API token.
 type APITokenRequest struct {
 	Name      string
@@ -115,6 +142,8 @@ var (
 	ErrTokenName     = errors.New("token name breaks the name rule")
 	ErrTokenExpiry   = errors.New("token expiry is not a time in the future")
 	ErrTokenNotFound = storage.ErrUnknownToken
+	ErrTokenRole     = errors.New("token role is above the role of its user")
+	ErrSessionEnded  = storage.ErrSessionEnded
 )
 
 // RefusedPasswordError refuses the password of an exchange and names the user
@@ -128,24 +157,29 @@ func (e *RefusedPasswordError) Error() string { return ErrPasswordLength.Error()
 func (e *RefusedPasswordError) Unwrap() error { return ErrPasswordLength }
 
 type principalKind struct {
-	stored   string
-	noun     string
-	notFound error
-	disabled error
+	stored      string
+	noun        string
+	tokenPrefix string
+	capsAtRole  bool // refuses a token role above the role of the owner
+	notFound    error
+	disabled    error
 }
 
 var (
 	userKind = principalKind{
-		stored:   storage.PrincipalUser,
-		noun:     "user",
-		notFound: ErrUserNotFound,
-		disabled: ErrUserDisabled,
+		stored:      storage.PrincipalUser,
+		noun:        "user",
+		tokenPrefix: PersonalTokenPrefix,
+		capsAtRole:  true,
+		notFound:    ErrUserNotFound,
+		disabled:    ErrUserDisabled,
 	}
 	serviceAccountKind = principalKind{
-		stored:   storage.PrincipalService,
-		noun:     "service account",
-		notFound: ErrServiceAccountNotFound,
-		disabled: ErrServiceAccountDisabled,
+		stored:      storage.PrincipalService,
+		noun:        "service account",
+		tokenPrefix: APITokenPrefix,
+		notFound:    ErrServiceAccountNotFound,
+		disabled:    ErrServiceAccountDisabled,
 	}
 )
 
@@ -446,8 +480,9 @@ func (a *Accounts) ChangeRole(ctx context.Context, by Principal, userID, role st
 	return a.changeRole(ctx, by, userKind, userID, role)
 }
 
-// DisableUser ends the user's sessions and links for good. Disabling twice is
-// a no-op. It returns ErrUserNotFound, ErrLastAdministrator, or a store error.
+// DisableUser ends the user's sessions, links, and API tokens for good.
+// Disabling twice is a no-op. It returns ErrUserNotFound, ErrLastAdministrator,
+// or a store error.
 func (a *Accounts) DisableUser(ctx context.Context, by Principal, userID string) error {
 	return a.disable(ctx, by, userKind, userID)
 }
@@ -507,14 +542,15 @@ func (a *Accounts) DisableServiceAccount(ctx context.Context, by Principal, acco
 	return a.disable(ctx, by, serviceAccountKind, accountID)
 }
 
-// APITokens returns every token of the service account, revoked and expired
-// ones included, ordered by name without regard to letter case, then by ID. It
-// returns ErrServiceAccountNotFound or a store error.
-func (a *Accounts) APITokens(ctx context.Context, accountID string) ([]APIToken, error) {
-	if _, err := a.findPrincipal(ctx, serviceAccountKind, accountID); err != nil {
+// APITokens returns every token of owner, revoked and expired ones included,
+// ordered by name without regard to letter case, then by ID. It returns
+// ErrUserNotFound or ErrServiceAccountNotFound, by the kind of owner, or a
+// store error.
+func (a *Accounts) APITokens(ctx context.Context, owner TokenOwner) ([]APIToken, error) {
+	if _, err := a.findPrincipal(ctx, owner.kind, owner.id); err != nil {
 		return nil, err
 	}
-	stored, err := a.reads.ListAPITokens(ctx, accountID)
+	stored, err := a.reads.ListAPITokens(ctx, owner.id)
 	if err != nil {
 		return nil, fmt.Errorf("list api tokens: %w", err)
 	}
@@ -533,11 +569,12 @@ func (a *Accounts) APITokens(ctx context.Context, accountID string) ([]APIToken,
 	return tokens, nil
 }
 
-// IssueAPIToken creates a token for the service account. The plaintext is not
-// stored and cannot be read again. It returns ErrTokenName, ErrRole,
-// ErrTokenExpiry, ErrServiceAccountNotFound, ErrServiceAccountDisabled, or a
-// store error.
-func (a *Accounts) IssueAPIToken(ctx context.Context, by Principal, accountID string, request APITokenRequest) (issued APIToken, plaintext string, err error) {
+// IssueAPIToken creates a token for owner. The plaintext is not stored and
+// cannot be read again. It returns ErrTokenName, ErrRole, ErrTokenExpiry,
+// ErrTokenRole for a role above that of a user who owns the token,
+// ErrSessionEnded when the session of a [SessionOwner] is gone, the not-found
+// or disabled error of the kind of owner, or a store error.
+func (a *Accounts) IssueAPIToken(ctx context.Context, by Principal, owner TokenOwner, request APITokenRequest) (issued APIToken, plaintext string, err error) {
 	if _, err := storage.PrincipalNameKey(request.Name); err != nil {
 		return APIToken{}, "", ErrTokenName
 	}
@@ -557,24 +594,33 @@ func (a *Accounts) IssueAPIToken(ctx context.Context, by Principal, accountID st
 			return APIToken{}, "", err
 		}
 	}
-	if err := a.requireEnabled(ctx, serviceAccountKind, accountID); err != nil {
+	if err := a.requireEnabled(ctx, owner.kind, owner.id); err != nil {
 		return APIToken{}, "", err
 	}
+	if owner.kind.capsAtRole {
+		role, err := a.chain.rootRole(ctx, owner.id)
+		if err != nil {
+			return APIToken{}, "", fmt.Errorf("issue api token: %w", err)
+		}
+		if roleCap > role {
+			return APIToken{}, "", ErrTokenRole
+		}
+	}
 
-	plaintext = newAPIToken()
+	plaintext = newAPIToken(owner.kind.tokenPrefix)
 	stored := storage.APIToken{
 		ID:          rand.Text(),
-		PrincipalID: accountID,
+		PrincipalID: owner.id,
 		Name:        request.Name,
-		Prefix:      APITokenPrefix,
+		Prefix:      owner.kind.tokenPrefix,
 		Hash:        sha256.Sum256([]byte(plaintext)),
 		RoleCap:     roleCap.String(),
 		ExpiresAt:   expiresAt,
 	}
-	err = a.writes.CreateAPIToken(ctx, stored, now, attributionOf(by))
-	// The account was disabled after it was read.
+	err = a.writes.CreateAPIToken(ctx, stored, owner.session, now, attributionOf(by))
+	// The owner was disabled after it was read.
 	if errors.Is(err, storage.ErrUnknownPrincipal) {
-		return APIToken{}, "", ErrServiceAccountDisabled
+		return APIToken{}, "", owner.kind.disabled
 	}
 	if err != nil {
 		return APIToken{}, "", fmt.Errorf("issue api token: %w", err)
@@ -597,14 +643,14 @@ func parseTokenExpiry(text string, now time.Time) (time.Time, error) {
 	return expiresAt, nil
 }
 
-// RevokeAPIToken ends one token of the service account. Revoking twice is a
-// no-op. It returns ErrServiceAccountNotFound, ErrTokenNotFound, or a store
-// error.
-func (a *Accounts) RevokeAPIToken(ctx context.Context, by Principal, accountID, tokenID string) error {
-	if _, err := a.findPrincipal(ctx, serviceAccountKind, accountID); err != nil {
+// RevokeAPIToken ends one token of owner. Revoking twice is a no-op. It returns
+// ErrUserNotFound or ErrServiceAccountNotFound, by the kind of owner,
+// ErrTokenNotFound, or a store error.
+func (a *Accounts) RevokeAPIToken(ctx context.Context, by Principal, owner TokenOwner, tokenID string) error {
+	if _, err := a.findPrincipal(ctx, owner.kind, owner.id); err != nil {
 		return err
 	}
-	if err := a.writes.RevokeAPIToken(ctx, accountID, tokenID, a.now(), attributionOf(by)); err != nil {
+	if err := a.writes.RevokeAPIToken(ctx, owner.id, tokenID, a.now(), attributionOf(by)); err != nil {
 		return fmt.Errorf("revoke api token: %w", err)
 	}
 	return nil
@@ -656,7 +702,8 @@ func (a *Accounts) Invite(ctx context.Context, by Principal, userID string) (Lin
 }
 
 // Reset is Invite for a user whose password is to be replaced. The old
-// password and the sessions last until the link is used.
+// password, the sessions, and the API tokens last until the link is used, which
+// revokes the tokens when it replaces a password.
 func (a *Accounts) Reset(ctx context.Context, by Principal, userID string) (Link, error) {
 	return a.issueLink(ctx, by, userID, storage.PurposeReset, "/ui/reset#")
 }

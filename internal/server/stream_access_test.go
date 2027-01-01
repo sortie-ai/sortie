@@ -212,6 +212,21 @@ func TestStreamAccessEnds(t *testing.T) {
 			reason: streamEndAccessEnded,
 		},
 		{
+			name: "personal token after a password reset",
+			arrange: func(t *testing.T, a streamAccess) streamScene {
+				a.user(t, "vic")
+				a.password(t, "vic")
+				viewer := a.session(t, "viewer", "id-vic", "password", time.Now())
+				rec := a.call(t, "POST /api/v1/auth/tokens", identityBody("name", "ci"), http.StatusCreated, "", viewer)
+				var issued issuedAPITokenResponse
+				identityMust(t, json.Unmarshal(rec.Body.Bytes(), &issued))
+				reset := a.link(t, a.admin, "id-vic", "reset")
+				r := identityBearerRequest(t, "GET /api/v1/events", issued.Token)
+				return streamScene{stream: r, change: func() { a.exchange(t, reset, identityPassword, http.StatusNoContent, "") }}
+			},
+			reason: streamEndAccessEnded,
+		},
+		{
 			name: "authentication turned on for a network caller",
 			arrange: func(t *testing.T, a streamAccess) streamScene {
 				a.turnOff(t)

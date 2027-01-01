@@ -19,25 +19,51 @@ import (
 // APITokenPrefix is the type prefix of a service account's API token.
 const APITokenPrefix = "sortie_sa"
 
+// PersonalTokenPrefix is the type prefix of a user's API token.
+const PersonalTokenPrefix = "sortie_pat"
+
 const (
-	tokenLead           = APITokenPrefix + "_"
 	tokenRandomBytes    = 20
 	tokenChecksumDigits = 2 * crc32.Size
-	tokenLength         = len(tokenLead) + 2*tokenRandomBytes + tokenChecksumDigits
 
 	tokenUseInterval = time.Minute
 )
 
+// Recognition and masking both read this list, so that no prefix is recognized
+// and left unmasked.
+var tokenPrefixes = []string{APITokenPrefix, PersonalTokenPrefix}
+
 // Every process that can log a token masks it from its first record, also one
 // that never builds a [Chain].
-func init() { redact.AddTokenPrefix(tokenLead) }
+func init() {
+	for _, prefix := range tokenPrefixes {
+		redact.AddTokenPrefix(prefix + "_")
+	}
+}
+
+// HasTokenPrefix reports whether value starts with the type prefix of any kind
+// of owner and an underscore.
+func HasTokenPrefix(value string) bool {
+	_, ok := leadOf(value)
+	return ok
+}
+
+// leadOf returns the type prefix and underscore that value starts with.
+func leadOf(value string) (lead string, ok bool) {
+	for _, prefix := range tokenPrefixes {
+		if lead = prefix + "_"; strings.HasPrefix(value, lead) {
+			return lead, true
+		}
+	}
+	return "", false
+}
 
 // The length is fixed for secret scanners, which [rand.Text] does not promise,
 // and hexadecimal digits let a tool outside Sortie check and make a token.
-func newAPIToken() string {
+func newAPIToken(prefix string) string {
 	var random [tokenRandomBytes]byte
 	rand.Read(random[:])
-	body := tokenLead + hex.EncodeToString(random[:])
+	body := prefix + "_" + hex.EncodeToString(random[:])
 	return body + tokenChecksum(body)
 }
 
@@ -46,10 +72,11 @@ func tokenChecksum(body string) string {
 }
 
 func wellFormedAPIToken(value string) bool {
-	if len(value) != tokenLength || !strings.HasPrefix(value, tokenLead) {
+	lead, ok := leadOf(value)
+	if !ok || len(value) != len(lead)+2*tokenRandomBytes+tokenChecksumDigits {
 		return false
 	}
-	body := value[:tokenLength-tokenChecksumDigits]
+	body := value[:len(value)-tokenChecksumDigits]
 	return value[len(body):] == tokenChecksum(body)
 }
 
@@ -60,7 +87,7 @@ func bearerTokens(r *http.Request) []string {
 	for _, value := range r.Header.Values("Authorization") {
 		scheme, rest, _ := strings.Cut(value, " ")
 		rest = strings.TrimLeft(rest, " ")
-		if strings.EqualFold(scheme, "Bearer") && strings.HasPrefix(rest, tokenLead) {
+		if strings.EqualFold(scheme, "Bearer") && HasTokenPrefix(rest) {
 			tokens = append(tokens, rest)
 		}
 	}

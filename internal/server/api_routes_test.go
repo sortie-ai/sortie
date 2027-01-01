@@ -120,13 +120,14 @@ const (
 	tagUsage   = "Statistics and prices"
 	tagActions = "Operator actions"
 	tagSignIn  = "Sign-in"
+	tagTokens  = "Personal API tokens"
 	tagUsers   = "Users"
 	tagService = "Service accounts"
 	tagHealth  = "Health probes"
 )
 
 // apiTags lists the groups in the order a viewer shows them.
-var apiTags = []string{tagState, tagRuns, tagUsage, tagActions, tagSignIn, tagUsers, tagService, tagHealth}
+var apiTags = []string{tagState, tagRuns, tagUsage, tagActions, tagSignIn, tagTokens, tagUsers, tagService, tagHealth}
 
 const linkTerms = "The link works once, expires after 24 hours, and replaces the unused link of that user. Sortie does not send it. `409` means that the user is disabled. " +
 	"`link` starts with the scheme and host of `server.public_url`. Without that setting it is a path on the address people use to reach Sortie. " +
@@ -156,7 +157,7 @@ var apiRoutes = []apiRoute{
 		tag:     tagState,
 		summary: "System state",
 		description: "Returns a snapshot of the orchestrator. It lists running sessions, the retry queue, issues that are parked, out of budget, waiting on a pull request reaction or between stages, and what needs a person, along with totals, rate limits, the workflow configuration in effect and the health of Sortie's own checks.\n\n" +
-			"`caller` says who asks: `role` is the role this request holds, and `user_name` is `null` unless the caller is a signed-in user. " +
+			"`caller` says who asks: `role` is the role this request holds, and `user_name` is `null` unless the caller is a signed-in user or sends a personal API token. " +
 			"While authentication is off, `sign_in_remedy` says how the host turns it on, and it is `null` otherwise. " +
 			"With `setup_link`, run `sortie admin setup-link`. With `auth_on`, run `sortie admin auth on`. With `setup_file`, complete setup with the token in the setup file. " +
 			"With `stopped_setup_link` and `stopped_auth_on`, stop Sortie first and then run `sortie admin setup-link` or `sortie admin auth on`. " +
@@ -316,7 +317,7 @@ var apiRoutes = []apiRoute{
 		pattern:     "/api/v1/auth/exchange",
 		tag:         tagSignIn,
 		summary:     "Set a password with a link",
-		description: "Spends a setup, invite, or reset link, sets the password of its user, ends that user's earlier sessions, and starts a new one. A setup link creates the first administrator and turns authentication on, so it needs `name`, the name of that administrator. An invite or a reset link refuses `name` with `400`. `token` is the part of the link after `#`. A password has 15 to 256 characters. `401` means that the link was used, was replaced, or has expired. `409` means that the name is taken. The `400` with the code `invalid_password_length` of an unused invite or reset link carries `user_name`, the user of the link, so a request with an empty `password` names that user and spends nothing. After `400`, `409`, or `503` with the code `sign_in_busy` the link still works. `503` with the code `authentication_unavailable` means that Sortie could not use its store, and the password may or may not have been set. After `500` with the code `session_not_started` the password is set, so sign in with it.",
+		description: "Spends a setup, invite, or reset link, sets the password of its user, ends that user's earlier sessions, and starts a new one. A link that replaces a password also revokes that user's personal API tokens, and a link that sets the first password revokes none. A setup link creates the first administrator and turns authentication on, so it needs `name`, the name of that administrator. An invite or a reset link refuses `name` with `400`. `token` is the part of the link after `#`. A password has 15 to 256 characters. `401` means that the link was used, was replaced, or has expired. `409` means that the name is taken. The `400` with the code `invalid_password_length` of an unused invite or reset link carries `user_name`, the user of the link, so a request with an empty `password` names that user and spends nothing. After `400`, `409`, or `503` with the code `sign_in_busy` the link still works. `503` with the code `authentication_unavailable` means that Sortie could not use its store, and the password may or may not have been set. After `500` with the code `session_not_started` the password is set, so sign in with it.",
 		method:      http.MethodPost,
 		requestBody: reflect.TypeFor[exchangeRequest](),
 		responses: slices.Concat(
@@ -331,6 +332,41 @@ var apiRoutes = []apiRoute{
 		description: "Ends the session of the cookie sent with the request and clears the cookie. Any caller with a credential may sign out, with or without a role.",
 		method:      http.MethodPost,
 		responses:   jsonResponses(nil, http.StatusNoContent),
+	},
+	{
+		pattern:     "/api/v1/auth/tokens",
+		tag:         tagTokens,
+		summary:     "List your API tokens",
+		description: "Returns every personal API token of the signed-in user, revoked and expired ones included, ordered by name without regard to letter case. It never returns a token itself. `role` is the most the token may do, `null` without such a limit. A user with any role or none may call this route with the session cookie, and an API token is refused.",
+		method:      http.MethodGet,
+		responses:   jsonResponses(reflect.TypeFor[apiTokensResponse](), http.StatusOK),
+	},
+	{
+		pattern: "/api/v1/auth/tokens",
+		tag:     tagTokens,
+		summary: "Create a personal API token",
+		description: "Creates a token that acts in the name of the signed-in user. `token` in the answer is served only this once, so store it now. Each request creates another token. `name` is required and follows the rule for user names, and two tokens may share one. " +
+			"With `role`, the token gets the lower of that role and the role the user holds at each request. A `role` above the role the user holds now gets `400` with the `code` `invalid_role`, and so does any `role` from a user who holds none. Without `role`, the token gets the role of the user. " +
+			"`expires_at` is an RFC 3339 time in the future, such as `2027-06-30T00:00:00Z`. Without it, the token does not expire. " +
+			"An empty string is refused, so leave out a member you do not need. `401` also means that the session ended before the token was created, so there is no new token. `409` means that the user is disabled. " +
+			"Disabling the user ends the token, and so does using a link that replaces the user's password.",
+		method:      http.MethodPost,
+		requestBody: reflect.TypeFor[issueAPITokenRequest](),
+		responses: slices.Concat(
+			jsonResponses(reflect.TypeFor[issuedAPITokenResponse](), http.StatusCreated),
+			errorResponses(http.StatusBadRequest, http.StatusConflict),
+		),
+	},
+	{
+		pattern:     "/api/v1/auth/tokens/{token_id}/revoke",
+		tag:         tagTokens,
+		summary:     "Revoke a personal API token",
+		description: "Revokes a token of the signed-in user, which is refused from its next request on. Revoking a revoked token changes nothing. `404` means that the user has no token with this identifier, which is also the answer for the token of another user. `{token_id}` is the `id` of a token from `GET /api/v1/auth/tokens`, never the token itself, because a proxy in front of Sortie may keep the path of a request.",
+		method:      http.MethodPost,
+		responses: slices.Concat(
+			jsonResponses(nil, http.StatusNoContent),
+			errorResponses(http.StatusNotFound),
+		),
 	},
 	{
 		pattern:     "/api/v1/users",
@@ -379,7 +415,7 @@ var apiRoutes = []apiRoute{
 		pattern:     "/api/v1/users/{id}/reset",
 		tag:         tagUsers,
 		summary:     "Issue a password reset link",
-		description: "Returns a link with which the user sets a new password, even while failed sign-ins make the user wait. The old password and the open sessions last until the link is used. " + linkTerms,
+		description: "Returns a link with which the user sets a new password, even while failed sign-ins make the user wait. The old password, the open sessions, and the personal API tokens last until the link is used. Using it ends the sessions and, when it replaces a password, revokes those tokens. " + linkTerms,
 		method:      http.MethodPost,
 		responses: slices.Concat(
 			jsonResponses(reflect.TypeFor[linkResponse](), http.StatusCreated),
@@ -390,7 +426,7 @@ var apiRoutes = []apiRoute{
 		pattern:     "/api/v1/users/{id}/disable",
 		tag:         tagUsers,
 		summary:     "Disable a user",
-		description: "Disables the user for good and ends the user's sessions and links. Disabling a disabled user changes nothing. `409` means that the user is the only administrator. `{id}` is the `id` of a user from `GET /api/v1/users`.",
+		description: "Disables the user for good and ends the user's sessions, links, and personal API tokens. Disabling a disabled user changes nothing. `409` means that the user is the only administrator. `{id}` is the `id` of a user from `GET /api/v1/users`.",
 		method:      http.MethodPost,
 		responses: slices.Concat(
 			jsonResponses(nil, http.StatusNoContent),

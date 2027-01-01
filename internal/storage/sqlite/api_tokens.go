@@ -15,7 +15,7 @@ import (
 var _ storage.APITokenStore = (*Store)(nil)
 
 // CreateAPIToken implements [storage.APITokenStore].
-func (s *Store) CreateAPIToken(ctx context.Context, token storage.APIToken, at time.Time, by storage.Attribution) error {
+func (s *Store) CreateAPIToken(ctx context.Context, token storage.APIToken, session [sha256.Size]byte, at time.Time, by storage.Attribution) error {
 	if err := checkWrite(at, by); err != nil {
 		return fmt.Errorf("create api token %q: %w", token.ID, err)
 	}
@@ -32,6 +32,21 @@ func (s *Store) CreateAPIToken(ctx context.Context, token storage.APIToken, at t
 	}
 	if !found {
 		return fmt.Errorf("create api token %q for principal %q: %w", token.ID, token.PrincipalID, storage.ErrUnknownPrincipal)
+	}
+
+	if session != [sha256.Size]byte{} {
+		// A reset or a sign-out can commit after the caller's session was
+		// checked, so it is read again in the transaction that stores the token.
+		var live bool
+		if err := tx.QueryRowContext(ctx,
+			`SELECT EXISTS (SELECT 1 FROM auth_sessions WHERE id_hash = ? AND principal_id = ?)`,
+			hex.EncodeToString(session[:]), token.PrincipalID,
+		).Scan(&live); err != nil {
+			return fmt.Errorf("create api token %q for principal %q: %w", token.ID, token.PrincipalID, err)
+		}
+		if !live {
+			return fmt.Errorf("create api token %q for principal %q: %w", token.ID, token.PrincipalID, storage.ErrSessionEnded)
+		}
 	}
 
 	if _, err := tx.ExecContext(ctx,
@@ -199,4 +214,32 @@ func (s *Store) RevokeAPIToken(ctx context.Context, principalID, id string, at t
 		return fmt.Errorf("commit revoke api token %q of principal %q: %w", id, principalID, err)
 	}
 	return nil
+}
+
+// revokeAPITokensOf revokes every token of the principal that is not revoked
+// yet, expired ones included, and returns their IDs. It appends no audit event.
+func revokeAPITokensOf(ctx context.Context, tx *sql.Tx, principalID string, at time.Time) (tokenIDs []string, err error) {
+	fail := func(err error) ([]string, error) {
+		return nil, fmt.Errorf("revoke api tokens of principal %q: %w", principalID, err)
+	}
+
+	rows, err := tx.QueryContext(ctx,
+		`UPDATE api_tokens SET revoked_at = ? WHERE principal_id = ? AND revoked_at = '' RETURNING id`,
+		identityTime(at), principalID)
+	if err != nil {
+		return fail(err)
+	}
+	defer rows.Close() //nolint:errcheck // rows.Err reports what ends the iteration
+
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return fail(err)
+		}
+		tokenIDs = append(tokenIDs, id)
+	}
+	if err := rows.Err(); err != nil {
+		return fail(err)
+	}
+	return tokenIDs, nil
 }

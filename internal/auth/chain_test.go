@@ -20,7 +20,10 @@ import (
 	"github.com/sortie-ai/sortie/internal/waittest"
 )
 
-const unknownToken = "sortie_sa_0123456789abcdef0123456789abcdef01234567dce7f282"
+const (
+	unknownToken         = "sortie_sa_0123456789abcdef0123456789abcdef01234567dce7f282"
+	unknownPersonalToken = "sortie_pat_0123456789abcdef0123456789abcdef01234567ce061f0f"
+)
 
 type stubStates struct {
 	state storage.AuthState
@@ -99,9 +102,9 @@ func newServiceToken(t *testing.T, store *sqlite.Store, role, roleCap string) st
 	if err := store.CreatePrincipal(ctx, account, role, nil, accountsEpoch, by); err != nil {
 		t.Fatalf("CreatePrincipal(bot, %q) = %v, want nil", role, err)
 	}
-	value := newAPIToken()
+	value := newAPIToken(APITokenPrefix)
 	token := storage.APIToken{ID: "token-id", PrincipalID: "bot-id", Name: "ci", Prefix: APITokenPrefix, Hash: sha256.Sum256([]byte(value)), RoleCap: roleCap}
-	if err := store.CreateAPIToken(ctx, token, accountsEpoch, by); err != nil {
+	if err := store.CreateAPIToken(ctx, token, [sha256.Size]byte{}, accountsEpoch, by); err != nil {
 		t.Fatalf("CreateAPIToken(cap %q) = %v, want nil", roleCap, err)
 	}
 	return value
@@ -363,6 +366,8 @@ func TestChainAPITokenForm(t *testing.T) {
 		{"missing character", []string{unknownToken[:len(unknownToken)-1]}, 0},
 		{"two tokens", []string{unknownToken, unknownToken}, 0},
 		{"well-formed unknown token", []string{unknownToken}, 1},
+		{"well-formed unknown personal token", []string{unknownPersonalToken}, 1},
+		{"personal token with a wrong checksum", []string{unknownPersonalToken[:len(unknownPersonalToken)-1] + "3"}, 0},
 	}
 
 	for _, tt := range tests {

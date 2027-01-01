@@ -671,6 +671,8 @@ func (s *Server) handleIdentityRoutes() {
 	s.handle(signInPattern, auth.AllowAnyone, s.routeSignIn)
 	s.handle(exchangePattern, auth.AllowAnyone, s.routeExchange)
 	s.handle("/api/v1/auth/sign-out", auth.RequireCredential, s.routeSignOut)
+	s.handle("/api/v1/auth/tokens", auth.RequireSession, s.routeAPITokens(s.signedInTokenOwner))
+	s.handle("/api/v1/auth/tokens/{token_id}/revoke", auth.RequireSession, s.routeAPITokenRevoke(s.signedInTokenOwner))
 	s.handle("/api/v1/users", auth.RequireAdmin, s.routeUsers)
 	s.handle("/api/v1/users/{id}/role", auth.RequireAdmin, s.routeUserRole)
 	s.handle("/api/v1/users/{id}/invite", auth.RequireAdmin, s.routeUserInvite)
@@ -679,11 +681,13 @@ func (s *Server) handleIdentityRoutes() {
 	s.handle("/api/v1/service-accounts", auth.RequireAdmin, s.routeServiceAccounts)
 	s.handle("/api/v1/service-accounts/{id}/role", auth.RequireAdmin, s.routeServiceAccountRole)
 	s.handle("/api/v1/service-accounts/{id}/disable", auth.RequireAdmin, s.routeServiceAccountDisable)
-	s.handle("/api/v1/service-accounts/{id}/tokens", auth.RequireAdmin, s.routeAPITokens)
-	s.handle("/api/v1/service-accounts/{id}/tokens/{token_id}/revoke", auth.RequireAdmin, s.routeAPITokenRevoke)
+	s.handle("/api/v1/service-accounts/{id}/tokens", auth.RequireAdmin, s.routeAPITokens(serviceAccountTokenOwner))
+	s.handle("/api/v1/service-accounts/{id}/tokens/{token_id}/revoke", auth.RequireAdmin, s.routeAPITokenRevoke(serviceAccountTokenOwner))
 	s.handle("/host/setup-link", auth.RequireHost, s.routeSetupLink)
 	s.handle("/host/authentication/on", auth.RequireHost, s.routeAuthenticationOn)
 	s.handle("/host/authentication/off", auth.RequireHost, s.routeAuthenticationOff)
+	s.handle("/host/users/{id}/tokens", auth.RequireHost, s.routeAPITokens(userTokenOwner))
+	s.handle("/host/users/{id}/tokens/{token_id}/revoke", auth.RequireHost, s.routeAPITokenRevoke(userTokenOwner))
 }
 
 func (s *Server) guarded() http.Handler {

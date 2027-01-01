@@ -128,9 +128,9 @@ func TestLogRefusedCredential(t *testing.T) {
 	ctx := waittest.Context(t)
 	store := newAdminStore(t)
 	first := newServiceToken(t, store, storage.RoleViewer, "")
-	second := newAPIToken()
+	second := newAPIToken(APITokenPrefix)
 	other := storage.APIToken{ID: "other-id", PrincipalID: "bot-id", Name: "cd", Prefix: APITokenPrefix, Hash: sha256.Sum256([]byte(second))}
-	if err := store.CreateAPIToken(ctx, other, accountsEpoch, storage.Attribution{Actor: "ada-id"}); err != nil {
+	if err := store.CreateAPIToken(ctx, other, [sha256.Size]byte{}, accountsEpoch, storage.Attribution{Actor: "ada-id"}); err != nil {
 		t.Fatalf("CreateAPIToken(other-id) = %v, want nil", err)
 	}
 	records := make(recordLines, 3)

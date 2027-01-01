@@ -145,6 +145,10 @@ func lacksOrigin(r *http.Request) bool {
 	}
 }
 
+func isSessionMethod(method string) bool {
+	return method == methodPassword
+}
+
 // liveSession treats a session of an unknown method as dead, because such a
 // method grants nothing.
 func (c *Chain) liveSession(ctx context.Context, idHash [sha256.Size]byte) (storage.AuthSession, bool, error) {
@@ -153,7 +157,7 @@ func (c *Chain) liveSession(ctx context.Context, idHash [sha256.Size]byte) (stor
 	if err != nil {
 		return storage.AuthSession{}, false, fmt.Errorf("read session: %w", err)
 	}
-	live := found && session.Method == methodPassword && now.Sub(session.LastUsedAt) < sessionIdleTimeout
+	live := found && isSessionMethod(session.Method) && now.Sub(session.LastUsedAt) < sessionIdleTimeout
 	return session, live, nil
 }
 

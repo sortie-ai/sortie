@@ -86,6 +86,7 @@ const (
 	AllowAnyone         Access = iota + 1 // in every mode, under any Host
 	AllowAnyoneWhileOff                   // RequireViewer once authentication is on, unless Settings.MetricsAnonymous serves the request
 	RequireCredential                     // any principal that presented one, with or without a role
+	RequireSession                        // a person who signed in, with or without a role, and no token, host, or network caller
 	RequireViewer
 	RequireOperator
 	RequireAdmin
@@ -99,6 +100,8 @@ func (a Access) Admits(p Principal) bool {
 		return true
 	case RequireCredential:
 		return p.ID != ""
+	case RequireSession:
+		return isSessionMethod(p.Method)
 	case AllowAnyoneWhileOff, RequireViewer:
 		return p.Role >= RoleViewer
 	case RequireOperator:
