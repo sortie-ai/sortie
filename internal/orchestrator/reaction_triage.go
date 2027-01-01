@@ -143,6 +143,10 @@ type ReactionTriageRequest struct {
 	// environment, exactly as a workspace hook receives it.
 	SSHHost string
 
+	// HookRule is the dispatch rule the reaction would continue under. The
+	// triage gate sets it, so a request builder leaves it zero.
+	HookRule workspace.HookRule
+
 	// Fingerprint is the value the kind stores for the current subject.
 	Fingerprint string
 
@@ -258,7 +262,7 @@ func RunReactionTriage(
 		return finish(triageFallbackOutcome(triageFallbackStartFailed, 0), "")
 	}
 
-	env := workspace.HookEnv(req.IssueID, req.Identifier, pathResult.Path, req.Attempt, req.SSHHost)
+	env := workspace.HookEnv(req.IssueID, req.Identifier, pathResult.Path, req.Attempt, req.HookRule, req.SSHHost)
 	env["SORTIE_REACTION_KIND"] = req.Kind
 	env["SORTIE_REACTION_INPUT"] = inputPath
 	env["SORTIE_REACTION_RESULT"] = resultPath
@@ -527,6 +531,7 @@ func reactionTriageGate(
 	if params.WorkspaceRoot == "" || !cfg.Enabled() {
 		return triageProceed
 	}
+	req.HookRule = hookRuleOf(params.Dispatch, pending.RuleName)
 
 	if pending.Triage == nil {
 		if run := startReactionTriage(state, ctx, cfg, req, log); run != nil {

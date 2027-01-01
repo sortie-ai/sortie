@@ -49,6 +49,10 @@ type ReconcileParams struct {
 	// TerminalStates is the current list of configured terminal issue states.
 	TerminalStates []string
 
+	// Dispatch is the current dispatch configuration, from which a triage
+	// command learns its rule and stage.
+	Dispatch config.DispatchConfig
+
 	// HandoffState is treated as a keep-running state only for running
 	// reaction continuations of any known reaction kind. Does not
 	// affect fresh dispatch eligibility.

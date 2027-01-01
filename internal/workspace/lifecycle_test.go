@@ -63,7 +63,7 @@ func TestHookEnv(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			env := HookEnv(tt.issueID, tt.identifier, tt.workspace, tt.attempt)
+			env := HookEnv(tt.issueID, tt.identifier, tt.workspace, tt.attempt, HookRule{})
 
 			if got := env["SORTIE_ISSUE_ID"]; got != tt.issueID {
 				t.Errorf("SORTIE_ISSUE_ID = %q, want %q", got, tt.issueID)
@@ -90,7 +90,7 @@ func TestHookEnv_SSHHost(t *testing.T) {
 	t.Run("with ssh host", func(t *testing.T) {
 		t.Parallel()
 
-		env := HookEnv("id-1", "PROJ-1", "/ws", 1, "worker-host")
+		env := HookEnv("id-1", "PROJ-1", "/ws", 1, HookRule{}, "worker-host")
 		if got := env["SORTIE_SSH_HOST"]; got != "worker-host" {
 			t.Errorf("SORTIE_SSH_HOST = %q, want %q", got, "worker-host")
 		}
@@ -102,7 +102,7 @@ func TestHookEnv_SSHHost(t *testing.T) {
 	t.Run("empty ssh host omitted", func(t *testing.T) {
 		t.Parallel()
 
-		env := HookEnv("id-1", "PROJ-1", "/ws", 1, "")
+		env := HookEnv("id-1", "PROJ-1", "/ws", 1, HookRule{}, "")
 		if _, ok := env["SORTIE_SSH_HOST"]; ok {
 			t.Error("SORTIE_SSH_HOST present with empty host, want absent")
 		}
@@ -114,7 +114,7 @@ func TestHookEnv_SSHHost(t *testing.T) {
 	t.Run("no ssh host arg", func(t *testing.T) {
 		t.Parallel()
 
-		env := HookEnv("id-1", "PROJ-1", "/ws", 1)
+		env := HookEnv("id-1", "PROJ-1", "/ws", 1, HookRule{})
 		if _, ok := env["SORTIE_SSH_HOST"]; ok {
 			t.Error("SORTIE_SSH_HOST present without arg, want absent")
 		}
@@ -771,6 +771,22 @@ func TestCleanup(t *testing.T) {
 		assertFileExists(t, marker)
 		assertFileNotExists(t, res.Path)
 	})
+}
+
+func TestCleanup_HookRuleNotInherited(t *testing.T) {
+	t.Setenv("SORTIE_RULE_NAME", "parent-rule")
+	t.Setenv("SORTIE_STAGE", "parent-stage")
+	root, marker := t.TempDir(), filepath.Join(t.TempDir(), "unset")
+	mustEnsure(t, root, "CLN-RULE")
+
+	if err := Cleanup(context.Background(), CleanupParams{
+		Root: root, Identifier: "CLN-RULE", HookTimeoutMS: 5000,
+		BeforeRemove: `[ -z "${SORTIE_RULE_NAME+x}${SORTIE_STAGE+x}" ] && touch "` + marker + `"`,
+	}); err != nil {
+		t.Fatalf("Cleanup() error: %v", err)
+	}
+
+	assertFileExists(t, marker)
 }
 
 // TestCleanup_HookOutputLogging covers the hook_output failure attribute

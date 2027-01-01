@@ -7,6 +7,7 @@ import (
 	"github.com/sortie-ai/sortie/internal/config"
 	"github.com/sortie-ai/sortie/internal/pricing"
 	"github.com/sortie-ai/sortie/internal/registry"
+	"github.com/sortie-ai/sortie/internal/workspace"
 )
 
 // AttemptSettings is what one attempt reads from the configuration in
@@ -19,6 +20,9 @@ type AttemptSettings struct {
 	// CarriesTokenFigure reports whether the kind's sources can carry a
 	// token figure.
 	CarriesTokenFigure bool
+
+	// HookRule is the dispatch rule the attempt's hooks are told about.
+	HookRule workspace.HookRule
 
 	// Refusals are the error-severity checks the block fails; an attempt
 	// with any starts no session.
@@ -42,6 +46,7 @@ func (o *Orchestrator) resolveAttemptSettings(cfg config.ServiceConfig, selectio
 		UsageArrival:       arrival,
 		UsageAttribution:   attribution,
 		CarriesTokenFigure: carriesTokenFigure,
+		HookRule:           hookRuleOf(cfg.Dispatch, selection.RuleName),
 		Refusals:           refusals,
 	}
 }

@@ -163,9 +163,9 @@ const defaultMaxConsecutiveHops = 10
 // chainSeparator joins rule names in chain paths shown to operators.
 const chainSeparator = " -> "
 
-// defaultRuleName is the name run history gives the dispatch.default
+// DefaultRuleName is the rule name recorded for the dispatch.default
 // selection.
-const defaultRuleName = "default"
+const DefaultRuleName = "default"
 
 // ruleKeyAllowed enumerates the closed set of recognized per-rule keys.
 var ruleKeyAllowed = map[string]bool{
@@ -707,10 +707,10 @@ func applyRuleSettingsBlock(rule *DispatchRule, block map[string]any, index int,
 			Message: "a rule that carries a settings block must have a name",
 		}
 	}
-	if rule.Name == defaultRuleName {
+	if rule.Name == DefaultRuleName {
 		return &ConfigError{
 			Field:   ruleField + ".name",
-			Message: fmt.Sprintf("%q is the name run history and statistics give the dispatch.default selection; a rule that carries a settings block must use another name", defaultRuleName),
+			Message: fmt.Sprintf("%q is the name run history and statistics give the dispatch.default selection; a rule that carries a settings block must use another name", DefaultRuleName),
 		}
 	}
 

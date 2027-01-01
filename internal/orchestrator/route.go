@@ -11,6 +11,7 @@ import (
 	"github.com/sortie-ai/sortie/internal/config"
 	"github.com/sortie-ai/sortie/internal/domain"
 	"github.com/sortie-ai/sortie/internal/logging"
+	"github.com/sortie-ai/sortie/internal/workspace"
 )
 
 // ResolutionLayer identifies the layer that produced a dispatch
@@ -131,9 +132,26 @@ func defaultSelection(dispatch config.DispatchConfig, defaultAgentKind, defaultT
 	return DispatchResolution{
 		AgentKind:  coalesce(dispatch.Default.AgentKind, defaultAgentKind),
 		TemplateID: coalesce(dispatch.Default.TemplateID, defaultTemplateID),
-		RuleName:   "default",
+		RuleName:   config.DefaultRuleName,
 		MatchedAt:  ResolvedFromDefault,
 	}, true
+}
+
+// hookRuleOf returns the rule name and stage label hooks receive for the
+// recorded ruleName under dispatch.
+func hookRuleOf(dispatch config.DispatchConfig, ruleName string) workspace.HookRule {
+	rule, found := dispatch.RuleByName(ruleName)
+	if ruleName == config.DefaultRuleName {
+		// The record does not say which layer selected the name, so a rule
+		// of this name is reported only while dispatch.default can select
+		// no issue.
+		_, hasDefault := defaultSelection(dispatch, "", "")
+		hasCatchAll := slices.ContainsFunc(dispatch.Rules, func(r config.DispatchRule) bool { return r.IsCatchAll })
+		if !found || hasDefault && !hasCatchAll {
+			return workspace.HookRule{}
+		}
+	}
+	return workspace.HookRule{Name: ruleName, Stage: rule.Stage}
 }
 
 func ruleResolution(rule config.DispatchRule, dispatch config.DispatchConfig, defaultAgentKind, defaultTemplateID string) DispatchResolution {

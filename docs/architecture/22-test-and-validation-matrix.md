@@ -65,6 +65,7 @@ Unless otherwise noted, Sections 17.1 through 17.7 are `Core Conformance`. Bulle
 - A workspace directory swapped for a symbolic link after preparation refuses every `.sortie` write, read, and removal for that workspace and leaves the link's target unchanged
 - Every workspace launch, including a per-turn or auxiliary one, refuses a linked workspace path and starts no subprocess
 - Hook environment variables (`SORTIE_ISSUE_ID`, `SORTIE_ISSUE_IDENTIFIER`, `SORTIE_WORKSPACE`, `SORTIE_ATTEMPT`) are set correctly
+- `after_create`, `before_run`, and `after_run` receive `SORTIE_RULE_NAME` and `SORTIE_STAGE` on the terms of Section 9.4, both stay the same for the attempt, and `before_remove` receives neither
 - `after_run` receives `SORTIE_RUN_OUTCOME` with the value `succeeded`, `stopped`, `failed`, or `cancelled` that matches the attempt's ending, in both run modes, and the value overrides a same-named variable of the parent environment
 - An attempt whose handoff the evidence policy withholds reads `succeeded` in `after_run` and is recorded as failed, because the hook value is decided before the verdict
 - The periodic sweep excludes workspace keys held by running entries and scheduled retries, and keys held by a pending reaction entry whose kind pins its workspace, while a non-pinning kind leaves its key a candidate
