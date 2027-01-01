@@ -143,7 +143,7 @@ type ReactionTriageRequest struct {
 	// environment, exactly as a workspace hook receives it.
 	SSHHost string
 
-	// HookRule is the dispatch rule the reaction would continue under. The
+	// HookRule is the dispatch rule of the run the reaction follows. The
 	// triage gate sets it, so a request builder leaves it zero.
 	HookRule workspace.HookRule
 
