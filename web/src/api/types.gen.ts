@@ -50,7 +50,7 @@ export interface AgentEventFrame {
 
 export interface AgentUsageWindowsResponse {
   reported_at: string;
-  windows: UsageWindowResponse[] | null;
+  windows: UsageWindowResponse[];
 }
 
 export interface ApiTokenResponse {
@@ -174,9 +174,9 @@ export interface ChainGroup {
   cost_lower_bound: boolean;
   agent_priced_usd: number | null;
   unmeasured_cause: string | null;
-  unmeasured_units: string[] | null;
+  unmeasured_units: string[];
   issue: string;
-  stages: string[] | null;
+  stages: string[];
   last_hop: string;
 }
 
@@ -250,7 +250,7 @@ export interface ExposureResponse {
 }
 
 export interface Funnel {
-  stages: FunnelStage[] | null;
+  stages: FunnelStage[];
 }
 
 export interface FunnelArrivals {
@@ -276,7 +276,7 @@ export interface FunnelStage {
   entered: number;
   arrivals: FunnelArrivals;
   outcomes: FunnelOutcomes;
-  no_hop_reasons: NoHopReason[] | null;
+  no_hop_reasons: NoHopReason[];
   median_seconds: number | null;
 }
 
@@ -299,14 +299,14 @@ export interface Group {
   cost_lower_bound: boolean;
   agent_priced_usd: number | null;
   unmeasured_cause: string | null;
-  unmeasured_units: string[] | null;
+  unmeasured_units: string[];
 }
 
 export interface HandoffChecksResponse {
   reason: string;
   text: string;
   commit?: string;
-  checks: string[] | null;
+  checks: string[];
   needs_person: boolean;
 }
 
@@ -446,13 +446,13 @@ export interface IssueGroupResponse {
   status_text: string;
   status_text_full: string;
   issue_outcome: IssueOutcomeResponse | null;
-  runs: RunResponse[] | null;
+  runs: RunResponse[];
   next_cursor: string | null;
   totals: HistoryTotalsResponse;
 }
 
 export interface IssueGroupsResponse {
-  groups: IssueGroupResponse[] | null;
+  groups: IssueGroupResponse[];
   next_cursor: string | null;
 }
 
@@ -504,7 +504,7 @@ export interface KindCosts {
 }
 
 export interface LastStageResponse {
-  chain: string[] | null;
+  chain: string[];
   rule: string;
 }
 
@@ -524,7 +524,7 @@ export interface ModelPriceResponse {
   cache_read: ClassRateResponse;
   cache_write: ClassRateResponse;
   cost_status: string;
-  unrated_classes: string[] | null;
+  unrated_classes: string[];
   last_used_at: string | null;
   runs: number;
 }
@@ -626,7 +626,7 @@ export interface PricesResponse {
   operator: TableSourceResponse | null;
   fetched: TableSourceResponse;
   embedded: TableSourceResponse;
-  models: ModelPriceResponse[] | null;
+  models: ModelPriceResponse[];
 }
 
 export interface PullRequestResponse {
@@ -656,14 +656,14 @@ export interface ReadyResponse {
   status: string;
   version: string;
   uptime_seconds: number;
-  checks: Record<string, string> | null;
+  checks: Record<string, string>;
 }
 
 export interface RefreshResponse {
   queued: boolean;
   coalesced: boolean;
   requested_at: string;
-  operations: string[] | null;
+  operations: string[];
   outcome_text: string;
 }
 
@@ -674,19 +674,19 @@ export interface Report {
   since: string | null;
   until: string | null;
   schema_tier: string;
-  warnings: string[] | null;
+  warnings: string[];
   summary: Summary;
   spend: Spend;
-  by_status: Group[] | null;
-  by_adapter: Group[] | null;
-  by_rule: Group[] | null;
-  by_template: Group[] | null;
-  by_model: Group[] | null;
-  by_chain: ChainGroup[] | null;
-  chain_funnels: Funnel[] | null;
-  by_trigger: Group[] | null;
-  by_origin: Group[] | null;
-  by_provenance: Group[] | null;
+  by_status: Group[];
+  by_adapter: Group[];
+  by_rule: Group[];
+  by_template: Group[];
+  by_model: Group[];
+  by_chain: ChainGroup[];
+  chain_funnels: Funnel[];
+  by_trigger: Group[];
+  by_origin: Group[];
+  by_provenance: Group[];
   skill_calls: SkillCallReport | null;
   self_review: SelfReview | null;
 }
@@ -751,7 +751,7 @@ export interface RunEventResponse {
 export interface RunEventsResponse {
   dispatch_id: string;
   first_seq: number | null;
-  events: RunEventResponse[] | null;
+  events: RunEventResponse[];
 }
 
 export interface RunResetFrame {
@@ -802,9 +802,9 @@ export interface RunResponse {
   usage_provenance: UsageSourceResponse[] | null;
   vendor_amounts: VendorAmountResponse[] | null;
   unmeasured_cause: string | null;
-  unmeasured_units: string[] | null;
+  unmeasured_units: string[];
   dispatch_id: string | null;
-  model_usage: ModelUsageResponse[] | null;
+  model_usage: ModelUsageResponse[];
   skills?: SkillCall[];
   stage_chain: string[] | null;
   issue_outcome: IssueOutcomeResponse | null;
@@ -817,7 +817,7 @@ export interface RunningEntryResponse {
   display_identifier?: string;
   issue_title?: string;
   issue_url?: string;
-  issue_labels: string[] | null;
+  issue_labels: string[];
   issue_type?: string;
   state: string;
   session_id: string;
@@ -879,7 +879,7 @@ export interface RunningEntryResponse {
 }
 
 export interface RunsResponse {
-  runs: RunResponse[] | null;
+  runs: RunResponse[];
   next_cursor: string | null;
 }
 
@@ -895,7 +895,7 @@ export interface ScmHealthResponse {
 
 export interface SelfReview {
   runs_with_metadata: number;
-  by_final_verdict: VerdictCount[] | null;
+  by_final_verdict: VerdictCount[];
   cap_reached_runs: number;
   mean_iterations: number | null;
   unparsed_runs: number;
@@ -930,7 +930,7 @@ export interface ShapeAgent {
   max_tokens: number | null;
   max_cost_usd: number | null;
   max_concurrent_agents: number;
-  max_concurrent_agents_by_state: Record<string, number> | null;
+  max_concurrent_agents_by_state: Record<string, number>;
 }
 
 export interface ShapeAutoMerge {
@@ -946,7 +946,7 @@ export interface ShapeAutoMerge {
 export interface ShapeBotReview {
   max_continuation_turns: number;
   poll_interval_ms: number;
-  bot_usernames: string[] | null;
+  bot_usernames: string[];
   triage: boolean;
   escalation: string;
   escalation_label?: string;
@@ -960,9 +960,9 @@ export interface ShapeCIFailure {
 }
 
 export interface ShapeDispatch {
-  rules: ShapeRule[] | null;
+  rules: ShapeRule[];
   default: ShapeSelection | null;
-  chains: string[][] | null;
+  chains: string[][];
   max_consecutive_hops: number | null;
   hop_ceiling: number;
 }
@@ -1047,15 +1047,15 @@ export interface ShapeTracker {
   kind: string;
   project?: string;
   project_url?: string;
-  active_states: string[] | null;
+  active_states: string[];
   in_progress_state?: string;
   handoff_state?: string;
   no_change_state?: string;
-  terminal_states: string[] | null;
+  terminal_states: string[];
 }
 
 export interface ShapeWorker {
-  ssh_hosts: string[] | null;
+  ssh_hosts: string[];
   max_concurrent_agents_per_host: number | null;
 }
 
@@ -1071,7 +1071,7 @@ export interface SkillCall {
 
 export interface SkillCallReport {
   unrecorded_runs: number;
-  by_skill: SkillCount[] | null;
+  by_skill: SkillCount[];
 }
 
 export interface SkillCount {
@@ -1099,7 +1099,7 @@ export interface SpanReport {
   until: string | null;
   period: "five_minutes" | "quarter_hour" | "hour" | "day" | "month";
   totals: SpendBucket;
-  sessions: SpanSession[] | null;
+  sessions: SpanSession[];
 }
 
 export interface SpanSession {
@@ -1120,7 +1120,7 @@ export interface SpanSession {
 
 export interface Spend {
   period: "five_minutes" | "quarter_hour" | "hour" | "day" | "month";
-  buckets: SpendBucket[] | null;
+  buckets: SpendBucket[];
 }
 
 export interface SpendBucket {
@@ -1187,7 +1187,7 @@ export interface StageLineageResponse {
 }
 
 export interface StagePositionResponse {
-  chain: string[] | null;
+  chain: string[];
   current: string;
   hop_count: number;
   hop_ceiling: number;
@@ -1218,16 +1218,16 @@ export interface StateResponse {
   version: string;
   started_at: string | null;
   counts: StateCounts;
-  running: RunningEntryResponse[] | null;
-  retrying: RetryEntryResponse[] | null;
-  budget_exhausted: BudgetExhaustedResponse[] | null;
-  parked: ParkedEntryResponse[] | null;
-  pending_reactions: PendingReactionResponse[] | null;
-  between_stages: StageHopResponse[] | null;
-  active: ActiveIssueResponse[] | null;
-  held: HeldIssueResponse[] | null;
-  handoff_holds: HandoffHoldResponse[] | null;
-  attention: AttentionItemResponse[] | null;
+  running: RunningEntryResponse[];
+  retrying: RetryEntryResponse[];
+  budget_exhausted: BudgetExhaustedResponse[];
+  parked: ParkedEntryResponse[];
+  pending_reactions: PendingReactionResponse[];
+  between_stages: StageHopResponse[];
+  active: ActiveIssueResponse[];
+  held: HeldIssueResponse[];
+  handoff_holds: HandoffHoldResponse[];
+  attention: AttentionItemResponse[];
   agent_totals: SnapshotAgentTotals;
   rate_limits: Record<string, AgentUsageWindowsResponse>;
   active_estimated_cost_usd?: number;
@@ -1263,7 +1263,7 @@ export interface Summary {
   cost_lower_bound: boolean;
   agent_priced_usd: number | null;
   unmeasured_cause: string | null;
-  unmeasured_units: string[] | null;
+  unmeasured_units: string[];
 }
 
 export interface TableInForceResponse {

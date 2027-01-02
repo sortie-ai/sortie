@@ -7,6 +7,7 @@
 # Collapsed in GitHub PR diffs, excluded from language stats
 go.sum linguist-generated
 **/testdata/** linguist-generated
+internal/server/testdata/api_descriptions.json -linguist-generated
 internal/agent/clientprotocol/wire_gen.go linguist-generated
 internal/server/ui/dist/** linguist-generated
 internal/pricing/snapshot/** linguist-generated

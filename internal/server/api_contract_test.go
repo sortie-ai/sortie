@@ -182,9 +182,40 @@ var contractEnums = map[reflect.Type]map[string][]string{
 }
 
 var contractNeverNull = map[reflect.Type][]string{
-	reflect.TypeFor[stateResponse](): {"rate_limits"},
-	reflect.TypeFor[usersResponse](): {"users"},
+	reflect.TypeFor[stateResponse]():             {"rate_limits", "active", "attention", "between_stages", "budget_exhausted", "handoff_holds", "held", "parked", "pending_reactions", "retrying", "running"},
+	reflect.TypeFor[runningEntryResponse]():      {"issue_labels"},
+	reflect.TypeFor[stagePositionResponse]():     {"chain"},
+	reflect.TypeFor[agentUsageWindowsResponse](): {"windows"},
+	reflect.TypeFor[runsResponse]():              {"runs"},
+	reflect.TypeFor[runResponse]():               {"model_usage", "unmeasured_units"},
+	reflect.TypeFor[runEventsResponse]():         {"events"},
+	reflect.TypeFor[issueGroupsResponse]():       {"groups"},
+	reflect.TypeFor[issueGroupResponse]():        {"runs"},
+	reflect.TypeFor[lastStageResponse]():         {"chain"},
+	reflect.TypeFor[handoffChecksResponse]():     {"checks"},
+	reflect.TypeFor[pricesResponse]():            {"models"},
+	reflect.TypeFor[modelPriceResponse]():        {"unrated_classes"},
+	reflect.TypeFor[refreshResponse]():           {"operations"},
+	reflect.TypeFor[readyResponse]():             {"checks"},
 
+	reflect.TypeFor[orchestrator.ShapeTracker]():   {"active_states", "terminal_states"},
+	reflect.TypeFor[orchestrator.ShapeAgent]():     {"max_concurrent_agents_by_state"},
+	reflect.TypeFor[orchestrator.ShapeWorker]():    {"ssh_hosts"},
+	reflect.TypeFor[orchestrator.ShapeDispatch]():  {"chains", "rules"},
+	reflect.TypeFor[orchestrator.ShapeBotReview](): {"bot_usernames"},
+
+	reflect.TypeFor[runstats.Report]():          {"by_adapter", "by_chain", "by_model", "by_origin", "by_provenance", "by_rule", "by_status", "by_template", "by_trigger", "chain_funnels", "warnings"},
+	reflect.TypeFor[runstats.Summary]():         {"unmeasured_units"},
+	reflect.TypeFor[runstats.Group]():           {"unmeasured_units"},
+	reflect.TypeFor[runstats.ChainGroup]():      {"stages", "unmeasured_units"},
+	reflect.TypeFor[runstats.Funnel]():          {"stages"},
+	reflect.TypeFor[runstats.FunnelStage]():     {"no_hop_reasons"},
+	reflect.TypeFor[runstats.SelfReview]():      {"by_final_verdict"},
+	reflect.TypeFor[runstats.SkillCallReport](): {"by_skill"},
+	reflect.TypeFor[runstats.Spend]():           {"buckets"},
+	reflect.TypeFor[runstats.SpanReport]():      {"sessions"},
+
+	reflect.TypeFor[usersResponse]():           {"users"},
 	reflect.TypeFor[serviceAccountsResponse](): {"service_accounts"},
 	reflect.TypeFor[apiTokensResponse]():       {"tokens"},
 	reflect.TypeFor[exposureResponse]():        {"unlisted_hosts"},
@@ -597,33 +628,103 @@ func absentFrom(names, others []string) []string {
 	return absent
 }
 
+const (
+	textsFile     = "testdata/api_descriptions.json"
+	textSeparator = " > "
+)
+
+type apiTexts struct {
+	texts  map[string]string // keyed by the path of the text in textsFile
+	used   map[string]bool
+	faults []string
+}
+
+func newAPITexts(file []byte) (*apiTexts, error) {
+	var tree map[string]any
+	if err := json.Unmarshal(file, &tree); err != nil {
+		return nil, err
+	}
+	d := &apiTexts{texts: map[string]string{}, used: map[string]bool{}}
+	return d, d.add("", tree)
+}
+
+func (d *apiTexts) add(prefix string, group map[string]any) error {
+	for name, value := range group {
+		switch v := value.(type) {
+		case string:
+			d.texts[prefix+name] = v
+		case map[string]any:
+			if err := d.add(prefix+name+textSeparator, v); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("%s%s is neither a text nor a group of texts", prefix, name)
+		}
+	}
+	return nil
+}
+
+func (d *apiTexts) text(path ...string) string {
+	at := strings.Join(path, textSeparator)
+	d.used[at] = true
+	if d.texts[at] == "" {
+		d.faults = append(d.faults, at+": no text")
+	}
+	return d.texts[at]
+}
+
+func (d *apiTexts) member(schema, name string) string {
+	own := []string{"schemas", schema, "members", name}
+	_, hasOwn := d.texts[strings.Join(own, textSeparator)]
+	if _, shared := d.texts["shared"+textSeparator+name]; shared && !hasOwn {
+		return d.text("shared", name)
+	}
+	return d.text(own...)
+}
+
+// report is complete only once the whole document has been built.
+func (d *apiTexts) report() []string {
+	faults := slices.Clone(d.faults)
+	for at := range d.texts {
+		if !d.used[at] {
+			faults = append(faults, at+": nothing in the API has this text")
+		}
+	}
+	slices.Sort(faults)
+	return slices.Compact(faults)
+}
+
 var pathParamPattern = regexp.MustCompile(`\{([^}]+)\}`)
 
-func (c *contract) schemas() map[string]any {
+func (c *contract) schemas(d *apiTexts) map[string]any {
 	schemas := map[string]any{}
 	for name, members := range c.members {
 		properties, required := map[string]any{}, []string{}
 		for _, m := range members {
-			properties[m.name] = m.node.schema
+			property := maps.Clone(m.node.schema)
+			property["description"] = d.member(name, m.name)
 			if slices.Contains(contractDeprecated[c.goTypes[name]], m.name) {
-				marked := maps.Clone(m.node.schema)
-				marked["deprecated"] = true
-				properties[m.name] = marked
+				property["deprecated"] = true
 			}
+			properties[m.name] = property
 			if !m.optional {
 				required = append(required, m.name)
 			}
 		}
-		schemas[name] = map[string]any{"type": "object", "properties": properties, "required": required}
+		schemas[name] = map[string]any{"type": "object", "description": d.text("schemas", name, "description"), "properties": properties, "required": required}
 	}
 	return schemas
 }
 
-func operationParameters(route apiRoute, path string) ([]any, error) {
+func operationParameters(route apiRoute, path string, d *apiTexts) ([]any, error) {
+	describe := func(name string) string {
+		return d.text("parameters", route.method+" "+path, name)
+	}
 	var parameters []any
 	for _, match := range pathParamPattern.FindAllStringSubmatch(path, -1) {
 		parameters = append(parameters, map[string]any{
 			"name": match[1], "in": "path", "required": true, "schema": map[string]any{"type": "string"},
+			"description": describe(match[1]),
 		})
 	}
 	for _, location := range []struct {
@@ -635,12 +736,9 @@ func operationParameters(route apiRoute, path string) ([]any, error) {
 			if !ok {
 				return nil, fmt.Errorf("%s has %s parameter %q without a params entry", route.pattern, location.in, name)
 			}
-			parameter := map[string]any{"name": name, "in": location.in, "schema": param.schema}
+			parameter := map[string]any{"name": name, "in": location.in, "schema": param.schema, "description": describe(name)}
 			if param.required {
 				parameter["required"] = true
-			}
-			if param.description != "" {
-				parameter["description"] = param.description
 			}
 			if param.deprecated {
 				parameter["deprecated"] = true
@@ -651,7 +749,7 @@ func operationParameters(route apiRoute, path string) ([]any, error) {
 	return parameters, nil
 }
 
-func (c *contract) content(response apiResponse) (map[string]any, error) {
+func (c *contract) content(response apiResponse, d *apiTexts) (map[string]any, error) {
 	if response.body == nil && response.events == nil {
 		return nil, nil
 	}
@@ -672,18 +770,23 @@ func (c *contract) content(response apiResponse) (map[string]any, error) {
 		// The compatibility check pairs alternatives across versions by title;
 		// untitled ones that change in the same release read as removals.
 		alternatives[i] = map[string]any{
-			"title": event.name,
+			"title":       event.name,
+			"description": d.text("stream_events", event.name),
 			"properties": map[string]any{
 				"event": map[string]any{"const": event.name},
 				"data":  map[string]any{"contentMediaType": "application/json", "contentSchema": data},
 			},
 		}
 	}
-	text := map[string]any{"type": "string"}
+	members := []string{"id", "event", "data"}
+	frame := map[string]any{}
+	for _, name := range members {
+		frame[name] = map[string]any{"type": "string", "description": d.text("stream_frame", name)}
+	}
 	return map[string]any{"text/event-stream": map[string]any{"itemSchema": map[string]any{
 		"type":       "object",
-		"required":   []string{"id", "event", "data"},
-		"properties": map[string]any{"id": text, "event": text, "data": text},
+		"required":   members,
+		"properties": frame,
 		"oneOf":      alternatives,
 	}}}, nil
 }
@@ -712,7 +815,7 @@ func (c *contract) checkDeprecated() error {
 	return nil
 }
 
-func (c *contract) openAPI(routes []apiRoute, access map[string]auth.Access) ([]byte, error) {
+func (c *contract) openAPI(routes []apiRoute, access map[string]auth.Access, d *apiTexts) ([]byte, error) {
 	if err := c.checkDeprecated(); err != nil {
 		return nil, err
 	}
@@ -722,7 +825,7 @@ func (c *contract) openAPI(routes []apiRoute, access map[string]auth.Access) ([]
 		if route.summary == "" || route.description == "" || !slices.Contains(apiTags, route.tag) {
 			return nil, fmt.Errorf("%s: a route needs a summary, a description and a tag from apiTags", route.pattern)
 		}
-		parameters, err := operationParameters(route, path)
+		parameters, err := operationParameters(route, path, d)
 		if err != nil {
 			return nil, err
 		}
@@ -732,7 +835,7 @@ func (c *contract) openAPI(routes []apiRoute, access map[string]auth.Access) ([]
 		}
 		responses := map[string]any{}
 		for _, response := range answers {
-			content, err := c.content(response)
+			content, err := c.content(response, d)
 			if err != nil {
 				return nil, fmt.Errorf("%s response %d: %w", route.pattern, response.status, err)
 			}
@@ -753,7 +856,7 @@ func (c *contract) openAPI(routes []apiRoute, access map[string]auth.Access) ([]
 			Deprecated: route.deprecated, StabilityLevel: stability,
 		}
 		if route.requestBody != nil {
-			content, err := c.content(apiResponse{body: route.requestBody})
+			content, err := c.content(apiResponse{body: route.requestBody}, d)
 			if err != nil {
 				return nil, fmt.Errorf("%s request body: %w", route.pattern, err)
 			}
@@ -798,7 +901,7 @@ func (c *contract) openAPI(routes []apiRoute, access map[string]auth.Access) ([]
 		},
 		Paths: paths,
 		Components: map[string]any{
-			"schemas": c.schemas(),
+			"schemas": c.schemas(d),
 			"securitySchemes": map[string]any{
 				"bearerAuth": map[string]any{"type": "http", "scheme": "bearer", "description": "An API token."},
 				"sessionCookie": map[string]any{
@@ -837,12 +940,26 @@ func TestAPIContract(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newContract: %v", err)
 	}
-	document, err := c.openAPI(apiRoutes, access)
+	file, err := os.ReadFile(textsFile)
+	if err != nil {
+		t.Fatalf("ReadFile(%q): %v", textsFile, err)
+	}
+	d, err := newAPITexts(file)
+	if err != nil {
+		t.Fatalf("newAPITexts(%q): %v", textsFile, err)
+	}
+	document, err := c.openAPI(apiRoutes, access, d)
 	if err != nil {
 		t.Fatalf("openAPI: %v", err)
 	}
 
-	files := map[string][]byte{"../../web/src/api/types.gen.ts": c.typescript(), "../../docs/openapi.json": document}
+	files := map[string][]byte{"../../web/src/api/types.gen.ts": c.typescript()}
+	faults := d.report()
+	if len(faults) == 0 {
+		files["../../docs/openapi.json"] = document
+	} else {
+		t.Errorf("docs/openapi.json is neither written nor compared until %s has these %d faults fixed:\n%s", textsFile, len(faults), strings.Join(faults, "\n"))
+	}
 	for path, want := range files {
 		if *updateContract {
 			if err := os.WriteFile(path, want, 0o644); err != nil {
@@ -916,6 +1033,55 @@ func TestAPICredentialRoutesRefuseInsecureTransport(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestAPIContractDescriptions(t *testing.T) {
+	t.Parallel()
+
+	type describedRun struct {
+		Elapsed int    `json:"elapsed_s,omitempty"`
+		Key     string `json:"issue_id"`
+	}
+	c, err := newContract(reflect.TypeFor[describedRun]())
+	if err != nil {
+		t.Fatalf("newContract: %v", err)
+	}
+	d, err := newAPITexts([]byte(`{
+		"shared": {"issue_id": "Shared ID.", "elapsed_s": "Loses to the member's own text.", "gone": "Stale."},
+		"schemas": {
+			"DescribedRun": {"description": "One run.", "members": {"elapsed_s": "Seconds.", "gone": "Stale."}},
+			"Gone": {"description": "Stale."}
+		},
+		"parameters": {"GET /runs/{id}": {"id": "The run."}}
+	}`))
+	if err != nil {
+		t.Fatalf("newAPITexts: %v", err)
+	}
+	route := apiRoute{method: http.MethodGet, query: []string{"limit"}, params: map[string]apiParam{"limit": textParam}}
+	parameters, err := operationParameters(route, "/runs/{id}", d)
+	if err != nil {
+		t.Fatalf("operationParameters: %v", err)
+	}
+	got, err := json.Marshal([]any{c.schemas(d), parameters})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+
+	for _, want := range []string{"One run.", "Seconds.", "Shared ID.", "The run."} {
+		if !bytes.Contains(got, []byte(`"description":"`+want+`"`)) {
+			t.Errorf("document %s lacks the description %q", got, want)
+		}
+	}
+	want := []string{
+		"parameters > GET /runs/{id} > limit: no text",
+		"schemas > DescribedRun > members > gone: nothing in the API has this text",
+		"schemas > Gone > description: nothing in the API has this text",
+		"shared > elapsed_s: nothing in the API has this text",
+		"shared > gone: nothing in the API has this text",
+	}
+	if faults := d.report(); !slices.Equal(faults, want) {
+		t.Errorf("report() = %q, want %q", faults, want)
 	}
 }
 
