@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/sortie-ai/sortie/internal/storage"
 )
@@ -73,7 +74,7 @@ func listServiceAccountTokens(ctx context.Context, tx *sql.Tx) ([]storage.APITok
 	}
 
 	rows, err := tx.QueryContext(ctx,
-		`SELECT t.id, t.principal_id, t.name, t.prefix, t.token_hash, t.role_cap, t.expires_at, t.last_used_at, t.revoked_at, t.declared
+		`SELECT t.id, t.principal_id, t.name, t.prefix, t.token_hash, t.role_cap, t.created_at, t.expires_at, t.last_used_at, t.revoked_at, t.declared
 		FROM api_tokens t
 		JOIN principals p ON p.id = t.principal_id
 		WHERE p.kind = ?
@@ -86,9 +87,9 @@ func listServiceAccountTokens(ctx context.Context, tx *sql.Tx) ([]storage.APITok
 	tokens := []storage.APIToken{}
 	for rows.Next() {
 		var token storage.APIToken
-		var hash, expiresAt, lastUsedAt, revokedAt string
+		var hash, createdAt, expiresAt, lastUsedAt, revokedAt string
 		if err := rows.Scan(&token.ID, &token.PrincipalID, &token.Name, &token.Prefix, &hash, &token.RoleCap,
-			&expiresAt, &lastUsedAt, &revokedAt, &token.Declared); err != nil {
+			&createdAt, &expiresAt, &lastUsedAt, &revokedAt, &token.Declared); err != nil {
 			return fail(err)
 		}
 		raw, err := hex.DecodeString(hash)
@@ -96,11 +97,12 @@ func listServiceAccountTokens(ctx context.Context, tx *sql.Tx) ([]storage.APITok
 			return fail(fmt.Errorf("token %q: stored hash is malformed", token.ID))
 		}
 		copy(token.Hash[:], raw)
-		var expiresErr, lastUsedErr, revokedErr error
+		var createdErr, expiresErr, lastUsedErr, revokedErr error
+		token.CreatedAt, createdErr = parseIdentityTime(createdAt)
 		token.ExpiresAt, expiresErr = parseIdentityTime(expiresAt)
 		token.LastUsedAt, lastUsedErr = parseIdentityTime(lastUsedAt)
 		token.RevokedAt, revokedErr = parseIdentityTime(revokedAt)
-		if err := errors.Join(expiresErr, lastUsedErr, revokedErr); err != nil {
+		if err := errors.Join(createdErr, expiresErr, lastUsedErr, revokedErr); err != nil {
 			return fail(fmt.Errorf("token %q: %w", token.ID, err))
 		}
 		tokens = append(tokens, token)
@@ -129,7 +131,7 @@ func writeAccessChanges(ctx context.Context, tx *sql.Tx, changes storage.AccessC
 		}
 	}
 	for _, token := range changes.Tokens {
-		if err := saveAPIToken(ctx, tx, token); err != nil {
+		if err := saveAPIToken(ctx, tx, token, changes.Events[0].At); err != nil {
 			return fmt.Errorf("save api token %q: %w", token.ID, err)
 		}
 	}
@@ -168,7 +170,7 @@ func savePrincipal(ctx context.Context, tx *sql.Tx, p storage.Principal) error {
 	return insertPrincipal(ctx, tx, p, nameKey)
 }
 
-func saveAPIToken(ctx context.Context, tx *sql.Tx, token storage.APIToken) error {
+func saveAPIToken(ctx context.Context, tx *sql.Tx, token storage.APIToken, at time.Time) error {
 	found, err := updatedRow(tx.ExecContext(ctx,
 		`UPDATE api_tokens SET principal_id = ?, name = ?, prefix = ?, role_cap = ?, expires_at = ?, revoked_at = ?, declared = ?
 		WHERE id = ?`,
@@ -177,7 +179,7 @@ func saveAPIToken(ctx context.Context, tx *sql.Tx, token storage.APIToken) error
 	if err != nil || found {
 		return err
 	}
-	return insertAPIToken(ctx, tx, token)
+	return insertAPIToken(ctx, tx, token, at)
 }
 
 func updatedRow(result sql.Result, err error) (bool, error) {

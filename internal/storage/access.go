@@ -18,7 +18,7 @@ type AccessChanges struct {
 	Revision   int64         // likewise
 	Principals []Principal   // inserted, or updated in DisabledAt and Declared
 	Bindings   []RoleBinding // as SaveRoleBinding stores one
-	Tokens     []APIToken    // inserted, or updated in everything but Hash and LastUsedAt
+	Tokens     []APIToken    // inserted, or updated in everything but Hash, LastUsedAt, and CreatedAt
 	Events     []AuditEvent
 }
 

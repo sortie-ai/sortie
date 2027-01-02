@@ -386,7 +386,7 @@
           "Personal API tokens"
         ],
         "summary": "List your API tokens",
-        "description": "Returns every personal API token of the signed-in user, revoked and expired ones included, ordered by name without regard to letter case. It never returns a token itself. `role` is the most the token may do, `null` without such a limit. A user with any role or none may call this route with the session cookie, and an API token is refused.",
+        "description": "Returns every personal API token of the signed-in user, revoked and expired ones included, ordered by name without regard to letter case. It never returns a token itself. `role` is the most the token may do, `null` without such a limit. `created_at` is `null` when Sortie has no record of the creation, which can happen for a token from an earlier release. A user with any role or none may call this route with the session cookie, and an API token is refused.",
         "responses": {
           "200": {
             "content": {
@@ -1860,7 +1860,7 @@
           "Service accounts"
         ],
         "summary": "List API tokens",
-        "description": "Returns every token of the account, revoked and expired ones included, ordered by name without regard to letter case. It never returns a token itself. `role` is the most the token may do, `null` without such a limit. `declared` is `true` for a token that an `access` declaration has carried. `{id}` is the `id` of an account from `GET /api/v1/service-accounts`.",
+        "description": "Returns every token of the account, revoked and expired ones included, ordered by name without regard to letter case. It never returns a token itself. `role` is the most the token may do, `null` without such a limit. `created_at` is `null` when Sortie has no record of the creation, which can happen for a token from an earlier release. `declared` is `true` for a token that an `access` declaration has carried. `{id}` is the `id` of an account from `GET /api/v1/service-accounts`.",
         "parameters": [
           {
             "in": "path",
@@ -3303,6 +3303,17 @@
       },
       "ApiTokenResponse": {
         "properties": {
+          "created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "declared": {
             "type": "boolean"
           },
@@ -3365,6 +3376,7 @@
           "id",
           "name",
           "role",
+          "created_at",
           "expires_at",
           "last_used_at",
           "revoked_at",
@@ -5454,6 +5466,17 @@
       },
       "IssuedAPITokenResponse": {
         "properties": {
+          "created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "declared": {
             "type": "boolean"
           },
@@ -5519,6 +5542,7 @@
           "id",
           "name",
           "role",
+          "created_at",
           "expires_at",
           "last_used_at",
           "revoked_at",

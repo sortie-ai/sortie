@@ -2765,7 +2765,7 @@ A command refuses a `--env-file` whose value is empty or names a file that does 
 | `sortie admin service-account create --role ROLE NAME` | Adds a service account. |
 | `sortie admin service-account set-role --role ROLE NAME` | Changes a service account's role. |
 | `sortie admin service-account disable NAME` | Disables a service account and ends its tokens. |
-| `sortie admin token list NAME` | Prints the tokens of the service account in the columns `ID`, `NAME`, `ROLE CAP` (`none` without one), `STATE` (`revoked`, else `expired`, else `active`), `EXPIRES`, and `LAST USED` (`never` without one). |
+| `sortie admin token list NAME` | Prints the tokens of the service account in the columns `ID`, `NAME`, `ROLE CAP` (`none` without one), `STATE` (`revoked`, else `expired`, else `active`), `EXPIRES` and `LAST USED` (`never` without one), and `CREATED` (`unknown` when Sortie has no record of it). |
 | `sortie admin token create --name TOKEN-NAME [--role ROLE] [--expires-at TIME] NAME` | Issues a token and prints it. |
 | `sortie admin token revoke NAME TOKEN-ID` | Revokes a token. |
 | `sortie admin token generate` | Prints a new service account token for a secret that an [`access` block](#declarative-access) names. Takes no argument. |
@@ -5669,7 +5669,7 @@ Lists your [personal API tokens](#personal-api-tokens), revoked and expired ones
 
 ```http
 HTTP/1.1 200 OK
-{"tokens": [{"id": "H5WQ2NCX7KDRB3MZT6JFVAYE4P", "name": "laptop", "role": "viewer", "expires_at": null, "last_used_at": "2026-02-24T20:15:30Z", "revoked_at": null, "declared": false}]}
+{"tokens": [{"id": "H5WQ2NCX7KDRB3MZT6JFVAYE4P", "name": "laptop", "role": "viewer", "created_at": "2026-02-24T19:02:11Z", "expires_at": null, "last_used_at": "2026-02-24T20:15:30Z", "revoked_at": null, "declared": false}]}
 ```
 
 > **Important:** The route requires a session of a signed-in user, with any role or none. An [API token](#service-accounts-and-api-tokens) answers `403` with `session_required`, and a request without a credential answers `401`, also where Sortie serves callers without a credential. See [Authentication](#authentication).
@@ -5688,7 +5688,7 @@ Content-Type: application/json
 
 ```http
 HTTP/1.1 201 Created
-{"id": "H5WQ2NCX7KDRB3MZT6JFVAYE4P", "name": "laptop", "role": "viewer", "expires_at": "2027-06-30T00:00:00Z", "last_used_at": null, "revoked_at": null, "declared": false, "token": "sortie_pat_<48 hexadecimal digits>"}
+{"id": "H5WQ2NCX7KDRB3MZT6JFVAYE4P", "name": "laptop", "role": "viewer", "created_at": "2026-02-24T19:02:11Z", "expires_at": "2027-06-30T00:00:00Z", "last_used_at": null, "revoked_at": null, "declared": false, "token": "sortie_pat_<48 hexadecimal digits>"}
 ```
 
 | Status | Error code | When |
@@ -5863,11 +5863,11 @@ Disables a service account and takes no body. Its tokens end, so the next reques
 
 #### `GET /api/v1/service-accounts/{id}/tokens`
 
-Lists the API tokens of a service account, ordered by name without regard to letter case, then by `id`. Revoked and expired tokens stay in the list, so you can see why a client gets `401` and when a revoked token was last used. `role` is the role cap. `role`, `expires_at`, `last_used_at`, and `revoked_at` are `null` when the token has no cap, has no expiry, has not been used, or is not revoked. Times are in RFC 3339 form in UTC, and an empty list is `[]`. The list never holds a token or its hash. `declared` is `true` for a token that an [`access` block](#declarative-access) manages, also after it ended.
+Lists the API tokens of a service account, ordered by name without regard to letter case, then by `id`. Revoked and expired tokens stay in the list, so you can see why a client gets `401` and when a revoked token was last used. `role` is the role cap. `role`, `expires_at`, `last_used_at`, and `revoked_at` are `null` when the token has no cap, has no expiry, has not been used, or is not revoked. `created_at` is when Sortie stored the token, for a token from an `access` block the start that first applied it. It is `null` when Sortie has no record of that, which can happen for a token from an earlier release. Times are in RFC 3339 form in UTC, and an empty list is `[]`. The list never holds a token or its hash. `declared` is `true` for a token that an [`access` block](#declarative-access) manages, also after it ended.
 
 ```http
 HTTP/1.1 200 OK
-{"tokens": [{"id": "T8BN3KXQW6MRZ2HDJ9FCVA5GPE", "name": "scrape", "role": null, "expires_at": null, "last_used_at": "2026-02-24T20:15:30Z", "revoked_at": null, "declared": false}]}
+{"tokens": [{"id": "T8BN3KXQW6MRZ2HDJ9FCVA5GPE", "name": "scrape", "role": null, "created_at": "2026-02-24T19:02:11Z", "expires_at": null, "last_used_at": "2026-02-24T20:15:30Z", "revoked_at": null, "declared": false}]}
 ```
 
 | Status | Error code | When |
@@ -5889,7 +5889,7 @@ Content-Type: application/json
 
 ```http
 HTTP/1.1 201 Created
-{"id": "T8BN3KXQW6MRZ2HDJ9FCVA5GPE", "name": "scrape", "role": "viewer", "expires_at": "2027-06-30T00:00:00Z", "last_used_at": null, "revoked_at": null, "declared": false, "token": "sortie_sa_<48 hexadecimal digits>"}
+{"id": "T8BN3KXQW6MRZ2HDJ9FCVA5GPE", "name": "scrape", "role": "viewer", "created_at": "2026-02-24T19:02:11Z", "expires_at": "2027-06-30T00:00:00Z", "last_used_at": null, "revoked_at": null, "declared": false, "token": "sortie_sa_<48 hexadecimal digits>"}
 ```
 
 | Status | Error code | When |

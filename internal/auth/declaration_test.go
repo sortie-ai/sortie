@@ -99,7 +99,7 @@ func (f *accessFixture) reconcile(t *testing.T, d *Declaration) string {
 }
 
 type tokenRow struct {
-	id, principalID, account, name, roleCap, expiresAt, lastUsedAt string
+	id, principalID, account, name, roleCap, expiresAt, lastUsedAt, createdAt, issuedAt string
 }
 
 func (f *accessFixture) row(t *testing.T, label string) tokenRow {
@@ -107,9 +107,12 @@ func (f *accessFixture) row(t *testing.T, label string) tokenRow {
 	hash := sha256.Sum256([]byte(f.value(label)))
 	var r tokenRow
 	err := f.db.QueryRowContext(waittest.Context(t), `SELECT t.id, p.id, p.name, t.name, t.role_cap, t.expires_at, t.last_used_at
-		FROM api_tokens t JOIN principals p ON p.id = t.principal_id WHERE t.token_hash = ?`, hex.EncodeToString(hash[:])).
-		Scan(&r.id, &r.principalID, &r.account, &r.name, &r.roleCap, &r.expiresAt, &r.lastUsedAt)
+		, t.created_at, (SELECT at FROM audit_events WHERE action = ? AND object_id = t.id) FROM api_tokens t JOIN principals p ON p.id = t.principal_id WHERE t.token_hash = ?`, issued, hex.EncodeToString(hash[:])).
+		Scan(&r.id, &r.principalID, &r.account, &r.name, &r.roleCap, &r.expiresAt, &r.lastUsedAt, &r.createdAt, &r.issuedAt)
 	must(t, err, "read token row of "+label)
+	if r.createdAt != r.issuedAt {
+		t.Errorf("row(%s) created_at = %q, want %q, the time of its creation event", label, r.createdAt, r.issuedAt)
+	}
 	return r
 }
 

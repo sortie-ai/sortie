@@ -293,6 +293,17 @@ func (f identityFixture) createToken(t *testing.T, session *http.Cookie, path st
 	return issued
 }
 
+func (f identityFixture) sameCreatedAt(t *testing.T, session *http.Cookie, path string, issued issuedAPITokenResponse) {
+	t.Helper()
+	rec := f.call(t, "GET "+path, "", http.StatusOK, "", session)
+	var listed apiTokensResponse
+	identityMust(t, json.Unmarshal(rec.Body.Bytes(), &listed))
+	i := slices.IndexFunc(listed.Tokens, func(token apiTokenResponse) bool { return token.ID == issued.ID })
+	if i < 0 || issued.CreatedAt == nil || listed.Tokens[i].CreatedAt == nil || !issued.CreatedAt.Equal(*listed.Tokens[i].CreatedAt) {
+		t.Errorf("GET %s = %s, want token %q with the non-null created_at of the create answer, %v", path, rec.Body, issued.ID, issued.CreatedAt)
+	}
+}
+
 func TestIdentitySignIn(t *testing.T) {
 	t.Parallel()
 
@@ -586,6 +597,7 @@ func TestIdentityPersonalToken(t *testing.T) {
 		t.Errorf("revoke of another user's token = %q, want the answer for an unknown one %q", got, want)
 	}
 	f.bearer(t, "GET /api/v1/state", issued.Token, http.StatusOK, "")
+	f.sameCreatedAt(t, vic, identityPersonalTokens, issued)
 
 	reset := f.link(t, admin, "id-vic", "reset")
 	vic = identityCookie(t, f.exchange(t, reset, identityPassword, http.StatusNoContent, ""))
@@ -606,6 +618,7 @@ func TestIdentityTokenEnds(t *testing.T) {
 	const state = "GET /api/v1/state"
 
 	f.bearer(t, state, revoked.Token, http.StatusOK, "")
+	f.sameCreatedAt(t, admin, identityTokens(account), revoked)
 	f.call(t, "POST "+identityTokens(account)+"/"+revoked.ID+"/revoke", "", http.StatusNoContent, "", admin)
 	f.bearer(t, state, revoked.Token, http.StatusUnauthorized, "authentication_required")
 

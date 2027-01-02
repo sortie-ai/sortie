@@ -53,6 +53,7 @@ type APIToken struct {
 	ID         string
 	Name       string
 	RoleCap    Role      // zero for no cap
+	CreatedAt  time.Time // zero when it is not known
 	ExpiresAt  time.Time // zero when the token does not expire
 	LastUsedAt time.Time // zero until the first use
 	RevokedAt  time.Time // zero while the token is not revoked
@@ -566,6 +567,7 @@ func (a *Accounts) APITokens(ctx context.Context, owner TokenOwner) ([]APIToken,
 			ID:         t.ID,
 			Name:       t.Name,
 			RoleCap:    roleCap,
+			CreatedAt:  t.CreatedAt,
 			ExpiresAt:  t.ExpiresAt,
 			LastUsedAt: t.LastUsedAt,
 			RevokedAt:  t.RevokedAt,
@@ -592,7 +594,9 @@ func (a *Accounts) IssueAPIToken(ctx context.Context, by Principal, owner TokenO
 		}
 		roleCap = parsed
 	}
-	now := a.now()
+	// The store keeps microseconds, and the answer must equal what a later list
+	// reads back.
+	now := a.now().Truncate(time.Microsecond)
 	var expiresAt time.Time
 	if request.ExpiresAt != nil {
 		expiresAt, err = parseTokenExpiry(*request.ExpiresAt, now)
@@ -631,7 +635,7 @@ func (a *Accounts) IssueAPIToken(ctx context.Context, by Principal, owner TokenO
 	if err != nil {
 		return APIToken{}, "", fmt.Errorf("issue api token: %w", err)
 	}
-	return APIToken{ID: stored.ID, Name: stored.Name, RoleCap: roleCap, ExpiresAt: expiresAt}, plaintext, nil
+	return APIToken{ID: stored.ID, Name: stored.Name, RoleCap: roleCap, CreatedAt: now, ExpiresAt: expiresAt}, plaintext, nil
 }
 
 func parseTokenExpiry(text string, now time.Time) (time.Time, error) {

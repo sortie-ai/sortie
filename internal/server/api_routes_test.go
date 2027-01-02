@@ -337,7 +337,7 @@ var apiRoutes = []apiRoute{
 		pattern:     "/api/v1/auth/tokens",
 		tag:         tagTokens,
 		summary:     "List your API tokens",
-		description: "Returns every personal API token of the signed-in user, revoked and expired ones included, ordered by name without regard to letter case. It never returns a token itself. `role` is the most the token may do, `null` without such a limit. A user with any role or none may call this route with the session cookie, and an API token is refused.",
+		description: "Returns every personal API token of the signed-in user, revoked and expired ones included, ordered by name without regard to letter case. It never returns a token itself. `role` is the most the token may do, `null` without such a limit. `created_at` is `null` when Sortie has no record of the creation, which can happen for a token from an earlier release. A user with any role or none may call this route with the session cookie, and an API token is refused.",
 		method:      http.MethodGet,
 		responses:   jsonResponses(reflect.TypeFor[apiTokensResponse](), http.StatusOK),
 	},
@@ -480,7 +480,7 @@ var apiRoutes = []apiRoute{
 		pattern:     "/api/v1/service-accounts/{id}/tokens",
 		tag:         tagService,
 		summary:     "List API tokens",
-		description: "Returns every token of the account, revoked and expired ones included, ordered by name without regard to letter case. It never returns a token itself. `role` is the most the token may do, `null` without such a limit. `declared` is `true` for a token that an `access` declaration has carried. " + serviceAccountID,
+		description: "Returns every token of the account, revoked and expired ones included, ordered by name without regard to letter case. It never returns a token itself. `role` is the most the token may do, `null` without such a limit. `created_at` is `null` when Sortie has no record of the creation, which can happen for a token from an earlier release. `declared` is `true` for a token that an `access` declaration has carried. " + serviceAccountID,
 		method:      http.MethodGet,
 		responses: slices.Concat(
 			jsonResponses(reflect.TypeFor[apiTokensResponse](), http.StatusOK),

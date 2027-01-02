@@ -1999,7 +1999,7 @@ API design notes:
 
 - `GET /api/v1/service-accounts/{id}/tokens`
   - Requires `admin`. Answers `200` with every API token of the service account, revoked and expired ones included, in name order without regard to letter case, then by `id`.
-  - The shape is `{"tokens": [{"id": "...", "name": "...", "role": null, "expires_at": null, "last_used_at": null, "revoked_at": null, "declared": false}]}`, and `tokens` is `[]` when there is none. `role` is the role cap, `null` without one. `expires_at` is `null` for an API token without an expiry, `last_used_at` until the first use, and `revoked_at` while the API token is not revoked. `declared` is always present and is `true` for an API token that an `access` declaration has declared (Section 15.8), also after the API token ended. The answer holds no plaintext and no hash.
+  - The shape is `{"tokens": [{"id": "...", "name": "...", "role": null, "created_at": "...", "expires_at": null, "last_used_at": null, "revoked_at": null, "declared": false}]}`, and `tokens` is `[]` when there is none. `role` is the role cap, `null` without one. `created_at` is when the API token was created, and `null` when Sortie has no record of that (Section 19.2). `expires_at` is `null` for an API token without an expiry, `last_used_at` until the first use, and `revoked_at` while the API token is not revoked. `declared` is always present and is `true` for an API token that an `access` declaration has declared (Section 15.8), also after the API token ended. The answer holds no plaintext and no hash.
   - `404` `service_account_not_found` answers as on the role route.
 
 - `POST /api/v1/service-accounts/{id}/tokens`

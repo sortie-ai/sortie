@@ -57,6 +57,7 @@ export interface ApiTokenResponse {
   id: string;
   name: string;
   role: "viewer" | "operator" | "admin" | null;
+  created_at: string | null;
   expires_at: string | null;
   last_used_at: string | null;
   revoked_at: string | null;
@@ -487,6 +488,7 @@ export interface IssuedAPITokenResponse {
   id: string;
   name: string;
   role: "viewer" | "operator" | "admin" | null;
+  created_at: string | null;
   expires_at: string | null;
   last_used_at: string | null;
   revoked_at: string | null;
