@@ -8,6 +8,7 @@ func TestIssueSearchMatches(t *testing.T) {
 	ticket := IssueSearchText{Identifier: "BP-163", Title: "Pager fires twice"}
 	forge := IssueSearchText{Identifier: "12", DisplayIdentifier: "sortie-ai/sortie#12", Title: "Pager fires twice"}
 	cyrillic := IssueSearchText{Identifier: "BP-7", Title: "Ошибка входа"}
+	greek := IssueSearchText{Identifier: "BP-8", Title: "ΚΟΣΜΟΣ"}
 	tests := []struct {
 		name    string
 		run     IssueSearchText
@@ -18,6 +19,8 @@ func TestIssueSearchMatches(t *testing.T) {
 		{name: "letters apart in a title", run: ticket, q: "pgr", want: true},
 		{name: "one word in the title and one in the key", run: ticket, q: "pager bp", want: true},
 		{name: "non-ASCII letters in the other case", run: cyrillic, q: "ОШБ", want: true},
+		{name: "q with the other small form of a letter", run: greek, q: "κοσμος", want: true},
+		{name: "text with the other small form of a letter", run: greek, text: "κοσμος", want: true},
 		{name: "letters of the repository name alone", run: forge, q: "sort"},
 		{name: "number sign and number", run: forge, q: "#12", want: true},
 		{name: "repository name running into the key", run: forge, q: "sortie-ai/sortie#12", want: true},

@@ -16,7 +16,7 @@ type IssueSearch struct {
 
 // ParseIssueSearch takes the words of q and the whole of text and returns the search for both in any letter case.
 func ParseIssueSearch(q, text string) IssueSearch {
-	return IssueSearch{words: strings.Fields(strings.ToLower(q)), text: strings.ToLower(text)}
+	return IssueSearch{words: strings.Fields(foldCase(q)), text: foldCase(text)}
 }
 
 // IsZero reports whether s, having neither a word nor a text, matches every run.
@@ -26,9 +26,9 @@ func (s IssueSearch) IsZero() bool {
 
 // Matches reports whether run, taken alone, holds every word of s and contains its text.
 func (s IssueSearch) Matches(run IssueSearchText) bool {
-	identifier := strings.ToLower(run.Identifier)
-	display := strings.ToLower(run.DisplayIdentifier)
-	title := strings.ToLower(run.Title)
+	identifier := foldCase(run.Identifier)
+	display := foldCase(run.DisplayIdentifier)
+	title := foldCase(run.Title)
 	if !strings.Contains(title, s.text) && !strings.Contains(identifier, s.text) && !strings.Contains(display, s.text) {
 		return false
 	}
@@ -45,6 +45,12 @@ func (s IssueSearch) Matches(run IssueSearchText) bool {
 		}
 	}
 	return true
+}
+
+// foldCase goes through upper case because some letters, such as the Greek
+// sigma, have two lower-case forms and only one upper-case form.
+func foldCase(s string) string {
+	return strings.ToLower(strings.ToUpper(s))
 }
 
 // holdsInOrder reports whether the letters of word stand in text in this order,
