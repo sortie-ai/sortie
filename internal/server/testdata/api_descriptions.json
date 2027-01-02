@@ -21,11 +21,11 @@
       "cursor": "The `next_cursor` of the whole page before, not that of one group, sent back unchanged with the same filters. Without it, the first page is returned.",
       "issue": "Selects the issues with a run whose `issue_identifier` or `display_identifier` is exactly this key.",
       "limit": "Most issues in one page, 20 by default.",
-      "q": "Selects the issues with a run that holds every word of this text in its `issue_title`, `issue_identifier` or `display_identifier`. A run holds a word when its letters stand in one of the three in this order, with or without others between them. Letter case does not count. In a `display_identifier` such as `owner/repo#12`, letters that stand only in front of the `issue_identifier` do not count.",
+      "q": "Selects the issues with a run that holds every word of this text in its `issue_title`, `issue_identifier` or `display_identifier`. A run holds a word when its letters stand in one of the three in this order, with or without others between them. Letter case does not count. In a `display_identifier` such as `owner/repo#12`, letters that stand only in front of the `issue_identifier` do not count. At most 256 characters.",
       "rule": "Selects the runs whose `rule_name` is exactly this name. `<none>` selects the runs without a `rule_name`. Issues without a selected run are left out.",
       "stage": "Selects the runs whose `stage_target` is exactly this rule name, whether or not the move to that stage succeeded. Issues without a selected run are left out.",
       "status": "Selects the runs with exactly this `status`, which is the status of a run and not of its issue. Issues without a selected run are left out.",
-      "text": "Selects the issues with a run whose `issue_title`, `issue_identifier` or `display_identifier` contains this text as a whole. Letter case does not count."
+      "text": "Selects the issues with a run whose `issue_title`, `issue_identifier` or `display_identifier` contains this text as a whole. Letter case does not count. At most 256 characters."
     },
     "GET /api/v1/runs/{dispatch_id}/events": {
       "dispatch_id": "The `dispatch_id` of a running session or of a run in run history."

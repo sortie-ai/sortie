@@ -1323,7 +1323,7 @@
             }
           },
           {
-            "description": "Selects the issues with a run that holds every word of this text in its `issue_title`, `issue_identifier` or `display_identifier`. A run holds a word when its letters stand in one of the three in this order, with or without others between them. Letter case does not count. In a `display_identifier` such as `owner/repo#12`, letters that stand only in front of the `issue_identifier` do not count.",
+            "description": "Selects the issues with a run that holds every word of this text in its `issue_title`, `issue_identifier` or `display_identifier`. A run holds a word when its letters stand in one of the three in this order, with or without others between them. Letter case does not count. In a `display_identifier` such as `owner/repo#12`, letters that stand only in front of the `issue_identifier` do not count. At most 256 characters.",
             "in": "query",
             "name": "q",
             "schema": {
@@ -1331,7 +1331,7 @@
             }
           },
           {
-            "description": "Selects the issues with a run whose `issue_title`, `issue_identifier` or `display_identifier` contains this text as a whole. Letter case does not count.",
+            "description": "Selects the issues with a run whose `issue_title`, `issue_identifier` or `display_identifier` contains this text as a whole. Letter case does not count. At most 256 characters.",
             "in": "query",
             "name": "text",
             "schema": {
