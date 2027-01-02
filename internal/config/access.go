@@ -5,6 +5,7 @@ import (
 	"os"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/sortie-ai/sortie/internal/maputil"
 )
@@ -12,7 +13,8 @@ import (
 // checkAccessVariables reports a variable that a secret of the access block
 // shares with a setting. A start removes such a variable from the environment,
 // so the next reload would lose the setting. It must run before the environment
-// overrides, whose errors quote the value they read.
+// overrides, whose errors quote the value they read. Names compare without
+// regard to letter case, because Windows does not tell them apart.
 func checkAccessVariables(raw map[string]any) *ConfigError {
 	names := make(map[string]string)
 	collectSecretVariables("access", raw["access"], names)
@@ -46,14 +48,14 @@ func suppliesSetting(name string) bool {
 }
 
 // collectSecretVariables adds each variable that a secret under v names, with
-// the key path of that secret, to names.
+// the key path of that secret, to names. Each name is in upper case.
 func collectSecretVariables(path string, v any, names map[string]string) {
 	switch typed := v.(type) {
 	case map[string]any:
 		for key, child := range typed {
 			if text, ok := child.(string); ok && key == "secret" {
 				os.Expand(text, func(name string) string {
-					names[name] = path + ".secret"
+					names[strings.ToUpper(name)] = path + ".secret"
 					return ""
 				})
 				continue
@@ -72,7 +74,7 @@ func findVariableReference(path string, v any, names map[string]string) *ConfigE
 	case string:
 		var found string
 		os.Expand(typed, func(name string) string {
-			if found == "" && names[name] != "" {
+			if found == "" && names[strings.ToUpper(name)] != "" {
 				found = name
 			}
 			return ""

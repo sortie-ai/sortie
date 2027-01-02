@@ -82,6 +82,10 @@ func wellFormedAPIToken(value string) bool {
 	if !ok || len(value) != len(lead)+2*tokenRandomBytes+tokenChecksumDigits {
 		return false
 	}
+	notHex := func(r rune) bool { return !strings.ContainsRune("0123456789abcdef", r) }
+	if strings.ContainsFunc(value[len(lead):], notHex) {
+		return false
+	}
 	body := value[:len(value)-tokenChecksumDigits]
 	return value[len(body):] == tokenChecksum(body)
 }

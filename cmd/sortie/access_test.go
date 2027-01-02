@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"hash/crc32"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -102,8 +104,9 @@ func TestAccessDeclarationShape(t *testing.T) {
 		{name: "empty secret_file", old: "secret: $CI_TOKEN", new: `secret_file: ""`, wantField: token + ".secret_file"},
 		{name: "variable in secret_file", old: "secret: $CI_TOKEN", new: "secret_file: $HOME/token", wantField: token + ".secret_file"},
 		{name: "variable shared with tracker.api_key", rest: "tracker: {api_key: $CI_TOKEN}", wantField: "tracker.api_key"},
-		{name: "variable that overrides a setting", old: "$CI_TOKEN", new: "$SORTIE_TRACKER_API_KEY", wantField: token + ".secret"},
-		{name: "variable of the setup token", old: "$CI_TOKEN", new: "$SORTIE_SETUP_TOKEN", wantField: token + ".secret"},
+		{name: "shared variable in another letter case", rest: "workspace: {root: $ci_token}", wantField: "workspace.root"},
+		{name: "variable that overrides a setting", old: "$CI_TOKEN", new: "$Sortie_Tracker_Api_Key", wantField: token + ".secret"},
+		{name: "variable of the setup token", old: "$CI_TOKEN", new: "$Sortie_Setup_Token", wantField: token + ".secret"},
 	}
 
 	for _, tt := range tests {
@@ -143,6 +146,8 @@ func TestAccessDeclarationShape(t *testing.T) {
 
 func TestAccessSecretEndsStart(t *testing.T) {
 	value := generatedToken(t)
+	letters := auth.APITokenPrefix + "_" + strings.Repeat("g", 40)
+	lettersToken := fmt.Sprintf("%s%08x", letters, crc32.ChecksumIEEE([]byte(letters)))
 	const fromFile = "{name: main, secret_file: ci-token}"
 	tests := []struct {
 		name      string
@@ -157,6 +162,7 @@ func TestAccessSecretEndsStart(t *testing.T) {
 		{name: "missing file", tokens: fromFile, wantFile: true},
 		// Nothing registers a file content for masking, so a fault that quotes it shows it.
 		{name: "value of another form", tokens: fromFile, file: tokenBody(value), wantFile: true},
+		{name: "value of other characters with a right checksum", tokens: fromFile, file: lettersToken, wantFile: true},
 		{
 			name:      "one value in two entries",
 			tokens:    "{name: main, secret: $SORTIE_CI_TOKEN}, {name: next, secret: $SORTIE_CI_NEXT}",
