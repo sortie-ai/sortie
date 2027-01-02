@@ -13,6 +13,7 @@ const CHORD_WINDOW_MS = 1_200;
 const CHORD_LEADER = "g";
 const NATIVE_ACTIVATION = "a, button, summary, [role='button']";
 const ACTIVATION_KEYS = new Set(["enter", " "]);
+const HOLDS_KEYS = "[role='menu'], [data-task-dialog]";
 
 export function modifierLabel(): string {
   return /Mac|iPhone|iPad|iPod/.test(navigator.platform) ? "⌘" : "Ctrl";
@@ -43,7 +44,7 @@ function matches(binding: Binding, event: KeyboardEvent, key: string): boolean {
   return binding.mod === true ? event.ctrlKey || event.metaKey : true;
 }
 
-/** Keys are ignored in inputs, textareas, and editable elements, and while Ctrl, Meta, or Alt is held, except for `mod` bindings. */
+/** Keys are ignored in inputs, textareas, and editable elements, and while Ctrl, Meta, or Alt is held, except for `mod` bindings. While a menu or a task dialog is open no binding runs. */
 export function useShortcuts(bindings: Binding[]): void {
   const latest = useRef(bindings);
   const chordAt = useRef<number | null>(null);
@@ -54,11 +55,21 @@ export function useShortcuts(bindings: Binding[]): void {
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      const key = event.key.toLowerCase();
+      const mod = event.ctrlKey || event.metaKey;
+      // A popup that this very key closes stays in the document until its exit frame, so the key
+      // is held back here too.
+      if (document.querySelector(HOLDS_KEYS) !== null) {
+        chordAt.current = null;
+        if (mod && key === "k") {
+          // Left alone, the browser would take the focus to its search field.
+          event.preventDefault();
+        }
+        return;
+      }
       if (event.defaultPrevented) {
         return;
       }
-      const key = event.key.toLowerCase();
-      const mod = event.ctrlKey || event.metaKey;
       const paletteKey = latest.current.find((b) => b.mod === true && matches(b, event, key));
       if (paletteKey !== undefined) {
         event.preventDefault();

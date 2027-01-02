@@ -216,6 +216,7 @@ func TestIdentityLastAdministratorCannotBeRemoved(t *testing.T) {
 	if err := bind("c-id", storage.RoleAdmin); err != nil {
 		t.Fatalf("SaveRoleBinding(c-id, admin) = %v, want nil", err)
 	}
+	givePassword(t, s, "c-id", argonHash("carol"))
 	ids := []string{"a-id", "c-id"}
 	errs := callTogether(t, len(ids), func(i int) error { return disable(ids[i]) })
 
@@ -229,6 +230,81 @@ func TestIdentityLastAdministratorCannotBeRemoved(t *testing.T) {
 			t.Errorf("GetPrincipal(%q) disabled = %t, want %t", id, disabled, i == winner)
 		}
 	}
+}
+
+func TestIdentityLastAdministratorWithPasswordNeedsASuccessor(t *testing.T) {
+	t.Parallel()
+
+	open := func(t *testing.T) *Store {
+		t.Helper()
+		ctx := waittest.Context(t)
+		s := mustOpenStore(t)
+		host := storage.Attribution{Actor: storage.HostPrincipalID}
+		createFirstAdministrator(t, s, "a-id", "alice")
+		createUser(t, s, "i-id", "ivan")
+		for _, id := range []string{"h-id", "d-id"} {
+			account := storage.Principal{ID: id, Kind: storage.PrincipalService, Name: id, Declared: id == "d-id"}
+			if err := s.CreatePrincipal(ctx, account, "", nil, identityEpoch, host); err != nil {
+				t.Fatalf("CreatePrincipal(%q) = %v, want nil", id, err)
+			}
+		}
+		for _, id := range []string{"i-id", "h-id", "d-id"} {
+			b := storage.RoleBinding{PrincipalID: id, ScopeID: storage.RootScopeID, Role: storage.RoleAdmin, Declared: id == "d-id"}
+			if err := s.SaveRoleBinding(ctx, b, identityEpoch, host); err != nil {
+				t.Fatalf("SaveRoleBinding(%q, admin) = %v, want nil", id, err)
+			}
+		}
+		return s
+	}
+
+	removals := []struct {
+		name   string
+		remove func(t *testing.T, s *Store, by storage.Attribution) error
+	}{
+		{"demote", func(t *testing.T, s *Store, by storage.Attribution) error {
+			b := storage.RoleBinding{PrincipalID: "a-id", ScopeID: storage.RootScopeID, Role: storage.RoleOperator}
+			return s.SaveRoleBinding(waittest.Context(t), b, identityEpoch, by)
+		}},
+		{"delete binding", func(t *testing.T, s *Store, by storage.Attribution) error {
+			return s.DeleteRoleBinding(waittest.Context(t), "a-id", storage.RootScopeID, identityEpoch, by)
+		}},
+		{"disable", func(t *testing.T, s *Store, by storage.Attribution) error {
+			return s.DisablePrincipal(waittest.Context(t), "a-id", identityEpoch, by)
+		}},
+	}
+	for _, tt := range removals {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := open(t)
+			for _, actor := range []string{"a-id", "h-id", storage.HostPrincipalID} {
+				err := tt.remove(t, s, storage.Attribution{Actor: actor})
+				if !errors.Is(err, storage.ErrLastPasswordAdministrator) {
+					t.Errorf("%s of a-id by %q = %v, want %v", tt.name, actor, err, storage.ErrLastPasswordAdministrator)
+				}
+			}
+			if err := tt.remove(t, s, storage.Attribution{Actor: "d-id"}); err != nil {
+				t.Errorf("%s of a-id by the declared %q = %v, want nil", tt.name, "d-id", err)
+			}
+		})
+	}
+
+	t.Run("two with a password disable each other", func(t *testing.T) {
+		t.Parallel()
+
+		ctx := waittest.Context(t)
+		s := open(t)
+		givePassword(t, s, "i-id", argonHash("ivan"))
+		ids := []string{"a-id", "i-id"}
+		errs := callTogether(t, len(ids), func(i int) error {
+			return s.DisablePrincipal(ctx, ids[i], identityEpoch, storage.Attribution{Actor: ids[1-i]})
+		})
+
+		kept := ids[1-assertOneWinner(t, "DisablePrincipal", errs, storage.ErrLastPasswordAdministrator)]
+		if p, found, err := s.GetPrincipal(ctx, kept); err != nil || !found || !p.DisabledAt.IsZero() {
+			t.Errorf("GetPrincipal(%q) = %+v, %t, %v, want it enabled", kept, p, found, err)
+		}
+	})
 }
 
 func TestIdentityLinkWorksOnce(t *testing.T) {

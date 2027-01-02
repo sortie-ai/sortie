@@ -1523,7 +1523,7 @@
           "Service accounts"
         ],
         "summary": "List service accounts",
-        "description": "Returns every service account, disabled ones included, ordered by name without regard to letter case. `role` is `null` for an account that holds none. `last_used_at` is the latest use of any of its tokens, and `null` until the first use. `declared` is `true` for an account that an `access` declaration in the configuration has named, also after the declaration dropped it.",
+        "description": "Returns every service account, disabled ones included, ordered by name without regard to letter case. `role` is `null` for an account that holds none. `last_used_at` is the latest use of any of its tokens, and `null` until the first use. `active_token_count`, `next_token_expires_at`, and `last_token_expired_at` tell how many of its tokens work and when they expire or expired. `declared` is `true` for an account that an `access` declaration in the configuration has named, also after the declaration dropped it.",
         "responses": {
           "200": {
             "content": {
@@ -2437,7 +2437,7 @@
           "Users"
         ],
         "summary": "List users",
-        "description": "Returns every user, disabled ones included, ordered by name without regard to letter case. `role` is `null` for a user who holds none.",
+        "description": "Returns every user, disabled ones included, ordered by name without regard to letter case. `role` is `null` for a user who holds none, and `joined` is false for one who has not had a way to sign in yet.",
         "responses": {
           "200": {
             "content": {
@@ -2603,7 +2603,7 @@
           "Users"
         ],
         "summary": "Disable a user",
-        "description": "Disables the user for good and ends the user's sessions, links, and personal API tokens. Disabling a disabled user changes nothing. `409` means that the user is the only administrator.",
+        "description": "Disables the user for good and ends the user's sessions, links, and personal API tokens. Disabling a disabled user changes nothing. `409` means that the user is the only administrator, or the only one with a password.",
         "parameters": [
           {
             "description": "The `id` of a user from `GET /api/v1/users`.",
@@ -2866,7 +2866,7 @@
           "Users"
         ],
         "summary": "Change a user's role",
-        "description": "Gives the user the role named in `role`, which applies from the user's next request. `409` means that the user is disabled, that the change would leave no administrator, or that `role` is `admin` while no administrator exists yet.",
+        "description": "Gives the user the role named in `role`, which applies from the user's next request. `409` means that the user is disabled, that the change would leave no administrator, or none with a password, or that `role` is `admin` while no administrator exists yet.",
         "parameters": [
           {
             "description": "The `id` of a user from `GET /api/v1/users`.",
@@ -8369,6 +8369,10 @@
       "ServiceAccountResponse": {
         "description": "An account for a program, which calls the API with tokens and has no password.",
         "properties": {
+          "active_token_count": {
+            "description": "Number of tokens of the account that work at the moment of the answer, so neither revoked nor expired.",
+            "type": "integer"
+          },
           "declared": {
             "description": "True once an `access` declaration in the configuration has named the account, also after the declaration dropped it.",
             "type": "boolean"
@@ -8380,6 +8384,18 @@
           "id": {
             "description": "Identifies the account in the paths under `/api/v1/service-accounts/{id}/`. It never changes.",
             "type": "string"
+          },
+          "last_token_expired_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Latest expiry among the tokens that have expired and were not revoked, in UTC; null when there is none."
           },
           "last_used_at": {
             "anyOf": [
@@ -8396,6 +8412,18 @@
           "name": {
             "description": "Unique among service accounts without regard to letter case. A user can have the same name.",
             "type": "string"
+          },
+          "next_token_expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Earliest expiry among the tokens that work at the moment of the answer, in UTC; null when none of them expires and when no token works."
           },
           "role": {
             "anyOf": [
@@ -8420,7 +8448,10 @@
           "role",
           "disabled",
           "declared",
-          "last_used_at"
+          "last_used_at",
+          "active_token_count",
+          "next_token_expires_at",
+          "last_token_expired_at"
         ],
         "type": "object"
       },
@@ -10753,6 +10784,10 @@
             "description": "Identifies the user in the paths under `/api/v1/users/{id}/`. It never changes.",
             "type": "string"
           },
+          "joined": {
+            "description": "True once the user has had a way to sign in, also after the user is disabled. False while the user was only created and has neither signed in nor used a link.",
+            "type": "boolean"
+          },
           "name": {
             "description": "The user signs in with this name, shown in the letter case given when the user was created.",
             "type": "string"
@@ -10778,7 +10813,8 @@
           "id",
           "name",
           "role",
-          "disabled"
+          "disabled",
+          "joined"
         ],
         "type": "object"
       },

@@ -35,17 +35,21 @@ type User struct {
 	Name     string
 	Role     Role // zero when the user holds none
 	Disabled bool
+	Joined   bool // has had a way to sign in
 }
 
 // ServiceAccount is a principal that calls with API tokens and holds no
 // password.
 type ServiceAccount struct {
-	ID         string
-	Name       string
-	Role       Role // zero when the account holds none
-	Disabled   bool
-	LastUsedAt time.Time // of any of its tokens, zero until the first use
-	Declared   bool      // the access declaration has named it
+	ID               string
+	Name             string
+	Role             Role // zero when the account holds none
+	Disabled         bool
+	LastUsedAt       time.Time // of any of its tokens, zero until the first use
+	Declared         bool      // the access declaration has named it
+	ActiveTokens     int       // neither revoked nor expired
+	NextTokenExpiry  time.Time // zero when no active token expires
+	LastTokenExpired time.Time // zero when no unrevoked token has expired
 }
 
 // APIToken describes an API token without its secret.
@@ -129,6 +133,8 @@ var (
 	ErrUserName          = storage.ErrPrincipalName
 	ErrUserNameTaken     = storage.ErrNameTaken
 	ErrLastAdministrator = storage.ErrLastAdministrator
+
+	ErrLastPasswordAdministrator = storage.ErrLastPasswordAdministrator
 
 	ErrUnexpectedName        = errors.New("link takes no user name")
 	ErrSetupRequired         = storage.ErrSetupRequired
@@ -459,7 +465,7 @@ func (a *Accounts) Users(ctx context.Context) ([]User, error) {
 	users := make([]User, len(stored))
 	for i, u := range stored {
 		role, _ := ParseRole(u.Role)
-		users[i] = User{ID: u.ID, Name: u.Name, Role: role, Disabled: !u.DisabledAt.IsZero()}
+		users[i] = User{ID: u.ID, Name: u.Name, Role: role, Disabled: !u.DisabledAt.IsZero(), Joined: u.HasPassword}
 	}
 	return users, nil
 }
@@ -479,14 +485,15 @@ func (a *Accounts) CreateUser(ctx context.Context, by Principal, name, role stri
 }
 
 // ChangeRole gives the user that role. It returns ErrRole, ErrUserNotFound,
-// ErrUserDisabled, ErrLastAdministrator, ErrSetupRequired, or a store error.
+// ErrUserDisabled, ErrLastAdministrator, ErrLastPasswordAdministrator,
+// ErrSetupRequired, or a store error.
 func (a *Accounts) ChangeRole(ctx context.Context, by Principal, userID, role string) error {
 	return a.changeRole(ctx, by, userKind, userID, role)
 }
 
 // DisableUser ends the user's sessions, links, and API tokens for good.
 // Disabling twice is a no-op. It returns ErrUserNotFound, ErrLastAdministrator,
-// or a store error.
+// ErrLastPasswordAdministrator, or a store error.
 func (a *Accounts) DisableUser(ctx context.Context, by Principal, userID string) error {
 	return a.disable(ctx, by, userKind, userID)
 }
@@ -494,7 +501,7 @@ func (a *Accounts) DisableUser(ctx context.Context, by Principal, userID string)
 // ServiceAccounts returns every service account, disabled ones included,
 // ordered by name without regard to letter case.
 func (a *Accounts) ServiceAccounts(ctx context.Context) ([]ServiceAccount, error) {
-	stored, err := a.reads.ListServiceAccounts(ctx)
+	stored, err := a.reads.ListServiceAccounts(ctx, a.now())
 	if err != nil {
 		return nil, fmt.Errorf("list service accounts: %w", err)
 	}
@@ -502,12 +509,15 @@ func (a *Accounts) ServiceAccounts(ctx context.Context) ([]ServiceAccount, error
 	for i, s := range stored {
 		role, _ := ParseRole(s.Role)
 		accounts[i] = ServiceAccount{
-			ID:         s.ID,
-			Name:       s.Name,
-			Role:       role,
-			Disabled:   !s.DisabledAt.IsZero(),
-			LastUsedAt: s.LastUsedAt,
-			Declared:   s.Declared,
+			ID:               s.ID,
+			Name:             s.Name,
+			Role:             role,
+			Disabled:         !s.DisabledAt.IsZero(),
+			LastUsedAt:       s.LastUsedAt,
+			Declared:         s.Declared,
+			ActiveTokens:     s.ActiveTokens,
+			NextTokenExpiry:  s.NextTokenExpiry,
+			LastTokenExpired: s.LastTokenExpired,
 		}
 	}
 	return accounts, nil

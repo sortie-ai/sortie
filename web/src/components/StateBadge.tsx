@@ -1,15 +1,7 @@
 import { useStateQuery } from "@/api/queries";
-import { LABEL_SHAPE } from "@/components/TrackerLabel";
+import { LABEL_SHAPE, LABEL_TONE } from "@/components/TrackerLabel";
 import { cn } from "@/lib/cn";
 import { stateToneOf } from "@/lib/state-tone";
-
-import type { StateTone } from "@/lib/state-tone";
-
-const TONE: Record<StateTone, string> = {
-  idle: "border-line-medium bg-surface-raised text-ink-body",
-  progress: "border-info-border bg-info-container text-info",
-  done: "border-success-border bg-success-container text-success",
-};
 
 export interface StateBadgeProps {
   state: string;
@@ -21,7 +13,7 @@ export function StateBadge({ state, className }: StateBadgeProps) {
   const { data } = useStateQuery();
   const tone = stateToneOf(state, data?.config?.tracker);
   return (
-    <span className={cn(LABEL_SHAPE, TONE[tone], className)}>
+    <span className={cn(LABEL_SHAPE, LABEL_TONE[tone], className)}>
       <span className="truncate">{state}</span>
     </span>
   );

@@ -688,14 +688,19 @@ type adminAccount struct {
 	Name       string     `json:"name"`
 	Role       *string    `json:"role"`
 	Disabled   bool       `json:"disabled"`
+	Joined     *bool      `json:"joined"`       // nil for a service account
 	LastUsedAt *time.Time `json:"last_used_at"` // nil for a user and until the first use
 }
 
 func (a adminAccount) state() string {
-	if a.Disabled {
+	switch {
+	case a.Disabled:
 		return "disabled"
+	case a.Joined != nil && !*a.Joined:
+		return "invited"
+	default:
+		return "enabled"
 	}
-	return "enabled"
 }
 
 func orNone(role *string) string {

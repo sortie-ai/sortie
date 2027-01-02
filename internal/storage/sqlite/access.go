@@ -16,7 +16,7 @@ var _ storage.AccessStore = (*Store)(nil)
 
 // ReconcileAccess implements [storage.AccessStore]. The store has one
 // connection, so decide must not call s, or neither call returns.
-func (s *Store) ReconcileAccess(ctx context.Context, decide func(storage.AccessState) (storage.AccessChanges, error)) (storage.AuthState, error) {
+func (s *Store) ReconcileAccess(ctx context.Context, now time.Time, decide func(storage.AccessState) (storage.AccessChanges, error)) (storage.AuthState, error) {
 	fail := func(err error) (storage.AuthState, error) {
 		return storage.AuthState{}, fmt.Errorf("reconcile access: %w", err)
 	}
@@ -27,7 +27,7 @@ func (s *Store) ReconcileAccess(ctx context.Context, decide func(storage.AccessS
 	}
 	defer tx.Rollback() //nolint:errcheck // rollback on error path; no-op after commit
 
-	state, err := readAccessState(ctx, tx)
+	state, err := readAccessState(ctx, tx, now)
 	if err != nil {
 		return fail(err)
 	}
@@ -52,13 +52,13 @@ func (s *Store) ReconcileAccess(ctx context.Context, decide func(storage.AccessS
 	return after, nil
 }
 
-func readAccessState(ctx context.Context, tx *sql.Tx) (storage.AccessState, error) {
+func readAccessState(ctx context.Context, tx *sql.Tx, now time.Time) (storage.AccessState, error) {
 	var state storage.AccessState
 	var err error
 	if state.AuthState, err = readAuthState(ctx, tx); err != nil {
 		return storage.AccessState{}, err
 	}
-	if state.Accounts, err = listServiceAccounts(ctx, tx); err != nil {
+	if state.Accounts, err = listServiceAccounts(ctx, tx, now); err != nil {
 		return storage.AccessState{}, err
 	}
 	if state.Tokens, err = listServiceAccountTokens(ctx, tx); err != nil {

@@ -14,7 +14,7 @@ From another machine the client needs HTTPS or another [transport on which Sorti
 
 A service account has a name and a role, and no password. It follows the rules of a user for names, roles, and disabling. It may have the name of a user, but not of another service account.
 
-An administrator manages service accounts and their tokens through the API. Whoever controls the host does so with [`sortie admin`](admin-commands.md#service-accounts-and-their-tokens), also while authentication is off or Sortie is stopped.
+An administrator manages service accounts and their tokens in the dashboard or through the API. Whoever controls the host does so with [`sortie admin`](admin-commands.md#service-accounts-and-their-tokens), also while authentication is off or Sortie is stopped.
 
 Disabling a service account ends its tokens and keeps its name taken. Only an [`access` block](declarative-access.md) that names the account enables it again, and the old tokens stay ended.
 
@@ -103,7 +103,7 @@ The lists hold revoked and expired tokens too, so you can see why a client gets 
 
 - **Name.** Required. It follows the name rule of accounts. Several tokens of one owner may share a name, so a replacement can carry the name of the token it replaces.
 - **Role cap** (`--role`, or `role` in the API). Optional. It limits what the token may do.
-- **Expiry** (`--expires-at`, or `expires_at`). Optional: an RFC 3339 time later than now and before the year 10000 in UTC, such as `2027-06-30T00:00:00Z`. The dashboard proposes an expiry.
+- **Expiry** (`--expires-at`, or `expires_at`). Optional: an RFC 3339 time later than now and before the year 10000 in UTC, such as `2027-06-30T00:00:00Z`. For a new token the dashboard proposes 90 days. Its list of service accounts marks an enabled account whose next token expires within 7 days or whose last working token has expired.
 
 An owner may have several tokens. Leave a flag or member out for no cap or no expiry. An empty value is refused, so an unset variable in a script does not issue a token with more rights or a longer life than you meant.
 
@@ -158,7 +158,7 @@ A client with a valid token and a high enough role sees no difference when authe
 
 ## Replace or retire a token
 
-1. Issue a second token for the same account.
+1. Issue a second token for the same account. In the dashboard, Replace on the first token fills in its name, its role cap but no more than the present role of the account, and its length of validity. A length that the form does not offer becomes a last day, which counts to its end.
 2. Deploy it to the client.
 3. Wait until its `LAST USED` shows a time.
 4. Revoke the first token.

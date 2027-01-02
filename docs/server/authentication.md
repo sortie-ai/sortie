@@ -52,7 +52,14 @@ Disabling a user ends that person's sessions and personal tokens with the next r
 
 An administrator is an enabled user or service account that holds `admin` on the root scope. An invited administrator who never set a password counts too.
 
-The API and `sortie admin` MUST refuse to disable, delete, or demote the last administrator; the code is `last_administrator`. Administrators may change their own role or disable themselves while another one exists. An [`access` block](declarative-access.md) can remove the last administrator, see [Modes](#modes).
+The API and `sortie admin` MUST refuse to disable, delete, or demote:
+
+- **The last administrator**, with `409` `last_administrator`.
+- **The last administrator with a password**, with `409` `last_administrator_with_password`. An administrator without a password is no substitute: an invited user cannot sign in yet, and the token of a service account can expire.
+
+The second refusal has one exception. A request with a token of a [declared administrator](declarative-access.md#declared-administrators) passes, because the request proves that this account can act, and the configuration keeps the account.
+
+Administrators may otherwise change their own role or disable themselves. An [`access` block](declarative-access.md) can remove the last administrator, see [Modes](#modes).
 
 ## Modes
 

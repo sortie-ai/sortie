@@ -127,7 +127,7 @@ The stored form is `$argon2id$v=19$m=19456,t=2,p=1$<salt>$<tag>`, with salt and 
 
 ## Invite and reset links
 
-An administrator issues a link for one user with `POST /api/v1/users/{id}/invite` or `/reset`. On the host, [`sortie admin user invite` and `user reset`](admin-commands.md#users) do the same. An invite is meant for a user who has no password yet, and a reset for one who lost it. Both do the same when they are used, and the audit trail records which one it was.
+An administrator issues a link for one user in the dashboard or with `POST /api/v1/users/{id}/invite` or `/reset`. On the host, [`sortie admin user invite` and `user reset`](admin-commands.md#users) do the same. An invite is meant for a user who has no password yet, and a reset for one who lost it. Both do the same when they are used, and the audit trail records which one it was.
 
 - **Life.** A link works once and for 24 hours. A new link of either kind replaces the unused one of that user.
 - **Issuing changes nothing else.** The old password, the sessions, and the tokens last until the link is used.
@@ -138,7 +138,7 @@ An administrator issues a link for one user with `POST /api/v1/users/{id}/invite
 
 A link is `/ui/invite#<token>` or `/ui/reset#<token>`. The part after `#` is the token and nothing else. A browser does not send that part, so no request line and no log holds it.
 
-With [`server.public_url`](http-server.md#public-url) set, the scheme and host of that URL, port included, stand before the path. Without the key the link is the path alone, and you put the address people use in front of it. Sortie never builds a link from the `Host` header, because the address an administrator uses can be useless to the invited person.
+With [`server.public_url`](http-server.md#public-url) set, the scheme and host of that URL, port included, stand before the path. Without the key the link is the path alone. The dashboard puts the address it was opened at in front of it, and with a link from the API or `sortie admin` you put the address people use there. The server never builds a link from the `Host` header, because the address an administrator uses can be useless to the invited person, so set the key when you open the dashboard under such an address.
 
 ### Using a link
 

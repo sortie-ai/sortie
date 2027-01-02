@@ -81,7 +81,7 @@ One row gives a principal a role on a scope. Saving another role for the same pa
 
 An administrator is an enabled principal with `admin` on `root`. Outside a declaration, these checks apply:
 
-- Saving or removing a role and disabling a principal are refused when no administrator would remain.
+- Saving or removing a role and disabling a principal are refused when they would [leave nobody to administer](../server/authentication.md#administrators).
 - Giving `admin` is refused while there is no administrator. Only a setup token or a declaration creates the first one.
 
 ## `external_identities`

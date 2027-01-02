@@ -1,4 +1,4 @@
-import { useSearchParams } from "react-router";
+import { useLocation, useSearchParams } from "react-router";
 
 /** What a column sorts by; `null` is a value Sortie does not know, which sorts last in both directions. */
 export type SortValue = number | string | null;
@@ -21,6 +21,13 @@ const DIRECTION_TOKEN: Record<SortDirection, string> = { ascending: "asc", desce
 interface ActiveSort {
   id: string;
   direction: SortDirection;
+}
+
+export interface TableSortOptions {
+  /** The order in force while the address names none. */
+  defaultSort?: ActiveSort;
+  /** Address members that a press on a header removes as well. */
+  removes?: readonly string[];
 }
 
 function activeSort(value: string | null, ids: readonly string[]): ActiveSort | undefined {
@@ -62,17 +69,20 @@ function sorted<Row>(
   });
 }
 
-/** Keeps the choice in the address under `param`, as `<id>.asc` or `<id>.desc`, so it survives a reload and the screen's other params. The first press on a column sorts ascending, the next descending; until a column is pressed the rows keep their order. */
+/** Keeps the choice in the address under `param`, as `<id>.asc` or `<id>.desc`, so it survives a reload and the screen's other params. A press on a column sorts ascending, or descending where it already is ascending; while the address names no order the rows take that of `defaultSort`, and else keep their own. */
 export function useTableSort<Row>(
   rows: readonly Row[],
   columns: readonly SortColumn<Row>[],
   param: string,
+  { defaultSort, removes = [] }: TableSortOptions = {},
 ): { rows: readonly Row[]; sort: TableSort } {
   const [params, setParams] = useSearchParams();
-  const active = activeSort(
-    params.get(param),
-    columns.map((column) => column.id),
-  );
+  const { state } = useLocation();
+  const active =
+    activeSort(
+      params.get(param),
+      columns.map((column) => column.id),
+    ) ?? defaultSort;
   const column = columns.find((candidate) => candidate.id === active?.id);
 
   function directionOf(id: string): SortDirection | undefined {
@@ -85,9 +95,11 @@ export function useTableSort<Row>(
       (previous) => {
         const next = new URLSearchParams(previous);
         next.set(param, `${id}${SEPARATOR}${DIRECTION_TOKEN[direction]}`);
+        removes.forEach((member) => next.delete(member));
         return next;
       },
-      { replace: true },
+      // A replaced entry loses its state unless the write hands it on.
+      { replace: true, state },
     );
   }
 

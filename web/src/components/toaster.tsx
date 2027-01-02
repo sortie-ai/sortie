@@ -390,7 +390,7 @@ export function Toaster() {
     <section
       ref={regionRef}
       onFocus={handleFocus}
-      aria-label="Notifications (Alt+T)"
+      aria-label="Notifications"
       aria-live="polite"
       className="pointer-events-none fixed right-md bottom-md z-(--z-toast) flex w-[min(24rem,calc(100vw-2*var(--spacing-md)))] flex-col gap-xs"
     >

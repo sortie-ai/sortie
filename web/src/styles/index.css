@@ -62,6 +62,17 @@
   }
 }
 
+/* Columns freeze in a frame wide enough to leave room beside them, and in any frame of a table that keeps its first column. */
+@custom-variant frozen-columns {
+  @container (min-width: 32rem) {
+    @slot;
+  }
+
+  &[data-first-kept] {
+    @slot;
+  }
+}
+
 /* Table's frozenColumns. The selectors reach every row's leading cells, which no cell component knows it is. */
 @layer components {
   .frozen-table {
@@ -69,8 +80,7 @@
     container-type: inline-size;
     scroll-padding-inline-start: var(--frozen-width);
 
-    /* A frame too narrow to leave room beside the frozen columns scrolls whole instead. */
-    @container (min-width: 32rem) {
+    @variant frozen-columns {
       & tr > :first-child:not([colspan]),
       &[data-frozen="2"] tr > :nth-child(2):not([colspan]) {
         position: sticky;
@@ -112,6 +122,29 @@
         left: 100%;
         width: 1px;
         background: var(--color-line);
+      }
+    }
+
+    /* The kept column leaves room for the others: a name wraps once it fills half the frame, and in a narrow frame at a fixed width. */
+    &[data-first-kept] {
+      @container (width < 32rem) {
+        & tbody tr > td:first-child:not([colspan]) {
+          max-width: calc(5 * var(--spacing-xl) - var(--spacing-xs));
+          overflow-wrap: break-word;
+          /* Outranks the nowrap utility that a cell carries. */
+          white-space: normal !important;
+        }
+      }
+
+      @container (width >= 32rem) {
+        /* The size sits on the content, because a cell would also give way to the other columns. */
+        & tbody tr > td:first-child:not([colspan]) > * {
+          display: block;
+          width: max-content;
+          max-width: calc(50cqw - 2 * var(--spacing-md));
+          overflow-wrap: break-word;
+          white-space: normal;
+        }
       }
     }
 

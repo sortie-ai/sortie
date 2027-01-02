@@ -46,6 +46,8 @@ var (
 	ErrTokenSpent        = errors.New("token is not usable")
 	ErrSessionEnded      = errors.New("session has ended")
 
+	ErrLastPasswordAdministrator = errors.New("no administrator with a password would remain")
+
 	ErrDeclaredAdministrator = errors.New("a declaration makes a principal an administrator")
 )
 
@@ -84,15 +86,20 @@ type RoleBinding struct {
 // User is a user and the role it holds on [RootScopeID], empty for none.
 type User struct {
 	Principal
-	Role string
+	Role        string
+	HasPassword bool
 }
 
 // ServiceAccount is a service account, the role it holds on [RootScopeID],
-// empty for none, and the latest use of any of its tokens.
+// empty for none, and what its tokens say together. A token is active when it
+// is not revoked and expires later than the time of the read or not at all.
 type ServiceAccount struct {
 	Principal
-	Role       string
-	LastUsedAt time.Time // zero until the first use
+	Role             string
+	LastUsedAt       time.Time // zero until the first use
+	ActiveTokens     int
+	NextTokenExpiry  time.Time // zero when no active token expires
+	LastTokenExpired time.Time // zero when no unrevoked token has expired
 }
 
 // ExternalIdentity is a subject an identity provider or a trusted proxy
@@ -140,7 +147,10 @@ func isReservedPrincipalName(key string) bool {
 
 // IdentityStore records who may act on the deployment. An administrator is an
 // enabled principal with RoleAdmin on RootScopeID, whether or not it can sign
-// in yet.
+// in yet. A write that would leave no administrator returns
+// ErrLastAdministrator. One that would take the role from an administrator with
+// a password and leave none that has one returns ErrLastPasswordAdministrator,
+// unless its actor is another administrator by a declared binding.
 //
 // Writes that read or change more than one record beside their audit event,
 // here or in SingleUseTokenStore, AuthSessionStore, or APITokenStore, never
@@ -166,12 +176,14 @@ type IdentityStore interface {
 	// sign-in is p itself.
 	CreatePrincipal(ctx context.Context, p Principal, role string, identities []ExternalIdentity, at time.Time, by Attribution) error
 	// ListUsers returns every principal of kind PrincipalUser in name order. A
-	// disabled user is included with the role it holds.
+	// disabled user is included with the role it holds and whether it has a
+	// password.
 	ListUsers(ctx context.Context) ([]User, error)
 	// ListServiceAccounts returns every principal of kind PrincipalService in
 	// name order. A disabled account is included with the role it holds. Its
-	// last use counts revoked and expired tokens too.
-	ListServiceAccounts(ctx context.Context) ([]ServiceAccount, error)
+	// last use counts revoked and expired tokens too, and its active tokens are
+	// those at now. A zero now is an error.
+	ListServiceAccounts(ctx context.Context, now time.Time) ([]ServiceAccount, error)
 	// GetPrincipal also returns a disabled principal.
 	GetPrincipal(ctx context.Context, id string) (Principal, bool, error)
 	// GetLinkedPrincipal also returns a disabled principal, so a disabled
@@ -179,14 +191,16 @@ type IdentityStore interface {
 	GetLinkedPrincipal(ctx context.Context, identity ExternalIdentity) (Principal, bool, error)
 	// DisablePrincipal ends the principal's sessions, API tokens, and unused
 	// single-use tokens for good. Disabling twice keeps the first time. It
-	// returns ErrUnknownPrincipal or ErrLastAdministrator.
+	// returns ErrUnknownPrincipal, ErrLastAdministrator, or
+	// ErrLastPasswordAdministrator.
 	DisablePrincipal(ctx context.Context, id string, at time.Time, by Attribution) error
 	// SaveRoleBinding replaces the principal's binding on the scope. It returns
-	// ErrUnknownPrincipal, ErrUnknownScope, ErrLastAdministrator, or, when it
-	// would create the first administrator, ErrSetupRequired.
+	// ErrUnknownPrincipal, ErrUnknownScope, ErrLastAdministrator,
+	// ErrLastPasswordAdministrator, or, when it would create the first
+	// administrator, ErrSetupRequired.
 	SaveRoleBinding(ctx context.Context, b RoleBinding, at time.Time, by Attribution) error
-	// DeleteRoleBinding returns ErrLastAdministrator. An absent binding is a
-	// no-op.
+	// DeleteRoleBinding returns ErrLastAdministrator or
+	// ErrLastPasswordAdministrator. An absent binding is a no-op.
 	DeleteRoleBinding(ctx context.Context, principalID, scopeID string, at time.Time, by Attribution) error
 	// ListRoleBindings returns nothing for a disabled principal.
 	ListRoleBindings(ctx context.Context, principalID string) ([]RoleBinding, error)

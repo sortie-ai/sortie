@@ -288,6 +288,18 @@ export function fmtStamp(at: string): string {
   return isToday ? fmtClock(instant) : `${fmtDay(instant)}, ${fmtClock(instant)}`;
 }
 
+/** Writes what `fmtStamp` writes, with the year after the date when it is not the current one on the server clock. */
+export function fmtStampYear(at: string): string {
+  const instant = parseInstant(at);
+  if (instant === null) {
+    return UNKNOWN;
+  }
+  const year = new Date(instant).getFullYear();
+  return year === new Date(now()).getFullYear()
+    ? fmtStamp(at)
+    : `${fmtDay(instant)} ${year}, ${fmtClock(instant)}`;
+}
+
 const UTC_WEEKDAY = new Intl.DateTimeFormat("en-US", { weekday: "long", timeZone: "UTC" });
 const UTC_MONTH = new Intl.DateTimeFormat("en-US", { month: "long", timeZone: "UTC" });
 const UTC_MONTH_SHORT = new Intl.DateTimeFormat("en-US", { month: "short", timeZone: "UTC" });

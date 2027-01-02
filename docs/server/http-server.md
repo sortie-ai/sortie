@@ -62,7 +62,7 @@ A reload of a file with a wrong value of these other keys fails, and Sortie keep
 
 Sortie uses only the scheme and the host of `server.public_url`, port included, and ignores a path. Its host name joins the `Host` allowlist. Setup, invite, and reset links start with it.
 
-Without the key, an invite or reset link is a path alone. Which address a setup link takes, with and without the key, is described under [the setup link](admin-commands.md#the-setup-link).
+How a link reads without the key is described under [the address of a link](sessions-and-passwords.md#the-address-of-a-link) for an invite or reset link, and under [the setup link](admin-commands.md#the-setup-link) for a setup link.
 
 ## Opening the port
 
