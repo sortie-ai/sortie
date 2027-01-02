@@ -248,9 +248,8 @@ function TaskDialog({ session, onSessionChange, readAgain }: TaskDialogProps) {
     return errors;
   };
 
-  const showFailure = (error: unknown, { task, isListStale }: Session) => {
+  const showFailure = (error: unknown, { task }: Session) => {
     const failure = sortFailure(error, task.isCreate ?? false);
-    const stale = isListStale || task.isCreate || failure.kind === "refused";
     switch (failure.kind) {
       case "silent":
         update({ view: ASKING });
@@ -259,20 +258,20 @@ function TaskDialog({ session, onSessionChange, readAgain }: TaskDialogProps) {
         show(
           {
             view: { kind: "asking", errors: { [failure.field]: failure.text } },
-            isListStale: stale,
+            isListStale: true,
           },
           firstWrong,
         );
         break;
       case "refused":
         show(
-          { view: { kind: "refused", reason: failure.text }, isListStale: stale },
+          { view: { kind: "refused", reason: failure.text }, isListStale: true },
           () => cancelRef.current,
         );
         break;
       case "failed":
         show(
-          { view: { ...ASKING, problem: failure.text }, isListStale: stale },
+          { view: { ...ASKING, problem: failure.text }, isListStale: true },
           () => actionRef.current,
         );
         bodyRef.current?.scrollTo(0, bodyRef.current.scrollHeight);
