@@ -36,6 +36,10 @@ export function lastDayProblem(lastDay: string): string | undefined {
   if (lastDay === "") {
     return "Enter a date.";
   }
+  // A date field takes longer years, which the API refuses and which do not compare as text.
+  if (!/^\d{4}-/.test(lastDay)) {
+    return "Enter a year with four digits.";
+  }
   return lastDay < today() ? "Enter today or a later date." : undefined;
 }
 

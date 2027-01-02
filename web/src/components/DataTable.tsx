@@ -378,11 +378,9 @@ export function DataTable<Row extends { id: string }>({
                   <TableRow key={row.id} data-row={row.id}>
                     {columns.map((column) => (
                       <TableCell key={column.id}>
-                        {isMuted(row) ? (
-                          <span className="text-ink-muted">{column.cell(row)}</span>
-                        ) : (
-                          column.cell(row)
-                        )}
+                        <span className={isMuted(row) ? "text-ink-muted" : undefined}>
+                          {column.cell(row)}
+                        </span>
                       </TableCell>
                     ))}
                     <TableCell className="align-top">

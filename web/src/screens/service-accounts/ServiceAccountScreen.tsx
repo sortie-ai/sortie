@@ -39,7 +39,8 @@ function Account({ id }: AccountProps) {
 
   // A list read before this page opened can miss a new account. `isFetching` would say so too, but
   // also on every later refetch, which would swap the line below for "Loading" each time.
-  if (accounts.data !== undefined && account === undefined && accounts.isFetchedAfterMount) {
+  // `isFetchedAfterMount` counts a failed read too.
+  if (accounts.isSuccess && account === undefined && accounts.isFetchedAfterMount) {
     return <ScreenHeader title={TITLE} standfirst="No such service account." />;
   }
   if (account === undefined || tokens.data === undefined) {

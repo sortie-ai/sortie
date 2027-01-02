@@ -153,7 +153,7 @@ function SecretResult({ secret }: { secret: Secret }) {
         text={secret.value}
         action={`Copy ${noun}`}
         isWrapping
-        onCopyFailed={() => setHasCopyFailed(true)}
+        onCopy={(hasCopied) => setHasCopyFailed(!hasCopied)}
       />
       <div role="status">
         <p className="text-body-md text-ink-body">

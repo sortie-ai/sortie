@@ -125,7 +125,7 @@
       }
     }
 
-    /* The kept column wraps in a narrow frame, which leaves room for the others. */
+    /* The kept column leaves room for the others: a name wraps once it fills half the frame, and in a narrow frame at a fixed width. */
     &[data-first-kept] {
       @container (width < 32rem) {
         & tbody tr > td:first-child:not([colspan]) {
@@ -133,6 +133,17 @@
           overflow-wrap: break-word;
           /* Outranks the nowrap utility that a cell carries. */
           white-space: normal !important;
+        }
+      }
+
+      @container (width >= 32rem) {
+        /* The size sits on the content, because a cell would also give way to the other columns. */
+        & tbody tr > td:first-child:not([colspan]) > * {
+          display: block;
+          width: max-content;
+          max-width: calc(50cqw - 2 * var(--spacing-md));
+          overflow-wrap: break-word;
+          white-space: normal;
         }
       }
     }

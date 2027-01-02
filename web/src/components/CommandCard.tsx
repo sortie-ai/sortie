@@ -12,18 +12,12 @@ interface CommandCardProps {
   action: string;
   /** Breaks the text over lines anywhere, for a value that has to be seen whole. */
   isWrapping?: boolean;
-  /** Called when neither way of copying works; the text is then left selected. */
-  onCopyFailed?: () => void;
+  /** Called after each try; when neither way of copying worked, the text is left selected. */
+  onCopy?: (hasCopied: boolean) => void;
 }
 
 /** Shows a command or configuration lines under a label, with a button that copies them. */
-export function CommandCard({
-  label,
-  text,
-  action,
-  isWrapping = false,
-  onCopyFailed,
-}: CommandCardProps) {
+export function CommandCard({ label, text, action, isWrapping = false, onCopy }: CommandCardProps) {
   const [isCopied, setIsCopied] = useState(false);
   const textRef = useRef<HTMLPreElement>(null);
 
@@ -35,21 +29,22 @@ export function CommandCard({
     return () => window.clearTimeout(timer);
   }, [isCopied]);
 
+  const finish = (hasCopied: boolean) => {
+    setIsCopied(hasCopied);
+    onCopy?.(hasCopied);
+  };
+
   const handleCopy = async () => {
     try {
       // Over plain HTTP from another machine there is no clipboard, so this throws as a refusal does.
       await navigator.clipboard.writeText(text);
-      setIsCopied(true);
+      finish(true);
     } catch {
       if (textRef.current !== null) {
         window.getSelection()?.selectAllChildren(textRef.current);
       }
       // The older command copies the selection, and works where there is no clipboard.
-      if (document.execCommand("copy")) {
-        setIsCopied(true);
-      } else {
-        onCopyFailed?.();
-      }
+      finish(document.execCommand("copy"));
     }
   };
 

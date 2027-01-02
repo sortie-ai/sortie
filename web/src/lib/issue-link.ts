@@ -72,7 +72,8 @@ export function accountLinkOf(
 ): { to: string; state: BackState } {
   return {
     to: `${ACCOUNT_ROUTE_PREFIX}${encodeURIComponent(id)}`,
-    state: { back: withoutPeek(from.pathname, from.search) },
+    // With its trailing slash the list's own address would read as an account's page.
+    state: { back: withoutPeek(from.pathname.replace(/(.)\/$/, "$1"), from.search) },
   };
 }
 
