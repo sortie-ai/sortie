@@ -1,1 +1,0 @@
-import{t}from"./hint-D4V1RpXs.js";import{r}from"./react-DTL3zBEo.js";var n=r();function e({figure:r}){return r.note===void 0?r.text:n.jsx(t,{hint:r.note,children:r.text})}export{e as t};

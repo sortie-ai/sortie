@@ -3,7 +3,9 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -520,21 +522,30 @@ func (s *Store) QueryRunHistory(ctx context.Context, f storage.RunHistoryFilter)
 // and no other read runs while it is open: the store holds one connection, so
 // a nested read would wait on it forever.
 func (s *Store) QueryIssueGroups(ctx context.Context, f storage.IssueGroupFilter) ([]storage.IssueGroup, error) {
-	var keyed []string
+	// A nil chosen leaves every issue in, and an empty one leaves none.
+	var chosen []string
 	if f.IssueKey != "" {
 		ids, err := s.issueIDsByKey(ctx, f.IssueKey)
 		if err != nil {
 			return nil, err
 		}
-		keyed = ids
+		chosen = ids
 	}
-	if f.IssueKey != "" && len(keyed) == 0 {
+	if search := storage.ParseIssueSearch(f.Search, f.Text); !search.IsZero() {
+		found, err := s.issueIDsBySearch(ctx, search)
+		if err != nil {
+			return nil, err
+		}
+		if chosen != nil {
+			found = slices.DeleteFunc(found, func(id string) bool { return !slices.Contains(chosen, id) })
+		}
+		chosen = found
+	}
+	if chosen != nil && len(chosen) == 0 {
 		return []storage.IssueGroup{}, nil
 	}
-	return s.streamIssueGroups(ctx, f, keyed)
+	return s.streamIssueGroups(ctx, f, chosen)
 }
-
-var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 // issueIDsByKey returns the issues with a run whose identifier or
 // display_identifier equals key, and closes its statement before it returns.
@@ -548,7 +559,7 @@ func (s *Store) issueIDsByKey(ctx context.Context, key string) ([]string, error)
 	}
 	defer rows.Close() //nolint:errcheck // read-only query; close error is non-actionable
 
-	var ids []string
+	ids := []string{}
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
@@ -562,9 +573,38 @@ func (s *Store) issueIDsByKey(ctx context.Context, key string) ([]string, error)
 	return ids, nil
 }
 
+// issueIDsBySearch returns the issues with a run that search matches, and
+// closes its statement before it returns.
+func (s *Store) issueIDsBySearch(ctx context.Context, search storage.IssueSearch) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT issue_id, identifier, COALESCE(display_identifier, ''), issue_title FROM run_history`)
+	if err != nil {
+		return nil, fmt.Errorf("query issue groups: search: %w", err)
+	}
+	defer rows.Close() //nolint:errcheck // read-only query; close error is non-actionable
+
+	ids := []string{}
+	found := map[string]struct{}{}
+	for rows.Next() {
+		var id string
+		var run storage.IssueSearchText
+		if err := rows.Scan(&id, &run.Identifier, &run.DisplayIdentifier, &run.Title); err != nil {
+			return nil, fmt.Errorf("query issue groups: scan search: %w", err)
+		}
+		if _, dup := found[id]; dup || !search.Matches(run) {
+			continue
+		}
+		found[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("query issue groups: search: %w", err)
+	}
+	return ids, nil
+}
+
 // issueGroupRunPredicates returns the fixed predicates of f's rule, status,
-// stage, and search on the run_history table aliased as alias, with their bound
-// values.
+// and stage on the run_history table aliased as alias, with their bound values.
 func issueGroupRunPredicates(alias string, f storage.IssueGroupFilter) ([]string, []any) {
 	var conds []string
 	var args []any
@@ -580,30 +620,22 @@ func issueGroupRunPredicates(alias string, f storage.IssueGroupFilter) ([]string
 		conds = append(conds, alias+".stage_target = ?")
 		args = append(args, f.StageTarget)
 	}
-	if f.Search != "" {
-		pattern := "%" + likeEscaper.Replace(f.Search) + "%"
-		conds = append(conds, alias+`.issue_id IN (SELECT issue_id FROM run_history
-			WHERE identifier LIKE ? ESCAPE '\'
-				OR display_identifier LIKE ? ESCAPE '\'
-				OR issue_title LIKE ? ESCAPE '\')`)
-		args = append(args, pattern, pattern, pattern)
-	}
 	return conds, args
 }
 
 // streamIssueGroups reads matching runs newest first and stops, closing its
-// statement, once it holds the page of distinct issues. keyed, when non-nil,
+// statement, once it holds the page of distinct issues. chosen, when non-nil,
 // limits the runs to those issues.
-func (s *Store) streamIssueGroups(ctx context.Context, f storage.IssueGroupFilter, keyed []string) ([]storage.IssueGroup, error) {
+func (s *Store) streamIssueGroups(ctx context.Context, f storage.IssueGroupFilter, chosen []string) ([]storage.IssueGroup, error) {
 	conds, args := issueGroupRunPredicates("r", f)
-	if keyed != nil {
-		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(keyed)), ",")
-		conds = append([]string{"r.issue_id IN (" + placeholders + ")"}, conds...)
-		keyedArgs := make([]any, 0, len(keyed)+len(args))
-		for _, id := range keyed {
-			keyedArgs = append(keyedArgs, id)
+	if chosen != nil {
+		// A search can choose more issues than SQLite takes bound values.
+		list, err := json.Marshal(chosen)
+		if err != nil {
+			return nil, fmt.Errorf("query issue groups: encode issue ids: %w", err)
 		}
-		args = append(keyedArgs, args...)
+		conds = append([]string{"r.issue_id IN (SELECT value FROM json_each(?))"}, conds...)
+		args = append([]any{string(list)}, args...)
 	}
 	if f.BeforeID > 0 {
 		subConds, subArgs := issueGroupRunPredicates("s", f)

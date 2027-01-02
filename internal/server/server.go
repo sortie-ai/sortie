@@ -248,9 +248,14 @@ type IssueGroupQuery struct {
 	// IssueKey keeps the issues with a run whose identifier or display
 	// identifier equals it.
 	IssueKey, Status, StageTarget string
-	// Search keeps the issues with a run whose identifier, display
-	// identifier, or title contains it, ignoring ASCII case.
+	// Search keeps the issues with a run that holds each of its words, as
+	// letters in order, in its identifier, display identifier, or title,
+	// ignoring letter case.
 	Search string
+	// Text keeps the issues with a run where one of those three contains it
+	// as a whole, ignoring letter case. With Search set, the same run must
+	// meet both.
+	Text string
 	// RuleName nil matches every run; a pointer to "" selects the runs that
 	// record no rule name.
 	RuleName *string

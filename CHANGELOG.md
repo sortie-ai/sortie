@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Disabling the last administrator with a password, or lowering their role, is now refused until another administrator has set one, so a team no longer locks itself out while the new administrator is only invited. ([#1760](https://github.com/sortie-ai/sortie/issues/1760))
 - `sortie admin user list` now shows `invited` for a person who has not joined yet. ([#1760](https://github.com/sortie-ai/sortie/issues/1760))
+- Searches with `q` in `GET /api/v1/runs/issues` are now fuzzy, so `lgn` finds `login`. To search for a whole phrase as before, use the new `text` parameter. ([#1810](https://github.com/sortie-ai/sortie/issues/1810))
 
 ### Fixed
 

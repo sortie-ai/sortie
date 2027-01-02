@@ -16,7 +16,7 @@ Which status an issue has, and what `pr_loop` describes, is in [issue-status.md]
 
 - A parameter that the route does not define, a parameter given more than once, and a value that breaks its rule answer `400` with `invalid_parameter`. The message names the parameter and the rule. Without this check, a typing error would serve unfiltered rows as filtered ones.
 - An empty value is the same as an absent parameter, because a form's "any" option sends `rule=`.
-- Filters combine with AND and match exactly, case included. The search parameter `q` of `GET /api/v1/runs/issues` is the exception: it finds a part of a text and ignores the case of ASCII letters.
+- Filters combine with AND and match exactly, case included. The search parameters `q` and `text` of `GET /api/v1/runs/issues` are the exceptions, and [their descriptions](../openapi.json) say what they match.
 - A start bound MUST be before its end bound: `since` before `until`, and `ended_since` before `ended_until`.
 - The time filters of `GET /api/v1/runs` take an RFC 3339 timestamp only, with any offset, and fractions of a second are allowed. The statistics routes take the wider range bounds of `sortie stats`, which are described in [run-statistics.md](../observability/run-statistics.md).
 
@@ -168,7 +168,7 @@ Other cursors also continue on `GET /api/v1/runs`: `history.next_cursor` of the 
 
 The issue detail holds at most 50 runs and 50 recent events, and a group holds at most 5 runs. These limits are not part of the published contract. The detail is fetched again up to once a second, so it does not carry all retained events. `GET /api/v1/runs/{dispatch_id}/events` does.
 
-A filter that matches few runs reads the history down to its start, with SQLite through the one database connection that the orchestrator uses too. It therefore takes longer than a page of recent runs.
+A filter that matches few runs reads the history down to its start, with SQLite through the one database connection that the orchestrator uses too. It therefore takes longer than a page of recent runs. A search with `q` or `text` also reads the key and title of every run, once for each page.
 
 ## Operator actions
 

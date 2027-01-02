@@ -47,6 +47,9 @@ func TestRunsQueryBoundary(t *testing.T) {
 		{name: "issues: repeated issue", path: groupsPath, query: "issue=a&issue=b", wantParam: "issue"},
 		{name: "issues: empty values read as absent", path: groupsPath, query: "issue=&rule=&status=&stage=&cursor=&limit="},
 		{name: "issues: limit at upper bound", path: groupsPath, query: "limit=50"},
+		{name: "issues: q too long", path: groupsPath, query: "q=" + strings.Repeat("n", 257), wantParam: "q"},
+		{name: "issues: text too long", path: groupsPath, query: "text=" + strings.Repeat("n", 257), wantParam: "text"},
+		{name: "issues: q and text of two-byte letters at the longest", path: groupsPath, query: "q=" + strings.Repeat("ш", 256) + "&text=" + strings.Repeat("ш", 256)},
 	}
 
 	for _, tt := range tests {

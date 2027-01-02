@@ -218,7 +218,7 @@ export function getRuns(
 }
 
 export function getIssueGroups(
-  q: HistoryFilter & { q?: string; cursor?: string; limit?: number },
+  q: HistoryFilter & { q?: string; text?: string; cursor?: string; limit?: number },
   signal?: AbortSignal,
 ): Promise<IssueGroupsResponse> {
   return getJson<IssueGroupsResponse>(withQuery("runs/issues", { ...q }), signal);

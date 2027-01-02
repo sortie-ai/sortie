@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sortie-ai/sortie/internal/orchestrator"
 	"github.com/sortie-ai/sortie/internal/redact"
@@ -16,6 +17,11 @@ import (
 const (
 	defaultIssueGroupsLimit = 20
 	maxIssueGroupsLimit     = 50
+
+	// maxSearchLength bounds the work of a search, which compares every word
+	// with every run while it holds the store's one connection. It fits the
+	// whole title of an issue.
+	maxSearchLength = 256
 
 	// issueGroupRunsPageSize is how many runs a group carries before it hands
 	// the rest to GET /api/v1/runs.
@@ -45,7 +51,7 @@ type issueGroupResponse struct {
 	Totals            historyTotalsResponse `json:"totals"`
 }
 
-var issueGroupsParams = []string{"issue", "q", "rule", "status", "stage", "cursor", "limit"}
+var issueGroupsParams = []string{"issue", "q", "text", "rule", "status", "stage", "cursor", "limit"}
 
 // parseIssueGroupsQuery validates every parameter of GET /api/v1/runs/issues
 // before any read. An empty value reads as absent, and Limit is the page size
@@ -58,11 +64,17 @@ func parseIssueGroupsQuery(values url.Values) (IssueGroupQuery, error) {
 	q := IssueGroupQuery{
 		IssueKey:    values.Get("issue"),
 		Search:      values.Get("q"),
+		Text:        values.Get("text"),
 		Status:      values.Get("status"),
 		StageTarget: values.Get("stage"),
 		Limit:       defaultIssueGroupsLimit,
 	}
 
+	for _, name := range []string{"q", "text"} {
+		if utf8.RuneCountInString(values.Get(name)) > maxSearchLength {
+			return IssueGroupQuery{}, &paramError{name, "must have at most 256 characters"}
+		}
+	}
 	if v := values.Get("limit"); v != "" {
 		limit, err := strconv.Atoi(v)
 		if err != nil || limit < 1 || limit > maxIssueGroupsLimit {

@@ -93,6 +93,7 @@ func (r runHistoryReader) QueryIssueGroups(ctx context.Context, q server.IssueGr
 	groups, err := r.store.QueryIssueGroups(ctx, storage.IssueGroupFilter{
 		IssueKey:    q.IssueKey,
 		Search:      q.Search,
+		Text:        q.Text,
 		RuleName:    q.RuleName,
 		Status:      q.Status,
 		StageTarget: q.StageTarget,

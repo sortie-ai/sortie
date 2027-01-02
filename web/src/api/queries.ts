@@ -137,10 +137,8 @@ async function fetchHasRun(signal: AbortSignal): Promise<boolean> {
 
 const ISSUE_LOOKUP_LIMIT = 5;
 
-// The server matches an issue key exactly, case included, so a key typed in
-// lowercase is also asked for in uppercase.
 async function fetchIssueLookup(query: string, signal: AbortSignal): Promise<IssueGroupResponse[]> {
-  const answer = await getIssueGroups({ q: query, limit: ISSUE_LOOKUP_LIMIT }, signal);
+  const answer = await getIssueGroups({ text: query, limit: ISSUE_LOOKUP_LIMIT }, signal);
   return answer.groups ?? [];
 }
 
