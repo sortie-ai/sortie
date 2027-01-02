@@ -21,6 +21,9 @@ function start_service(once_mode):
 
   open_or_create_sqlite_db()
   run_schema_migrations()
+  // Section 15.8: every start, with or without the block and an HTTP port. A relative secret_file starts at the directory of the workflow file.
+  reconcile_access_declaration(cfg.access)               // one transaction, not cancelled by a stop signal; an error fails startup
+  remove_from_own_environment(variables_named_by(cfg.access))   // also for a block that was not applied; before any hook or agent starts
   host_socket = listen_on_host_socket()                   // early, so a command that connects now waits; null on Windows, and after a failure, which is a warning
   load_rate_layers()                                     // token_rates, the operator table, the last good fetched table beside the database, the embedded table
   price_unrecorded_runs_once()                           // rows written before costs were recorded, under the rates in force now; a failure is logged, startup continues, and the next start retries

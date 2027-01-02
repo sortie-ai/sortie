@@ -2,7 +2,6 @@ package storage
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"strings"
 	"time"
@@ -59,9 +58,8 @@ type Attribution struct {
 // AuthState is the authentication state of the deployment.
 type AuthState struct {
 	Mode           string
-	LegacyTrust    bool              // an earlier release created the store
-	AccessRevision int64             // 0 until an access declaration is applied
-	AccessDigest   [sha256.Size]byte // of the resolved declaration at AccessRevision
+	LegacyTrust    bool  // an earlier release created the store
+	AccessRevision int64 // 0 until an access declaration is applied
 
 	HasAdministrator bool // an enabled principal holds RoleAdmin on RootScopeID
 }

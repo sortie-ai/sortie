@@ -154,6 +154,7 @@ var staticKnownExtensionKeys = map[string]bool{
 	"worker":      true,
 	"token_rates": true,
 	"price_table": true,
+	"access":      true,
 }
 
 // FrontMatterWarning represents a single advisory diagnostic from

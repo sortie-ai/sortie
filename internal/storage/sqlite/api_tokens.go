@@ -49,13 +49,9 @@ func (s *Store) CreateAPIToken(ctx context.Context, token storage.APIToken, sess
 		}
 	}
 
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO api_tokens (id, principal_id, name, prefix, token_hash, role_cap, expires_at, last_used_at, revoked_at, declared)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?)`,
-		token.ID, token.PrincipalID, token.Name, token.Prefix, hex.EncodeToString(token.Hash[:]), token.RoleCap,
-		identityTime(token.ExpiresAt), identityTime(token.LastUsedAt), token.Declared,
-	); err != nil {
-		return fmt.Errorf("insert api token %q for principal %q: %w", token.ID, token.PrincipalID, err)
+	token.RevokedAt = time.Time{}
+	if err := insertAPIToken(ctx, tx, token); err != nil {
+		return err
 	}
 
 	if err := appendAuditEvent(ctx, tx, storage.AuditEvent{
@@ -70,6 +66,19 @@ func (s *Store) CreateAPIToken(ctx context.Context, token storage.APIToken, sess
 
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit create api token %q for principal %q: %w", token.ID, token.PrincipalID, err)
+	}
+	return nil
+}
+
+// insertAPIToken appends no audit event.
+func insertAPIToken(ctx context.Context, tx *sql.Tx, token storage.APIToken) error {
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO api_tokens (id, principal_id, name, prefix, token_hash, role_cap, expires_at, last_used_at, revoked_at, declared)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		token.ID, token.PrincipalID, token.Name, token.Prefix, hex.EncodeToString(token.Hash[:]), token.RoleCap,
+		identityTime(token.ExpiresAt), identityTime(token.LastUsedAt), identityTime(token.RevokedAt), token.Declared,
+	); err != nil {
+		return fmt.Errorf("insert api token %q for principal %q: %w", token.ID, token.PrincipalID, err)
 	}
 	return nil
 }

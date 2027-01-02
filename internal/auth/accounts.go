@@ -45,6 +45,7 @@ type ServiceAccount struct {
 	Role       Role // zero when the account holds none
 	Disabled   bool
 	LastUsedAt time.Time // of any of its tokens, zero until the first use
+	Declared   bool      // the access declaration has named it
 }
 
 // APIToken describes an API token without its secret.
@@ -55,6 +56,7 @@ type APIToken struct {
 	ExpiresAt  time.Time // zero when the token does not expire
 	LastUsedAt time.Time // zero until the first use
 	RevokedAt  time.Time // zero while the token is not revoked
+	Declared   bool      // the access declaration has named it
 }
 
 // TokenOwner says whose API tokens a call is about. Build it with
@@ -138,6 +140,7 @@ var (
 	ErrServiceAccountNameTaken = errors.New("service account name is taken")
 	ErrServiceAccountNotFound  = errors.New("unknown service account")
 	ErrServiceAccountDisabled  = errors.New("service account is disabled")
+	ErrDeclaredServiceAccount  = errors.New("service account is managed by the access declaration")
 
 	ErrTokenName     = errors.New("token name breaks the name rule")
 	ErrTokenExpiry   = errors.New("token expiry is not a time in the future")
@@ -503,6 +506,7 @@ func (a *Accounts) ServiceAccounts(ctx context.Context) ([]ServiceAccount, error
 			Role:       role,
 			Disabled:   !s.DisabledAt.IsZero(),
 			LastUsedAt: s.LastUsedAt,
+			Declared:   s.Declared,
 		}
 	}
 	return accounts, nil
@@ -530,14 +534,15 @@ func (a *Accounts) CreateServiceAccount(ctx context.Context, by Principal, name,
 
 // ChangeServiceAccountRole gives the service account that role. It returns
 // ErrRole, ErrServiceAccountNotFound, ErrServiceAccountDisabled,
-// ErrLastAdministrator, ErrSetupRequired, or a store error.
+// ErrDeclaredServiceAccount, ErrLastAdministrator, ErrSetupRequired, or a store
+// error.
 func (a *Accounts) ChangeServiceAccountRole(ctx context.Context, by Principal, accountID, role string) error {
 	return a.changeRole(ctx, by, serviceAccountKind, accountID, role)
 }
 
 // DisableServiceAccount ends the account's API tokens for good. Disabling
 // twice is a no-op. It returns ErrServiceAccountNotFound,
-// ErrLastAdministrator, or a store error.
+// ErrDeclaredServiceAccount, ErrLastAdministrator, or a store error.
 func (a *Accounts) DisableServiceAccount(ctx context.Context, by Principal, accountID string) error {
 	return a.disable(ctx, by, serviceAccountKind, accountID)
 }
@@ -564,6 +569,7 @@ func (a *Accounts) APITokens(ctx context.Context, owner TokenOwner) ([]APIToken,
 			ExpiresAt:  t.ExpiresAt,
 			LastUsedAt: t.LastUsedAt,
 			RevokedAt:  t.RevokedAt,
+			Declared:   t.Declared,
 		}
 	}
 	return tokens, nil
@@ -572,7 +578,7 @@ func (a *Accounts) APITokens(ctx context.Context, owner TokenOwner) ([]APIToken,
 // IssueAPIToken creates a token for owner. The plaintext is not stored and
 // cannot be read again. It returns ErrTokenName, ErrRole, ErrTokenExpiry,
 // ErrTokenRole for a role above that of a user who owns the token,
-// ErrSessionEnded when the session of a [SessionOwner] is gone, the not-found
+// ErrDeclaredServiceAccount, ErrSessionEnded when the session of a [SessionOwner] is gone, the not-found
 // or disabled error of the kind of owner, or a store error.
 func (a *Accounts) IssueAPIToken(ctx context.Context, by Principal, owner TokenOwner, request APITokenRequest) (issued APIToken, plaintext string, err error) {
 	if _, err := storage.PrincipalNameKey(request.Name); err != nil {
@@ -686,7 +692,11 @@ func (a *Accounts) changeRole(ctx context.Context, by Principal, kind principalK
 }
 
 func (a *Accounts) disable(ctx context.Context, by Principal, kind principalKind, id string) error {
-	if _, err := a.findPrincipal(ctx, kind, id); err != nil {
+	p, err := a.findPrincipal(ctx, kind, id)
+	if err != nil {
+		return err
+	}
+	if err := refuseDeclared(p); err != nil {
 		return err
 	}
 	if err := a.writes.DisablePrincipal(ctx, id, a.now(), attributionOf(by)); err != nil {
@@ -751,6 +761,14 @@ func (a *Accounts) requireEnabled(ctx context.Context, kind principalKind, id st
 	}
 	if !p.DisabledAt.IsZero() {
 		return kind.disabled
+	}
+	return refuseDeclared(p)
+}
+
+// A disabled account passes, so that it answers as any disabled one does.
+func refuseDeclared(p storage.Principal) error {
+	if p.Declared && p.DisabledAt.IsZero() {
+		return ErrDeclaredServiceAccount
 	}
 	return nil
 }

@@ -231,6 +231,16 @@ func TestAdminTokenIssuedWithSortieStopped(t *testing.T) {
 	}
 }
 
+func TestAdminTokenGenerate(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	code, stdout, stderr := stoppedRunAdmin(t, "token", "generate")
+
+	if code != 0 || len(stdout) < 2 || strings.Index(stdout, "\n") != len(stdout)-1 {
+		t.Errorf("runAdmin(token generate) = %d, stdout %q, want 0 and one line; stderr: %s", code, stdout, stderr)
+	}
+}
+
 func TestAdminRefusesAStoreItCannotUse(t *testing.T) {
 	tests := []struct {
 		name    string

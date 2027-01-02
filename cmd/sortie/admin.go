@@ -37,6 +37,7 @@ type adminCommand struct {
 	takesRole       bool
 	takesTokenFlags bool
 	takesBaseURL    bool
+	storeless       bool // reads no workflow file and reaches no database
 	run             func(context.Context, *adminCall) error
 }
 
@@ -59,6 +60,8 @@ var adminCommands = map[string]adminCommand{
 	"token list":   {takesName: true, run: forKind(serviceAccounts, adminTokenList)},
 	"token create": {takesName: true, takesTokenFlags: true, run: forKind(serviceAccounts, adminTokenCreate)},
 	"token revoke": {takesName: true, takesTokenID: true, run: forKind(serviceAccounts, adminTokenRevoke)},
+
+	"token generate": {storeless: true, run: adminTokenGenerate},
 
 	"personal-token list":   {takesName: true, run: forKind(userAccounts, adminTokenList)},
 	"personal-token create": {takesName: true, takesTokenFlags: true, run: forKind(userAccounts, adminTokenCreate)},
@@ -139,6 +142,9 @@ func (c *adminCall) lookUpCommand(args []string) (command adminCommand, rest []s
 func (c *adminCall) execute(ctx context.Context, command adminCommand, args []string) error {
 	if err := c.parse(command, args); err != nil {
 		return err
+	}
+	if command.storeless {
+		return command.run(ctx, c)
 	}
 	_, cfg, dbPath, err := loadStoreConfig(c.workflowPath)
 	if err != nil {
@@ -224,6 +230,13 @@ func (c *adminCall) parse(command adminCommand, args []string) error {
 	}
 
 	positional := flags.Args()
+	if command.storeless {
+		// The argument is not repeated, because it may be a token.
+		if len(positional) > 0 {
+			return refusef("%s takes no argument.", c.command)
+		}
+		return nil
+	}
 	if command.takesName {
 		if len(positional) == 0 {
 			return refusef("%s needs a NAME.", c.command)
@@ -555,6 +568,14 @@ func (c *adminCall) print(format string, args ...any) error {
 
 func (c *adminCall) note(format string, args ...any) {
 	fmt.Fprintf(c.stderr, format+"\n", args...) //nolint:errcheck // stderr write failure is unrecoverable
+}
+
+func adminTokenGenerate(_ context.Context, c *adminCall) error {
+	if err := c.print("%s", auth.GenerateServiceAccountToken()); err != nil {
+		return err
+	}
+	c.note("Sortie stored nothing. To use the token, declare it under access in the workflow file.")
+	return nil
 }
 
 type adminLink struct {

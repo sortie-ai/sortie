@@ -189,6 +189,8 @@ Commands:
                                     Issue an API token for a service account
                                     and print it once
   token revoke NAME TOKEN-ID        Revoke an API token
+  token generate                    Print a new token to declare under access;
+                                    stores nothing and reads no workflow file
   personal-token list NAME          List the personal API tokens of a user
   personal-token create --name TOKEN-NAME [--role ROLE] [--expires-at TIME] NAME
                                     Issue a personal API token for a user

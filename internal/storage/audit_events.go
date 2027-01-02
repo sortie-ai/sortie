@@ -21,6 +21,9 @@ const (
 	AuditRetryRequested          = "retry_run_requested"
 	AuditReactionCheckRequested  = "reaction_check_requested"
 	AuditAuthModeChanged         = "auth_mode_changed"
+	AuditAccessRevisionChanged   = "access_revision_changed"
+	AuditPrincipalEnabled        = "principal_enabled"
+	AuditAPITokenChanged         = "api_token_changed"
 )
 
 // AuditEvent is one action in the audit trail. Nothing changes or deletes it, so
@@ -32,7 +35,7 @@ type AuditEvent struct {
 	Action      string
 	PrincipalID string // principal acted on, or owner of the thing acted on
 	ObjectID    string // scope of a role binding, public ID of an API token, or issue of an operator action
-	Detail      string // role, purpose, authentication mode, reaction kind, or attention item kind
+	Detail      string // role, purpose, authentication mode, access revision, reaction kind, or attention item kind
 }
 
 // RequestedActionStore records what a caller asked the event loop for. Each

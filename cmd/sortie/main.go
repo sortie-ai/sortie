@@ -376,6 +376,20 @@ func printSetupLink(stderr io.Writer, link, chosenToken string) {
 	fmt.Fprintf(stderr, "No administrator exists. Create one with this link. %s\n%s\n", terms, link) //nolint:errcheck // stderr write failure is unrecoverable
 }
 
+// placeSecretFiles puts each relative secret file of d under workflowDir.
+func placeSecretFiles(d *auth.Declaration, workflowDir string) {
+	if d == nil {
+		return
+	}
+	for _, account := range d.Accounts {
+		for i := range account.Tokens {
+			if token := &account.Tokens[i]; token.File != "" {
+				token.File = fromWorkflowDir(token.File, workflowDir)
+			}
+		}
+	}
+}
+
 func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer) int {
 	startedAt := time.Now()
 	br, code := boot(ctx, bootParams{args: args, stdout: stdout, stderr: stderr})
@@ -444,6 +458,19 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
 		return 1
 	}
 	defer store.Close() //nolint:errcheck // best-effort cleanup at shutdown
+
+	// A stop signal during startup must reach the normal shutdown instead of
+	// failing these calls as a broken database.
+	startCtx := context.WithoutCancel(ctx)
+	placeSecretFiles(br.access, workflowDir)
+	if err := auth.ReconcileDeclaration(startCtx, store, br.access, br.logger); err != nil {
+		br.logger.Error("failed to apply the access declaration", slog.Any("error", err))
+		return 1
+	}
+	// No agent, hook, or other child process may inherit a declared secret.
+	for _, name := range br.access.Variables() {
+		os.Unsetenv(name) //nolint:errcheck,gosec // fails only for a malformed name, and resolveAccess admits none
+	}
 
 	// The socket comes this early so that a command that connects while the
 	// start still talks to the tracker waits in the listen queue.
@@ -993,9 +1020,6 @@ func run(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer)
 		certificateHealth = certificate.Health
 	}
 
-	// A stop signal during startup must reach the normal shutdown instead of
-	// failing these calls as a broken database.
-	startCtx := context.WithoutCancel(ctx)
 	var chain *auth.Chain
 	var accounts *auth.Accounts
 	if serverEnabled || hostListener != nil {

@@ -506,7 +506,7 @@ hooks:
 
 > **Note:** `after_create` runs only when Sortie first creates the per-issue workspace directory, so the directory is empty when the clone runs. If `after_create` fails, Sortie removes the directory before the next retry, so a retry also starts from an empty directory. A clone error such as "destination path already exists" or "directory not empty" does not come from this example on the normal path.
 >
-> Hooks also run with a restricted environment: an allowlist (including `HOME` and `SSH_AUTH_SOCK`) plus the `SORTIE_*` variables of the Sortie process other than `SORTIE_SETUP_TOKEN`, `SORTIE_RULE_NAME`, and `SORTIE_STAGE`. Sortie strips any variable outside that set, such as `GIT_SSH_COMMAND`, so an SSH clone must reach its key through the SSH agent (`SSH_AUTH_SOCK`) or through `~/.ssh` via `HOME`, not through a stripped variable. See Section 6.2 for the full allowlist.
+> Hooks also run with a restricted environment: an allowlist (including `HOME` and `SSH_AUTH_SOCK`) plus the `SORTIE_*` variables of the Sortie process other than `SORTIE_SETUP_TOKEN`, `SORTIE_RULE_NAME`, `SORTIE_STAGE`, and the variables that [`access`](#declarative-access) names. Sortie strips any variable outside that set, such as `GIT_SSH_COMMAND`, so an SSH clone must reach its key through the SSH agent (`SSH_AUTH_SOCK`) or through `~/.ssh` via `HOME`, not through a stripped variable. See Section 6.2 for the full allowlist.
 
 | Field           | Type                           | Required | Default  | Dynamic Reload         | Description                                                                          |
 | --------------- | ------------------------------ | -------- | -------- | ---------------------- | ------------------------------------------------------------------------------------ |
@@ -2385,6 +2385,7 @@ Rules:
 - Values MAY be quoted with single or double quotes; quotes are stripped but no escape processing is performed.
 - Keys MUST match `[A-Za-z_][A-Za-z0-9_]*`.
 - Only `SORTIE_*` prefixed keys are loaded; other keys are silently ignored. `SORTIE_SETUP_TOKEN` has no effect in a `.env` file.
+- The file does not feed the [`access` block](#declarative-access): a `secret` variable is read from the process environment only.
 - Variable interpolation within `.env` values is **not** supported.
 
 #### Precedence
@@ -2415,6 +2416,7 @@ For path fields (`workspace.root`, `db_path`), tilde (`~`) expansion still appli
 | `reactions.*` (including `reactions.label_commands`) | No override variables exist; reaction configuration comes from WORKFLOW.md |
 | `dispatch.*`                           | No override variables exist; rule definitions, the candidate order, and template paths come from WORKFLOW.md |
 | `comment_feed.*`                       | No override variables exist; the feed's configuration comes from WORKFLOW.md |
+| `access`                               | No override variables exist, also not for `revision`; the declaration comes from WORKFLOW.md |
 | `self_review.*`                        | Verification commands are security-sensitive privileged configuration that must come from the version-controlled WORKFLOW.md |
 | Extensions (`server`, `worker`, `token_rates`, the rest of `price_table`, etc.) | Extension-defined; would couple core env parsing to extensions. `price_table.fetch` is the one extension field with an override, `SORTIE_PRICE_TABLE_FETCH` |
 | `logging.level` (via extensions)       | Resolved from `--log-level` flag; not part of typed config layer |
@@ -2514,7 +2516,7 @@ Add a range only when `peer` is your proxy. Sortie does not revoke a token that 
 
 Sortie identifies the caller of every route except the probes `/livez` and `/readyz`, `/`, the dashboard, the sign-in and exchange routes, and `/metrics` while authentication is off or when `server.metrics_anonymous` serves the request. The probes stay anonymous in every mode with unchanged bodies. A caller is a principal that holds a role on the deployment: `viewer` reads every `GET` route except those that manage users, service accounts, their tokens, and role bindings, the change stream and `/metrics` included; `operator` also calls every state-changing route; and `admin` also manages users, service accounts, their tokens, and role bindings. Every user, with any role or none, manages their own [personal API tokens](#personal-api-tokens). A browser signs in with a password and holds a server-side session in a cookie. A machine sends an [API token](#service-accounts-and-api-tokens) as `Authorization: Bearer <token>` on every route, the change stream and `/metrics` included. A credential never goes in a query string.
 
-Authentication is off until the first administrator exists, and creating that administrator turns it on. Sortie refuses to remove the last administrator, and no configuration setting turns authentication off. [`sortie admin auth off`](#sortie-admin-commands) does. While it is off:
+Authentication is off until the first administrator exists, and creating that administrator turns it on. The API and `sortie admin` refuse to remove the last administrator. An [`access` block](#declarative-access) can remove it, and authentication then stays on, because no configuration setting turns it off. [`sortie admin auth off`](#sortie-admin-commands) does. While it is off:
 
 - On a store created before authentication shipped, a caller without a credential is served with the `operator` role, which covers everything it can do today but not managing users or tokens. While the server is reachable beyond loopback, Sortie logs a warning at every start and shows a banner in the dashboard. The server counts as reachable beyond loopback when it listens on an address other than a loopback one, or when `server.allowed_hosts` or `server.public_url` holds a host name other than `localhost`. For the banner, it also counts once Sortie has served a request without a credential under a `Host` it does not accept. The banner says how to turn authentication on from the machine that runs Sortie, names each such `Host` that was served, and gives the `server.allowed_hosts` lines for those names. A person can dismiss it in their own browser, and it returns when a `Host` name is served that was not dismissed.
 - On a store created afterward, such a caller reaches only the probes, `/`, the dashboard, `/metrics`, and the sign-in and setup routes, and every other route answers `401` with the remedies. In a browser, the dashboard shows a first screen with both remedies and the `server.trust_network: true` line ready to copy, and once an administrator exists it shows a sign-in screen. The same holds for a caller on the same host, because a proxy or a tunnel on that host makes a remote caller look local. Once an administrator exists, as after `sortie admin auth off`, the `401` asks for a credential and no longer for setup.
@@ -2544,11 +2546,17 @@ The dashboard marks with `Sortie-Automatic` the requests it sends more than 5 se
 | `server.allow_insecure_transport` | boolean | `false` | Accepts a credential over every transport. A `$VAR` reference is a string, so it is refused. |
 | `server.metrics_anonymous` | boolean | `false` | Serves `/metrics` without a credential with authentication on or off, also while Sortie cannot read its store, to a request with an accepted `Host` or without one. A token in such a scrape is not read, so [leave it out](#get-metrics--prometheus-scrape-endpoint). Whoever reaches the port then reads model names and the first 64 characters of each self-review verification command. A `$VAR` reference is a string, so it is refused. |
 
-All of these keys require a restart, but a [renewed certificate](#https-and-proxies) behind an unchanged path does not. `sortie validate` checks their values and does not read the certificate files. In the process-level configuration, or in the front matter of a single-workflow deployment, `access` declares service accounts, their role bindings, and their tokens, and every token secret is a `$VAR` reference:
+All of these keys require a restart, but a [renewed certificate](#https-and-proxies) behind an unchanged path does not. `sortie validate` checks their values and does not read the certificate files.
+
+#### Declarative access
+
+The `access` block in the front matter declares service accounts, their roles, and their [API tokens](#service-accounts-and-api-tokens), so that Helm, Terraform, or GitOps can set them up without a person. Every start brings the store in line with the block, also with `server.port: 0` and under `--once`.
+
+> **Upgrading:** Once this release has opened a database, v1.34.0 refuses to start on it, with or without `access`. Copy the database before you upgrade, because going back needs that copy.
 
 ```yaml
 access:
-  revision: 1
+  revision: 3
   service_accounts:
     - name: ci
       bindings:
@@ -2556,16 +2564,63 @@ access:
       tokens:
         - name: ci-main
           secret: $SORTIE_CI_TOKEN
+        - name: ci-next
+          secret_file: /run/secrets/sortie-ci-next
           role: viewer
 ```
 
-`bindings[].scope` defaults to the root deployment scope, and `tokens[].role` is an optional cap. Sortie reconciles the declaration into the store at every start: a changed secret replaces the stored hash, an entry you remove is disabled, and the API serves declared accounts as read-only. Raise `revision` with every change, including a new value of a referenced variable. Sortie refuses to start with a declaration whose revision is lower than the one it last applied, or equal to it with different resolved values, so an older copy of the configuration or a stale secret cannot bring back a rotated or removed token. Agents and hooks never receive the variables the declaration names.
+| Key | Rule |
+| --- | --- |
+| `revision` | Required. An integer of 0 or more. |
+| `allow_empty` | Boolean, `false` by default. Permits an empty `service_accounts`. |
+| `service_accounts` | Required list. An empty one fails the load unless `allow_empty` is `true`. |
+| `service_accounts[].name` | Required. Follows the name rule under [`POST /api/v1/users`](#post-apiv1users) and is unique in the list without regard to letter case. |
+| `service_accounts[].bindings` | Required list of exactly one element. |
+| `bindings[].role` | Required. `viewer`, `operator`, or `admin`. |
+| `bindings[].scope` | Optional. Only `root`, which is also the default. |
+| `service_accounts[].tokens` | Required list, not empty. |
+| `tokens[].name` | Required. Same rule as an account name, unique within its account. |
+| `tokens[].secret` | Exactly `$NAME` or `${NAME}`, where `NAME` matches `[A-Za-z_][A-Za-z0-9_]*`. A literal value fails the load. |
+| `tokens[].secret_file` | A path that is not empty. A leading `~` is expanded, and a relative path starts at the directory of the workflow file. A `$` is refused. |
+| `tokens[].role` | Optional role cap: `viewer`, `operator`, or `admin`. |
+
+A token entry has exactly one of `secret` and `secret_file`, and an unknown key at any level fails the load.
+
+**First token.** [`sortie admin token generate`](#sortie-admin-commands) prints a token on any machine, also before the first start. Put it into your secret store, name the variable or the file in the block, and start Sortie. The client sends it as it sends any API token.
+
+**Secrets.** Every value has the [service account token form](#service-accounts-and-api-tokens), and white space at either end is ignored. A `secret` variable comes from the process environment of Sortie, never from a `.env` file. A missing variable or file, an empty value, a value of another form, or one value in two entries ends the start with status `1`, and the error names each faulty entry with its variable or file. `sortie validate` checks the shape of the block and reads no secret.
+
+**Restart and revision.** A change to `access`, or to a secret behind it, applies at the next start, so restart Sortie after it. Raise `revision` with every change of the entries. A new value behind the same reference needs no raise. When it is lower than the last applied one, Sortie starts, reads no secret, changes nothing, and logs a warning with both numbers, so an older copy cannot undo a newer one. The same revision is applied again at every start. An older copy under the same revision therefore ends the accounts and tokens that only the newer copy names, and their values are then refused for good. A start that changes something logs `access declaration applied`, and the audit trail records each change under `system`.
+
+**Overlap.** To replace a token without a gap, add a second token entry, raise `revision`, and restart. Move the clients, check that `LAST USED` of the new token shows a time, then remove the first entry, raise `revision`, and restart. Automation can reach the same overlap without editing the block: rotate the values of two standing entries in turn, or move the value of a `current` entry to a `previous` one when you write a new `current` value. A new value behind a reference ends the old one at the next start.
+
+**Leak.** Revoke the token through the API or `sortie admin token revoke NAME TOKEN-ID`, and the next request with it answers `401`. Then replace the secret. Until you do, every start logs that the value was refused. For a token that grants `admin`, also follow [When a token leaks](#personal-api-tokens).
+
+**What ends a token.** A token is its value. It takes the account, name, and cap of the entry that carries that value, and has no expiry, so moving a value between entries or renaming an entry keeps its clients working. A token issued by hand whose value the block carries becomes declared in the same way. A declared token ends at the next start when the block stops carrying its value. The value of an ended token is refused for good, under every revision, whoever ended it. The exception: while an entry of an account carries a refused value, a live declared token of that account that no entry carries stays, and takes the cap of the entry with its name. It ends only when no entry has its name or that entry brings a value new to the store. A stale secret therefore does not cut off the clients that hold the current one.
+
+**Removing an account.** Removing the entry of an account disables it at the next start and ends for good every token whose value no other entry carries, those issued by hand included. Naming it again enables it, but its clients need new values. To remove the last account, write `service_accounts: []` with `allow_empty: true`. Without that key the empty list fails the load: the next start exits, and a running Sortie dispatches nothing until you fix the file. A configuration without the `access` block changes nothing: declared accounts stay enabled and read-only, and every start warns.
+
+**Read-only accounts.** On an enabled declared account, the API and `sortie admin` refuse a role change, a disable, and a new token with `409` `declared_service_account`. Revoking one of its tokens works.
+
+**Accounts made by hand.** When a declared name belongs to an existing service account, the block takes it over: the account gets the declared role, becomes read-only, and is enabled if it was disabled, while the tokens it lost stay revoked. Live tokens that the block does not carry keep working, and a declared role never raises what they grant: after every start such a token grants the lower of what it granted before and the declared role. Every start names these tokens in a warning until you revoke them or declare their values.
+
+**Administrators.** A declared `admin` turns authentication on at that start, so give every client its token first. Removing that account or lowering its role leaves authentication on. When no administrator remains, every start logs an error that tells you to run `sortie admin setup-link` on the host.
+
+**Variables.** A start removes every variable that `access` names from its environment, so agents, hooks, self-review commands, the tool server, `<workspace>/.sortie/mcp.json`, and remote hosts do not get it, also when `worker.ssh_pass_env` lists it. No other setting may use such a variable: the load fails when a setting references it, and when it is `SORTIE_SETUP_TOKEN`, `SORTIE_ENV_FILE`, or the variable of an [environment override](#3-environment-variable-overrides). Two names that differ only in letter case count as one, because Windows does not tell them apart. The scripts of `hooks`, `self_review`, and `reactions` are not checked, and one that references the variable finds it unset. This keeps a secret from reaching an environment dump or a workspace file by accident, and it is not isolation. A process of the same user can read every secret file that Sortie can read, and on Linux, for as long as Sortie runs, the environment it was started with in `/proc/<pid>/environ`. Only another user or another host is a boundary.
+
+**Limits.**
+
+- Sortie knows only the values that a start has stored. A value replaced before any start applied it, or after the backup that you restore was taken, looks new. After a restore, start with the current configuration first, and revoke again what you revoked after the backup.
+- A store from another environment can hold a higher revision than your block. Set `revision` above the number in the warning to apply the block.
+- A rollback brings back nothing that the newer block ended. An account that it removed stays disabled, and applying the older entries under a raised revision ends every account and token that only the newer block names.
+- Renaming an account or a token entry in the same start in which a stale secret arrives ends the current token.
+- While an entry has a refused value, moving values between the other entries of the account ends no token. A token that you meant to retire that way stays until you replace the refused value or revoke it.
 
 #### Service accounts and API tokens
 
-A service account is the identity of a script, CI job, scraper, or other program that is not a person. It holds a role, has no password, and outlives whoever created it. It calls Sortie with its API tokens. An administrator manages service accounts and their tokens through the [API](#get-apiv1service-accounts), and whoever controls the host does so with [`sortie admin`](#sortie-admin-commands), also while authentication is off and while Sortie is stopped.
+A service account is the identity of a script, CI job, scraper, or other program that is not a person. It holds a role, has no password, and outlives whoever created it. It calls Sortie with its API tokens. An administrator manages service accounts and their tokens through the [API](#get-apiv1service-accounts), and whoever controls the host does so with [`sortie admin`](#sortie-admin-commands), also while authentication is off and while Sortie is stopped. An [`access` block](#declarative-access) creates them without a person.
 
-A service account follows the rules of a user for names, roles, disabling, and the last administrator. Disabling one is final, ends all of its tokens, and keeps its name taken. Names are unique among service accounts, so a user and a service account can share one.
+A service account follows the rules of a user for names, roles, and disabling. Disabling one ends all of its tokens and keeps its name taken, and only an [`access` block](#declarative-access) that names the account enables it again. Names are unique among service accounts, so a user and a service account can share one.
 
 **Issue a token.** Create the account, then issue a token for it:
 
@@ -2582,11 +2637,11 @@ curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7678/api/v1/state
 
 **Before you turn authentication on.** Give every script its token while Sortie still serves callers without a credential, then check `sortie admin token list NAME`. A time under `LAST USED` shows that the client sends its token, and `never` shows that it does not. A scrape that `server.metrics_anonymous` serves is the exception: Sortie does not read its token, so `LAST USED` does not show whether the scraper sends one. A client on another machine has to send its token over HTTPS, or through another [transport that Sortie accepts](#https-and-proxies): otherwise Sortie refuses the request, and `LAST USED` stays `never`. A client with a valid token sees no difference when authentication turns on.
 
-**Replace or retire.** To replace a token, issue a second one, deploy it, wait until its `LAST USED` shows a time, and revoke the first. Revoke a leaked token at once: the next request on which Sortie reads it answers `401`. To retire a script, disable its account. A scraper that `server.metrics_anonymous` serves needs no token, and a new one would get no time under `LAST USED`. Instead of replacing its token, remove it from the scraper configuration and revoke it once no other client uses it.
+**Replace or retire.** To replace a token, issue a second one, deploy it, wait until its `LAST USED` shows a time, and revoke the first. Revoke a leaked token at once: the next request on which Sortie reads it answers `401`. To retire a script, disable its account. A [declared account](#declarative-access) is changed in the `access` block instead. A scraper that `server.metrics_anonymous` serves needs no token, and a new one would get no time under `LAST USED`. Instead of replacing its token, remove it from the scraper configuration and revoke it once no other client uses it.
 
 **Token form.** A service account token is `sortie_sa_`, then 40 lowercase hexadecimal digits of random data, then 8 lowercase hexadecimal digits of checksum. It has 58 characters and matches `sortie_sa_[0-9a-f]{48}`, the pattern to give a secret scanner. The checksum is the CRC-32 (IEEE, as in gzip) of the ASCII characters before it, most significant digit first, padded with zeros. For `sortie_sa_0123456789abcdef0123456789abcdef01234567` the checksum is `dce7f282`.
 
-**Name, role cap, and expiry.** Every token has a name, and tokens of one account can share it. The role cap (`--role`, or `role` in the API) is optional. On every request a service account token grants the lower of the cap and the current role of the account, so a cap above that role is accepted, and a new role of the account applies to the next request. Without a cap the token grants the role of the account. The expiry (`--expires-at`, or `expires_at`) is optional too: an RFC 3339 time in the future, such as `2027-06-30T00:00:00Z`. Leave either out for no cap or no expiry. An empty value is refused, so an unset variable in a script does not issue a token with more rights or a longer life than you meant. A token that grants `admin`, a personal one included, can issue service account tokens without a cap or an expiry, so its own expiry does not bound what its holder can do.
+**Name, role cap, and expiry.** Every token has a name, and tokens of one account can share it. The role cap (`--role`, or `role` in the API) is optional. On every request a service account token grants the lower of the cap and the current role of the account, so a cap above that role is accepted, and a new role of the account applies to the next request. A role set by an [`access` block](#declarative-access) never raises what a token issued by hand grants, because Sortie caps such a token first. Without a cap the token grants the role of the account. The expiry (`--expires-at`, or `expires_at`) is optional too: an RFC 3339 time in the future, such as `2027-06-30T00:00:00Z`. Leave either out for no cap or no expiry. An empty value is refused, so an unset variable in a script does not issue a token with more rights or a longer life than you meant. A token that grants `admin`, a personal one included, can issue service account tokens without a cap or an expiry, so its own expiry does not bound what its holder can do.
 
 **Last use.** Every request on which Sortie reads a valid token counts as a use, unless it is refused with `insecure_transport`: one refused for its role, one that opens the change stream, and a scrape of `/metrics` while authentication is off included. Each check of an [open change stream](#get-apiv1events-change-signals-and-agent-events) is a use too. A scrape that `server.metrics_anonymous` serves is not a use, because Sortie does not read its token. Sortie records a use at most once a minute for each token. A use that Sortie cannot record does not fail the request and logs `failed to record API token use`. The last use of a service account is the latest one over all of its tokens, revoked and expired ones included.
 
@@ -2667,14 +2722,14 @@ Whoever controls the host creates the first administrator. Reaching the HTTP por
 
 - **New instance in a terminal.** The start prints the setup link to standard error. Open it, and the setup screen asks for a name and a password. You are signed in, and authentication is on.
 - **New instance as a service or in a container.** The log says at `info` level that no administrator exists, with the setup file as `setup_file` and the setup page address as `setup_page`. Open that page and put the token from the file after the `#`, or run [`sortie admin setup-link`](#sortie-admin-commands). In a container run the command inside it, as in `docker exec sortie sortie admin setup-link` or `kubectl exec deploy/sortie -- sortie admin setup-link /home/sortie/config/WORKFLOW.md`.
-- **Existing installation.** A store created before authentication shipped keeps serving its clients as before until someone uses a link from `sortie admin setup-link`. The [one-Sortie-per-database check](#one-sortie-per-database) applies to it too.
+- **Existing installation.** A store created before authentication shipped keeps serving its clients as before until someone uses a link from `sortie admin setup-link`, or a start applies an `access` block that declares an `admin`. The [one-Sortie-per-database check](#one-sortie-per-database) applies to it too.
 - **Forgotten password.** Run `sortie admin user reset NAME` and send the link to the user.
 - **Only a service account is an administrator.** It counts as one, so `setup-link` answers `setup_complete`, also when the last person with `admin` is disabled. Add a person with `sortie admin user create --role admin NAME`, then run `sortie admin user invite NAME` and open the link it prints.
 - **Windows.** The flows are the same, with Sortie stopped for each command, except that on a new store `setup-link` is refused unless `SORTIE_SETUP_TOKEN` holds an unused value. A new store without an administrator needs no command, because every start with an HTTP port writes a token to the setup file.
 
 **Setup token and setup file.** On a new store without an administrator, a start with an HTTP port makes a setup token and writes it, followed by a newline, to `.sortie/<database file name>.setup-token` beside the database, with mode `0600`. It prints the setup link only when standard error is a terminal. A terminal that is recorded, as in a container started with a pseudo-terminal, keeps the printed link. No log record about setup or the host socket carries a token, a link with one, or a user name. Every start removes the file of an earlier one, and so do a completed setup and `sortie admin setup-link`.
 
-A setup token works once. Each start on a new store replaces it, one in a link from `sortie admin setup-link` included, unless `SORTIE_SETUP_TOKEN` still holds its value, so a restart ends a setup link that reached the wrong person. On a store created before authentication shipped, a start makes no token, writes no setup file, and prints no link. A link from `sortie admin setup-link` expires there after 24 hours, and no start replaces it.
+A setup token works once. Each start on a new store replaces it, one in a link from `sortie admin setup-link` included, unless `SORTIE_SETUP_TOKEN` still holds its value, so a restart ends a setup link that reached the wrong person. A start whose `access` block declares an administrator ends it for good. On a store created before authentication shipped, a start makes no token, writes no setup file, and prints no link. A link from `sortie admin setup-link` expires there after 24 hours, and no start replaces it.
 
 A start without an HTTP port, which means port `0` or a default port that is already taken, makes no setup token, leaves the stored one as it is, and prints no link.
 
@@ -2689,7 +2744,7 @@ A start without an HTTP port, which means port `0` or a default port that is alr
 
 #### `sortie admin` commands
 
-`sortie admin` creates the setup link, manages users, [service accounts](#service-accounts-and-api-tokens), and their API tokens, turns authentication on or off, and lets an administrator who lost access back in. On Linux and macOS it sends its request to a running Sortie over the host socket, and works on the database itself while Sortie is stopped. Windows has no host socket, so stop Sortie there before you run a command.
+`sortie admin` creates the setup link, manages users, [service accounts](#service-accounts-and-api-tokens), and their API tokens, turns authentication on or off, and lets an administrator who lost access back in. On Linux and macOS it sends its request to a running Sortie over the host socket, and works on the database itself while Sortie is stopped. Windows has no host socket, so stop Sortie there before you run a command. `token generate` is the exception: it reads no workflow file, opens no database, and does not contact Sortie.
 
 Every command takes `--env-file PATH`. Flags follow the command words and come before `NAME` and the workflow path, which is `./WORKFLOW.md` by default.
 
@@ -2713,13 +2768,14 @@ A command refuses a `--env-file` whose value is empty or names a file that does 
 | `sortie admin token list NAME` | Prints the tokens of the service account in the columns `ID`, `NAME`, `ROLE CAP` (`none` without one), `STATE` (`revoked`, else `expired`, else `active`), `EXPIRES`, and `LAST USED` (`never` without one). |
 | `sortie admin token create --name TOKEN-NAME [--role ROLE] [--expires-at TIME] NAME` | Issues a token and prints it. |
 | `sortie admin token revoke NAME TOKEN-ID` | Revokes a token. |
+| `sortie admin token generate` | Prints a new service account token for a secret that an [`access` block](#declarative-access) names. Takes no argument. |
 | `sortie admin personal-token list NAME` | Prints the [personal API tokens](#personal-api-tokens) of the user in the columns of `token list`. |
 | `sortie admin personal-token create --name TOKEN-NAME [--role ROLE] [--expires-at TIME] NAME` | Issues a personal token for the user and prints it. |
 | `sortie admin personal-token revoke NAME TOKEN-ID` | Revokes a personal token of the user. |
 
 `ROLE` is `viewer`, `operator`, or `admin`. A command that lists `--role ROLE` without brackets is refused with `invalid_role` when the flag is missing, and `token create` and `personal-token create` take it as an optional cap. `NAME` is the user in a `user` or `personal-token` command and the service account in a `service-account` or `token` command. It is matched without regard to letter case, and an unknown name is an error before any change. The exit status is `0` for success, a repeat that changes nothing included, and otherwise `1` with `sortie admin: <message>` on standard error. A command whose output cannot be written, as on a full disk, also exits with `1`, although its change has happened. `-h` at any depth prints one help page for all commands and exits `0`. A missing or unknown command prints that page to standard error and exits `1`. Sortie records each change that a command makes in its audit trail under the name `host`.
 
-**Tokens.** `token create` and `personal-token create` print the token alone on standard output. Notes go to standard error: the ID of the token, that Sortie does not show the token again, and its expiry when it has one. `TIME` is an RFC 3339 time, and the commands print times in that form in UTC. An empty `--role` or `--expires-at` is sent as given and refused. `TOKEN-ID` is the `ID` that `token list` or `personal-token list` prints, and it follows `NAME` and comes before the workflow path. `token revoke` and `personal-token revoke` refuse a value that starts with `sortie_sa_` or `sortie_pat_` without sending a request, because a proxy in front of Sortie can keep the path of a request.
+**Tokens.** `token create` and `personal-token create` print the token alone on standard output. So does `token generate`, with a note on standard error that Sortie stored nothing. Notes go to standard error: the ID of the token, that Sortie does not show the token again, and its expiry when it has one. `TIME` is an RFC 3339 time, and the commands print times in that form in UTC. An empty `--role` or `--expires-at` is sent as given and refused. `TOKEN-ID` is the `ID` that `token list` or `personal-token list` prints, and it follows `NAME` and comes before the workflow path. `token revoke` and `personal-token revoke` refuse a value that starts with `sortie_sa_` or `sortie_pat_` without sending a request, because a proxy in front of Sortie can keep the path of a request.
 
 **Links.** A link stands alone on standard output, so a script can capture it, and notes about it go to standard error. Every link works once, and only while Sortie serves its HTTP port. An invite link and a reset link expire after 24 hours. A setup link replaces the one before it. On a new store, a link made while Sortie runs works until the next start. After that, put the token from the setup file after the `#` instead. A link made on such a store while Sortie is stopped works after a start that reads the same `SORTIE_SETUP_TOKEN` value. A link that is a path alone needs the address people use in front of it, or `server.public_url`.
 
@@ -2744,7 +2800,7 @@ While Sortie is stopped and neither `--base-url` nor `server.public_url` is set,
 | `setup_complete` | You run `setup-link` while an administrator exists. | For an administrator who cannot sign in, run `sortie admin user reset NAME`. When only a service account is an administrator, `sortie admin user create --role admin NAME` adds a person, and `sortie admin user invite NAME` prints the link. |
 | `invalid_setup_token` | `SORTIE_SETUP_TOKEN` has another form than the one above. | Fix the value. |
 | `no_link_address` | `setup-link` has no HTTP port to serve the link, also when Sortie is stopped. On a new store this holds even with `--base-url`, unless `SORTIE_SETUP_TOKEN` holds a value that was not used before and the link has an address. On an older store it holds when neither `--base-url` nor `server.public_url` is set and there is no port to take the address from: the running Sortie serves none, or, while Sortie is stopped, the workflow file gives none. | Start Sortie on a free port first, with `server.port` or `--port`. On a new store, that start makes a new link. On Linux and macOS you can also run the command again while Sortie serves that port. |
-| `declared_administrator` | You run `auth off` while the `access` declaration makes a service account an administrator. | Remove that binding and restart Sortie. |
+| `declared_administrator` | You run `auth off` while the `access` declaration makes a service account an administrator. | Give that account another role or remove its entry, raise `revision`, and restart Sortie. If the file no longer has an `access` block, declare an empty `service_accounts` list with `allow_empty: true` and a `revision` not below the last applied one, and restart Sortie first. |
 
 When another process holds the database and does not answer commands, the command changes nothing. The message names the database and, when known, the Sortie that holds it. If that Sortie is just starting or stopping, try again. If not, stop it, run the command, and start it again.
 
@@ -5613,7 +5669,7 @@ Lists your [personal API tokens](#personal-api-tokens), revoked and expired ones
 
 ```http
 HTTP/1.1 200 OK
-{"tokens": [{"id": "H5WQ2NCX7KDRB3MZT6JFVAYE4P", "name": "laptop", "role": "viewer", "expires_at": null, "last_used_at": "2026-02-24T20:15:30Z", "revoked_at": null}]}
+{"tokens": [{"id": "H5WQ2NCX7KDRB3MZT6JFVAYE4P", "name": "laptop", "role": "viewer", "expires_at": null, "last_used_at": "2026-02-24T20:15:30Z", "revoked_at": null, "declared": false}]}
 ```
 
 > **Important:** The route requires a session of a signed-in user, with any role or none. An [API token](#service-accounts-and-api-tokens) answers `403` with `session_required`, and a request without a credential answers `401`, also where Sortie serves callers without a credential. See [Authentication](#authentication).
@@ -5632,7 +5688,7 @@ Content-Type: application/json
 
 ```http
 HTTP/1.1 201 Created
-{"id": "H5WQ2NCX7KDRB3MZT6JFVAYE4P", "name": "laptop", "role": "viewer", "expires_at": "2027-06-30T00:00:00Z", "last_used_at": null, "revoked_at": null, "token": "sortie_pat_<48 hexadecimal digits>"}
+{"id": "H5WQ2NCX7KDRB3MZT6JFVAYE4P", "name": "laptop", "role": "viewer", "expires_at": "2027-06-30T00:00:00Z", "last_used_at": null, "revoked_at": null, "declared": false, "token": "sortie_pat_<48 hexadecimal digits>"}
 ```
 
 | Status | Error code | When |
@@ -5744,8 +5800,10 @@ Lists the service accounts, ordered by name without regard to letter case. Disab
 
 ```http
 HTTP/1.1 200 OK
-{"service_accounts": [{"id": "M4QW9NRXB2KTD7HJC5FVGZAPSE", "name": "prometheus", "role": "viewer", "disabled": false, "last_used_at": "2026-02-24T20:15:30Z"}]}
+{"service_accounts": [{"id": "M4QW9NRXB2KTD7HJC5FVGZAPSE", "name": "prometheus", "role": "viewer", "disabled": false, "declared": false, "last_used_at": "2026-02-24T20:15:30Z"}]}
 ```
+
+`declared` is `true` for an account that an [`access` block](#declarative-access) manages, and stays `true` after a removed entry disabled it.
 
 Because `service-accounts` is a route of its own, `GET /api/v1/{identifier}` cannot serve an issue whose identifier is exactly `service-accounts`.
 
@@ -5764,7 +5822,7 @@ Content-Type: application/json
 
 ```http
 HTTP/1.1 201 Created
-{"id": "M4QW9NRXB2KTD7HJC5FVGZAPSE", "name": "prometheus", "role": "viewer", "disabled": false, "last_used_at": null}
+{"id": "M4QW9NRXB2KTD7HJC5FVGZAPSE", "name": "prometheus", "role": "viewer", "disabled": false, "declared": false, "last_used_at": null}
 ```
 
 | Status | Error code | When |
@@ -5785,6 +5843,7 @@ Changes the role of a service account to `role`, which is `viewer`, `operator`, 
 | `400` | `invalid_role` | `role` is not `viewer`, `operator`, or `admin`. |
 | `404` | `service_account_not_found` | No service account has this identifier. The identifier of a user answers this too. |
 | `409` | `service_account_disabled` | The service account is disabled. |
+| `409` | `declared_service_account` | An [`access` block](#declarative-access) manages the account. The message is `The access declaration in the configuration manages this service account. Change it there and restart Sortie. A token of the account can still be revoked here.` |
 | `409` | `last_administrator` | The change would leave no administrator. |
 | `409` | `setup_required` | `role` is `admin` and no administrator exists. See [`sortie admin` commands](#sortie-admin-commands). |
 
@@ -5792,22 +5851,23 @@ Changes the role of a service account to `role`, which is `viewer`, `operator`, 
 
 #### `POST /api/v1/service-accounts/{id}/disable`
 
-Disables a service account and takes no body. Its tokens end, so the next request with one of them answers `401`. No operation enables the account again. A success answers `204 No Content`, also when the account is already disabled.
+Disables a service account and takes no body. Its tokens end, so the next request with one of them answers `401`. No request enables the account again: only an [`access` block](#declarative-access) that names it does. A success answers `204 No Content`, also when the account is already disabled.
 
 | Status | Error code | When |
 | --- | --- | --- |
 | `404` | `service_account_not_found` | No service account has this identifier. The identifier of a user answers this too. |
 | `409` | `last_administrator` | This is the only administrator. Make another user or service account an administrator first. |
+| `409` | `declared_service_account` | An [`access` block](#declarative-access) manages the account. |
 
 > **Important:** The route requires the `admin` role. A request that authentication cannot resolve to a principal answers `401`, and a resolved principal without the role answers `403`. See [Authentication](#authentication).
 
 #### `GET /api/v1/service-accounts/{id}/tokens`
 
-Lists the API tokens of a service account, ordered by name without regard to letter case, then by `id`. Revoked and expired tokens stay in the list, so you can see why a client gets `401` and when a revoked token was last used. `role` is the role cap. `role`, `expires_at`, `last_used_at`, and `revoked_at` are `null` when the token has no cap, has no expiry, has not been used, or is not revoked. Times are in RFC 3339 form in UTC, and an empty list is `[]`. The list never holds a token or its hash.
+Lists the API tokens of a service account, ordered by name without regard to letter case, then by `id`. Revoked and expired tokens stay in the list, so you can see why a client gets `401` and when a revoked token was last used. `role` is the role cap. `role`, `expires_at`, `last_used_at`, and `revoked_at` are `null` when the token has no cap, has no expiry, has not been used, or is not revoked. Times are in RFC 3339 form in UTC, and an empty list is `[]`. The list never holds a token or its hash. `declared` is `true` for a token that an [`access` block](#declarative-access) manages, also after it ended.
 
 ```http
 HTTP/1.1 200 OK
-{"tokens": [{"id": "T8BN3KXQW6MRZ2HDJ9FCVA5GPE", "name": "scrape", "role": null, "expires_at": null, "last_used_at": "2026-02-24T20:15:30Z", "revoked_at": null}]}
+{"tokens": [{"id": "T8BN3KXQW6MRZ2HDJ9FCVA5GPE", "name": "scrape", "role": null, "expires_at": null, "last_used_at": "2026-02-24T20:15:30Z", "revoked_at": null, "declared": false}]}
 ```
 
 | Status | Error code | When |
@@ -5829,7 +5889,7 @@ Content-Type: application/json
 
 ```http
 HTTP/1.1 201 Created
-{"id": "T8BN3KXQW6MRZ2HDJ9FCVA5GPE", "name": "scrape", "role": "viewer", "expires_at": "2027-06-30T00:00:00Z", "last_used_at": null, "revoked_at": null, "token": "sortie_sa_<48 hexadecimal digits>"}
+{"id": "T8BN3KXQW6MRZ2HDJ9FCVA5GPE", "name": "scrape", "role": "viewer", "expires_at": "2027-06-30T00:00:00Z", "last_used_at": null, "revoked_at": null, "declared": false, "token": "sortie_sa_<48 hexadecimal digits>"}
 ```
 
 | Status | Error code | When |
@@ -5839,6 +5899,7 @@ HTTP/1.1 201 Created
 | `400` | `invalid_expiry` | `expires_at` is not an RFC 3339 time that is later than now and before the year 10000 in UTC. |
 | `404` | `service_account_not_found` | No service account has this identifier. The identifier of a user answers this too. |
 | `409` | `service_account_disabled` | The service account is disabled. |
+| `409` | `declared_service_account` | An [`access` block](#declarative-access) manages the account. |
 
 > **Important:** The route requires the `admin` role. A request that authentication cannot resolve to a principal answers `401`, and a resolved principal without the role answers `403`. See [Authentication](#authentication).
 
@@ -6889,6 +6950,7 @@ Hook subprocesses **do not** inherit the full environment of the Sortie process.
 
 - A small allowlist of standard POSIX and infrastructure variables: `PATH`, `HOME`, `SHELL`, `TMPDIR`, `USER`, `LOGNAME`, `TERM`, `LANG`, `LC_ALL`, `SSH_AUTH_SOCK`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`. The last two locate the user's service manager and carry no secret.
 - All parent environment variables whose names start with `SORTIE_`, except `SORTIE_SETUP_TOKEN`, `SORTIE_RULE_NAME`, and `SORTIE_STAGE`.
+- No variable that an [`access` block](#declarative-access) names reaches a hook, whether it is on the allowlist or starts with `SORTIE_`.
 - The variables injected by the orchestrator, listed in the tables above. The orchestrator's value wins over a parent variable of the same name.
 
 All other parent variables — including secrets such as `JIRA_API_TOKEN`, `AWS_ACCESS_KEY_ID`, `GOOGLE_APPLICATION_CREDENTIALS`, and similar values — are **stripped and not available** inside hooks.
@@ -6929,7 +6991,7 @@ hooks:
 
 > **Note:** `after_create` runs only when Sortie first creates the per-issue workspace directory, so the directory is empty when the clone runs. If `after_create` fails, Sortie removes the directory before the next retry, so a retry also starts from an empty directory. A clone error such as "destination path already exists" or "directory not empty" does not come from this example on the normal path.
 >
-> Hooks also run with the restricted environment described in Section 6.2: an allowlist (including `HOME` and `SSH_AUTH_SOCK`) plus the `SORTIE_*` variables of the Sortie process other than `SORTIE_SETUP_TOKEN`, `SORTIE_RULE_NAME`, and `SORTIE_STAGE`. Sortie strips any variable outside that set, such as `GIT_SSH_COMMAND`, so an SSH clone must reach its key through the SSH agent (`SSH_AUTH_SOCK`) or through `~/.ssh` via `HOME`, not through a stripped variable.
+> Hooks also run with the restricted environment described in Section 6.2: an allowlist (including `HOME` and `SSH_AUTH_SOCK`) plus the `SORTIE_*` variables of the Sortie process other than `SORTIE_SETUP_TOKEN`, `SORTIE_RULE_NAME`, `SORTIE_STAGE`, and the variables that [`access`](#declarative-access) names. Sortie strips any variable outside that set, such as `GIT_SSH_COMMAND`, so an SSH clone must reach its key through the SSH agent (`SSH_AUTH_SOCK`) or through `~/.ssh` via `HOME`, not through a stripped variable.
 
 > **Caveat:** Inline scripts are triple-nested (Bash in YAML in Markdown). IDEs cannot provide syntax highlighting or shell linting for inline scripts. For non-trivial logic, external scripts are more maintainable.
 
@@ -7015,6 +7077,7 @@ Sortie watches `WORKFLOW.md` for filesystem changes and automatically re-reads a
 | `notifications` (agent messages)       | Future sessions. The `sortie mcp-server` sidecar re-reads `WORKFLOW.md` at each session start, so backend and cap changes apply to sessions started after the reload, not to in-flight sessions. |
 | `notifications` (events Sortie produces) | The next event. Sortie routes each event against the configuration in force when it decides to send it, so a change to `events` or to a destination applies to the next event and never to one already routed. A reload whose destinations for these events cannot be built, such as an unknown `kind` or a required secret that resolved to an empty string, is rejected and the previous configuration stays in force. The `escalation: comment` of a reaction other than `ci_failure` keeps the value read at startup. |
 | `comment_feed.*`                       | Future worker attempts, not in-flight sessions. A run reads the block once, when it starts, so a reload applies to runs that start after it. |
+| `access`                               | **No effect**; requires restart. A reload checks the shape of the block and reads no secret.    |
 | `server.port`                          | **No effect** — requires restart.                                                              |
 | `server.host`                          | **No effect** — requires restart.                                                              |
 | `server.trust_network`                 | **No effect**; requires restart.                                                               |
@@ -7319,6 +7382,10 @@ These errors are raised during typed config construction from the parsed front m
 | `config: reactions.<kind>.escalation: must be "label", "comment", or "none", got "<v>"` | `escalation` of a reaction is any other value. | Use `label`, `none`, or the deprecated `comment`. |
 | `config.server.port: invalid server.port value ...` | `sortie validate` finds that `server.port` is not an integer from `0` to `65535`. A start without `--port` logs `server port configuration error` and exits `1`. | Write a port number, or `0` for no HTTP port. |
 | `config.server.host: invalid server.host value ...` | `sortie validate` finds that `server.host` is not an IP address. A start without `--host` logs `server host configuration error` and exits `1`. | Write an address such as `127.0.0.1`. |
+| `config: access.<path>: <what is expected>` | The [`access` block](#declarative-access) has a wrong shape, such as a missing or unknown key, a literal secret, or an empty `service_accounts` without `allow_empty: true`. `sortie validate` reports it as `config.access.<path>`. | Fix the key that the error names. |
+| `config: <setting>: references $<NAME>, which access names as a token secret; use another variable` | A setting references a variable that `access` names. | Use another variable in one of the two places. |
+| `config: access.<path>.secret: names $<NAME>, which Sortie reads as a setting; use another variable` | A token secret names `SORTIE_ENV_FILE` or the variable of an [environment override](#3-environment-variable-overrides). | Keep the token in another variable. |
+| `config: access.<path>.secret: names $SORTIE_SETUP_TOKEN, which holds the setup token; use another variable` | A token secret names the variable of the setup token. | Keep the token in another variable. |
 | `config: server.trust_network: expected boolean, got <type>` | `server.trust_network` is not a boolean. A `$VAR` reference is a string, so it is refused too. | Write `true` or `false`. |
 | `config: server.data_dir: belongs to the process-level configuration and is not accepted in a workflow file` | The workflow file sets `server.data_dir` to a value other than null. A start, `sortie validate`, a `sortie admin` command, and a reload refuse it. | Remove the key. |
 | `config: server.allowed_hosts: expected list, got <type>` | `server.allowed_hosts` is not a list. | Write a list of host names, or remove the key. |
@@ -7519,7 +7586,7 @@ A complete, production-ready workflow demonstrating all major features:
 
 > **Note:** In this example, `after_create` runs only when Sortie first creates the per-issue workspace directory, so the directory is empty when the clone runs. If `after_create` fails, Sortie removes the directory before the next retry, so a retry also starts from an empty directory. A clone error such as "destination path already exists" or "directory not empty" does not come from this example on the normal path.
 >
-> Hooks also run with a restricted environment: an allowlist (including `HOME` and `SSH_AUTH_SOCK`) plus the `SORTIE_*` variables of the Sortie process other than `SORTIE_SETUP_TOKEN`, `SORTIE_RULE_NAME`, and `SORTIE_STAGE`. Sortie strips any variable outside that set, such as `GIT_SSH_COMMAND`, so an SSH clone must reach its key through the SSH agent (`SSH_AUTH_SOCK`) or through `~/.ssh` via `HOME`, not through a stripped variable. See Section 6.2 for the full allowlist.
+> Hooks also run with a restricted environment: an allowlist (including `HOME` and `SSH_AUTH_SOCK`) plus the `SORTIE_*` variables of the Sortie process other than `SORTIE_SETUP_TOKEN`, `SORTIE_RULE_NAME`, `SORTIE_STAGE`, and the variables that [`access`](#declarative-access) names. Sortie strips any variable outside that set, such as `GIT_SSH_COMMAND`, so an SSH clone must reach its key through the SSH agent (`SSH_AUTH_SOCK`) or through `~/.ssh` via `HOME`, not through a stripped variable. See Section 6.2 for the full allowlist.
 
 ```markdown
 ---
