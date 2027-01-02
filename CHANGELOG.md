@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Decide which waiting issues start first, by label, state, priority, or dispatch rule, with the new `dispatch.candidate_order` list. On GitHub, issues with a value in the Priority field now start before the others even without the list, including those marked Low. ([#1628](https://github.com/sortie-ai/sortie/issues/1628), [#1666](https://github.com/sortie-ai/sortie/issues/1666))
 - Scripts can act in your name, with at most your role, through personal API tokens that you create in the API or with `sortie admin personal-token` on the machine that runs Sortie. ([#1759](https://github.com/sortie-ai/sortie/issues/1759))
 - Service accounts and their API tokens can be part of a Helm, Terraform, or GitOps deployment, declared under `access` in the workflow file with the secrets kept in environment variables or files. A replaced secret takes effect at the next restart. ([#1761](https://github.com/sortie-ai/sortie/issues/1761))
+- The lists of API tokens, in the API and in `sortie admin`, now show when each token was created, so you can find the ones that are due for replacement. ([#1805](https://github.com/sortie-ai/sortie/issues/1805))
 
 ### Fixed
 

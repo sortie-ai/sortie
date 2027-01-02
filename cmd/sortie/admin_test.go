@@ -187,6 +187,15 @@ func TestAdminTokenIssuedWithSortieStopped(t *testing.T) {
 	}
 	admin("service-account", "create", "--role", "viewer", "prometheus")
 	bearer := "Bearer " + admin("token", "create", "--name", "scrape", "prometheus")
+	header, row, _ := strings.Cut(admin("token", "list", "prometheus"), "\n")
+	cell := func(column string) string {
+		value, _, _ := strings.Cut(row[strings.Index(header, column):], " ")
+		return value
+	}
+	_, err := time.Parse(time.RFC3339, cell("CREATED"))
+	if expires, used := cell("EXPIRES"), cell("LAST USED"); err != nil || expires != "never" || used != "never" {
+		t.Errorf("token list row %q under header %q: CREATED parses with %v, EXPIRES = %q, LAST USED = %q, want nil, never, never", row, header, err, expires, used)
+	}
 	port := freePort(t)
 	state := func(authorization string) int {
 		t.Helper()

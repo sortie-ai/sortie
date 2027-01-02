@@ -1277,3 +1277,30 @@ func TestMigrate_Migration018_NoAgentTotalsRow(t *testing.T) {
 		t.Errorf("aggregate_metrics row count for key 'agent_totals' = %d, want 0 (no row existed to backfill)", count)
 	}
 }
+
+func TestMigrate_FillsAPITokenCreationTime(t *testing.T) {
+	t.Parallel()
+
+	s := openTestStore(t)
+	migrateToVersion(t, s, 59)
+	if _, err := s.db.ExecContext(context.Background(),
+		`INSERT INTO api_tokens (id, principal_id, name, prefix, token_hash, role_cap, expires_at, last_used_at, revoked_at, declared)
+			VALUES ('first', 'p1', 'ci', '', 'h1', '', '', '', '', 0), ('second', 'p1', 'ci', '', 'h2', '', '', '', '', 0),
+				('moved', 'p1', 'cd', '', 'h3', '', '', '', '', 1), ('revoked', 'p1', 'old', '', 'h4', '', '', '', '2026-01-04T00:00:00.000000Z', 0);
+		INSERT INTO audit_events (at, action, principal_id, object_id, detail)
+			VALUES ('2026-01-01T00:00:00.000000Z', 'api_token_created', 'p1', 'first', ''), ('2026-01-02T00:00:00.000000Z', 'api_token_created', 'p1', 'second', ''),
+				('2026-01-03T00:00:00.000000Z', 'api_token_created', 'p2', 'moved', ''), ('2026-01-04T00:00:00.000000Z', 'api_token_revoked', 'p1', 'revoked', '')`); err != nil {
+		t.Fatalf("seed version 59 store: %v", err)
+	}
+
+	migrateOrFatal(t, s)
+	tokens, err := s.ListAPITokens(context.Background(), "p1")
+	got := map[string]string{}
+	for _, token := range tokens {
+		got[token.ID] = identityTime(token.CreatedAt)
+	}
+	want := map[string]string{"first": "2026-01-01T00:00:00.000000Z", "second": "2026-01-02T00:00:00.000000Z", "moved": "2026-01-03T00:00:00.000000Z", "revoked": ""}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("ListAPITokens(p1) after upgrade = %v, %v, want %v, nil", got, err, want)
+	}
+}

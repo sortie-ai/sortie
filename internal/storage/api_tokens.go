@@ -18,6 +18,7 @@ type APIToken struct {
 	Prefix      string            // type prefix of the token
 	Hash        [sha256.Size]byte // of the whole token
 	RoleCap     string            // empty for no cap
+	CreatedAt   time.Time         // zero when it is not known; a write ignores it
 	ExpiresAt   time.Time         // zero when the token does not expire
 	LastUsedAt  time.Time         // zero until the first use
 	RevokedAt   time.Time         // zero while the token is not revoked
@@ -30,7 +31,8 @@ type APITokenStore interface {
 	// CreateAPIToken returns ErrUnknownPrincipal without an enabled owner. session
 	// is the hash of the session in which the owner asks for the token. When it is
 	// not zero and names no stored session of the owner, the result is
-	// ErrSessionEnded. It is zero when another principal asks.
+	// ErrSessionEnded. It is zero when another principal asks. at is the creation
+	// time of the token.
 	CreateAPIToken(ctx context.Context, t APIToken, session [sha256.Size]byte, at time.Time, by Attribution) error
 	// GetAPIToken returns the token unless it is revoked, has expired by now,
 	// or belongs to a disabled principal.

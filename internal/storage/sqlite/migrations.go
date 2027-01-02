@@ -188,6 +188,9 @@ var migration058SQL string
 //go:embed sql/059_drop_access_digest.sql
 var migration059SQL string
 
+//go:embed sql/060_api_token_created_at.sql
+var migration060SQL string
+
 // reactionActivityMigration is the version of the migration that creates the
 // reaction_activity table.
 const reactionActivityMigration = 38
@@ -252,4 +255,5 @@ var migrations = []Migration{
 	{Version: 57, Description: "handoff holds, check results on issue outcomes, and hold labels on reaction escalations", SQL: migration057SQL},
 	{Version: 58, Description: "commit answered by a person's move on issue outcomes", SQL: migration058SQL},
 	{Version: 59, Description: "drop the access declaration digest", SQL: migration059SQL},
+	{Version: 60, Description: "creation time of an API token", SQL: migration060SQL},
 }

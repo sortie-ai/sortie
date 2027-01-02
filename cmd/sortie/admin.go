@@ -706,8 +706,12 @@ func orNone(role *string) string {
 }
 
 func orNever(at *time.Time) string {
+	return orAbsent(at, "never")
+}
+
+func orAbsent(at *time.Time, absent string) string {
 	if at == nil {
-		return "never"
+		return absent
 	}
 	return at.UTC().Format(time.RFC3339)
 }
@@ -809,6 +813,7 @@ type adminToken struct {
 	ID         string     `json:"id"`
 	Name       string     `json:"name"`
 	Role       *string    `json:"role"`
+	CreatedAt  *time.Time `json:"created_at"`
 	ExpiresAt  *time.Time `json:"expires_at"`
 	LastUsedAt *time.Time `json:"last_used_at"`
 	RevokedAt  *time.Time `json:"revoked_at"`
@@ -838,9 +843,9 @@ func adminTokenList(ctx context.Context, c *adminCall, kind adminKind) error {
 	}
 	now := time.Now()
 	table := tabwriter.NewWriter(c.stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(table, "ID\tNAME\tROLE CAP\tSTATE\tEXPIRES\tLAST USED") //nolint:errcheck // stdout write failure is unrecoverable
+	fmt.Fprintln(table, "ID\tNAME\tROLE CAP\tSTATE\tEXPIRES\tLAST USED\tCREATED") //nolint:errcheck // stdout write failure is unrecoverable
 	for _, token := range listed.Tokens {
-		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", token.ID, token.Name, orNone(token.Role), token.state(now), orNever(token.ExpiresAt), orNever(token.LastUsedAt)) //nolint:errcheck // stdout write failure is unrecoverable
+		fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", token.ID, token.Name, orNone(token.Role), token.state(now), orNever(token.ExpiresAt), orNever(token.LastUsedAt), orAbsent(token.CreatedAt, "unknown")) //nolint:errcheck // stdout write failure is unrecoverable
 	}
 	return table.Flush()
 }

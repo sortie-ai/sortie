@@ -74,6 +74,7 @@ type apiTokenResponse struct {
 	ID         string     `json:"id"`
 	Name       string     `json:"name"`
 	Role       *string    `json:"role"`         // the cap, null without one
+	CreatedAt  *time.Time `json:"created_at"`   // null when it is not known
 	ExpiresAt  *time.Time `json:"expires_at"`   // null without one
 	LastUsedAt *time.Time `json:"last_used_at"` // null until the first use
 	RevokedAt  *time.Time `json:"revoked_at"`   // null while it is not revoked
@@ -595,6 +596,7 @@ func newAPITokenResponse(token auth.APIToken) apiTokenResponse {
 		ID:         token.ID,
 		Name:       token.Name,
 		Role:       optionalRole(token.RoleCap),
+		CreatedAt:  optionalTime(token.CreatedAt),
 		ExpiresAt:  optionalTime(token.ExpiresAt),
 		LastUsedAt: optionalTime(token.LastUsedAt),
 		RevokedAt:  optionalTime(token.RevokedAt),

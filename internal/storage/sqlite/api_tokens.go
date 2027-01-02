@@ -50,7 +50,7 @@ func (s *Store) CreateAPIToken(ctx context.Context, token storage.APIToken, sess
 	}
 
 	token.RevokedAt = time.Time{}
-	if err := insertAPIToken(ctx, tx, token); err != nil {
+	if err := insertAPIToken(ctx, tx, token, at); err != nil {
 		return err
 	}
 
@@ -70,13 +70,14 @@ func (s *Store) CreateAPIToken(ctx context.Context, token storage.APIToken, sess
 	return nil
 }
 
-// insertAPIToken appends no audit event.
-func insertAPIToken(ctx context.Context, tx *sql.Tx, token storage.APIToken) error {
+// insertAPIToken appends no audit event. It takes at as the creation time of the
+// token and ignores token.CreatedAt.
+func insertAPIToken(ctx context.Context, tx *sql.Tx, token storage.APIToken, at time.Time) error {
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO api_tokens (id, principal_id, name, prefix, token_hash, role_cap, expires_at, last_used_at, revoked_at, declared)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO api_tokens (id, principal_id, name, prefix, token_hash, role_cap, created_at, expires_at, last_used_at, revoked_at, declared)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		token.ID, token.PrincipalID, token.Name, token.Prefix, hex.EncodeToString(token.Hash[:]), token.RoleCap,
-		identityTime(token.ExpiresAt), identityTime(token.LastUsedAt), identityTime(token.RevokedAt), token.Declared,
+		identityTime(at), identityTime(token.ExpiresAt), identityTime(token.LastUsedAt), identityTime(token.RevokedAt), token.Declared,
 	); err != nil {
 		return fmt.Errorf("insert api token %q for principal %q: %w", token.ID, token.PrincipalID, err)
 	}
@@ -90,10 +91,10 @@ func (s *Store) GetAPIToken(ctx context.Context, hash [sha256.Size]byte, now tim
 	}
 
 	token := storage.APIToken{Hash: hash}
-	var expiresAt, lastUsedAt string
+	var createdAt, expiresAt, lastUsedAt string
 	err := s.db.QueryRowContext(ctx,
 		`SELECT api_tokens.id, api_tokens.principal_id, api_tokens.name, api_tokens.prefix, api_tokens.role_cap,
-			api_tokens.expires_at, api_tokens.last_used_at, api_tokens.declared
+			api_tokens.created_at, api_tokens.expires_at, api_tokens.last_used_at, api_tokens.declared
 		FROM api_tokens
 		JOIN principals ON principals.id = api_tokens.principal_id
 		WHERE api_tokens.token_hash = ? AND api_tokens.revoked_at = ''
@@ -101,7 +102,7 @@ func (s *Store) GetAPIToken(ctx context.Context, hash [sha256.Size]byte, now tim
 			AND principals.disabled_at = ''`,
 		hex.EncodeToString(hash[:]), identityTime(now),
 	).Scan(&token.ID, &token.PrincipalID, &token.Name, &token.Prefix, &token.RoleCap,
-		&expiresAt, &lastUsedAt, &token.Declared)
+		&createdAt, &expiresAt, &lastUsedAt, &token.Declared)
 	if errors.Is(err, sql.ErrNoRows) {
 		return storage.APIToken{}, false, nil
 	}
@@ -109,10 +110,11 @@ func (s *Store) GetAPIToken(ctx context.Context, hash [sha256.Size]byte, now tim
 		return storage.APIToken{}, false, fmt.Errorf("get api token: %w", err)
 	}
 
-	var expiresErr, lastUsedErr error
+	var createdErr, expiresErr, lastUsedErr error
+	token.CreatedAt, createdErr = parseIdentityTime(createdAt)
 	token.ExpiresAt, expiresErr = parseIdentityTime(expiresAt)
 	token.LastUsedAt, lastUsedErr = parseIdentityTime(lastUsedAt)
-	if err := errors.Join(expiresErr, lastUsedErr); err != nil {
+	if err := errors.Join(createdErr, expiresErr, lastUsedErr); err != nil {
 		return storage.APIToken{}, false, fmt.Errorf("get api token %q: %w", token.ID, err)
 	}
 	return token, true, nil
@@ -125,7 +127,7 @@ func (s *Store) ListAPITokens(ctx context.Context, principalID string) ([]storag
 	}
 
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, principal_id, name, prefix, role_cap, expires_at, last_used_at, revoked_at, declared
+		`SELECT id, principal_id, name, prefix, role_cap, created_at, expires_at, last_used_at, revoked_at, declared
 		FROM api_tokens
 		WHERE principal_id = ?
 		ORDER BY name COLLATE NOCASE ASC, id ASC`, principalID)
@@ -137,16 +139,17 @@ func (s *Store) ListAPITokens(ctx context.Context, principalID string) ([]storag
 	tokens := []storage.APIToken{}
 	for rows.Next() {
 		var token storage.APIToken
-		var expiresAt, lastUsedAt, revokedAt string
+		var createdAt, expiresAt, lastUsedAt, revokedAt string
 		if err := rows.Scan(&token.ID, &token.PrincipalID, &token.Name, &token.Prefix, &token.RoleCap,
-			&expiresAt, &lastUsedAt, &revokedAt, &token.Declared); err != nil {
+			&createdAt, &expiresAt, &lastUsedAt, &revokedAt, &token.Declared); err != nil {
 			return fail(err)
 		}
-		var expiresErr, lastUsedErr, revokedErr error
+		var createdErr, expiresErr, lastUsedErr, revokedErr error
+		token.CreatedAt, createdErr = parseIdentityTime(createdAt)
 		token.ExpiresAt, expiresErr = parseIdentityTime(expiresAt)
 		token.LastUsedAt, lastUsedErr = parseIdentityTime(lastUsedAt)
 		token.RevokedAt, revokedErr = parseIdentityTime(revokedAt)
-		if err := errors.Join(expiresErr, lastUsedErr, revokedErr); err != nil {
+		if err := errors.Join(createdErr, expiresErr, lastUsedErr, revokedErr); err != nil {
 			return fail(fmt.Errorf("token %q: %w", token.ID, err))
 		}
 		tokens = append(tokens, token)
