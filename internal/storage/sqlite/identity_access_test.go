@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -239,6 +240,71 @@ func TestIdentityAccessEnds(t *testing.T) {
 	setDisabledAt("")
 	assertFailures(t, s, 0, time.Time{})
 	assertEnded()
+}
+
+func TestIdentityServiceAccountTokenFacts(t *testing.T) {
+	t.Parallel()
+
+	now := identityEpoch.Add(24 * time.Hour)
+	hourAgo, twoHoursAgo := now.Add(-time.Hour), now.Add(-2*time.Hour)
+	soon, later := now.Add(time.Second), now.Add(time.Hour)
+	type token struct {
+		expiresAt time.Time
+		revoked   bool
+	}
+
+	for _, tt := range []struct {
+		name        string
+		tokens      []token
+		wantActive  int
+		wantNext    time.Time
+		wantExpired time.Time
+	}{
+		{name: "no token"},
+		{name: "only revoked ones, one expired first", tokens: []token{{revoked: true}, {expiresAt: later, revoked: true}, {expiresAt: hourAgo, revoked: true}}},
+		{name: "only expired ones, one at the time of the read", tokens: []token{{expiresAt: twoHoursAgo}, {expiresAt: now}}, wantExpired: now},
+		{name: "none that expires", tokens: []token{{}, {}}, wantActive: 2},
+		{name: "none that expires beside expired ones", tokens: []token{{}, {expiresAt: hourAgo}, {expiresAt: twoHoursAgo}}, wantActive: 1, wantExpired: hourAgo},
+		{name: "some that expire", tokens: []token{{}, {expiresAt: later}, {expiresAt: soon}}, wantActive: 3, wantNext: soon},
+		{name: "some that expire beside an expired one", tokens: []token{{expiresAt: later}, {expiresAt: hourAgo}}, wantActive: 1, wantNext: later, wantExpired: hourAgo},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			s := mustOpenStore(t)
+			ctx := waittest.Context(t)
+			by := storage.Attribution{Actor: storage.HostPrincipalID}
+			bot := storage.Principal{ID: "p-bot", Kind: storage.PrincipalService, Name: "bot"}
+			if err := s.CreatePrincipal(ctx, bot, "", nil, identityEpoch, by); err != nil {
+				t.Fatalf("CreatePrincipal(%q) = %v, want nil", bot.ID, err)
+			}
+			for i, token := range tt.tokens {
+				id := strconv.Itoa(i)
+				stored := storage.APIToken{ID: id, PrincipalID: bot.ID, Name: id, Prefix: "sk_", Hash: identityHash(id), ExpiresAt: token.expiresAt}
+				if err := s.CreateAPIToken(ctx, stored, [sha256.Size]byte{}, identityEpoch, by); err != nil {
+					t.Fatalf("CreateAPIToken(%q) = %v, want nil", id, err)
+				}
+				if token.revoked {
+					if err := s.RevokeAPIToken(ctx, bot.ID, id, now, by); err != nil {
+						t.Fatalf("RevokeAPIToken(%q) = %v, want nil", id, err)
+					}
+				}
+				if token.expiresAt.Equal(now) {
+					assertTokenFound(t, s, id, now, false)
+				}
+			}
+
+			accounts, err := s.ListServiceAccounts(ctx, now)
+
+			if err != nil || len(accounts) != 1 {
+				t.Fatalf("ListServiceAccounts(%v) = %+v, %v, want one account, nil", now, accounts, err)
+			}
+			if got := accounts[0]; got.ActiveTokens != tt.wantActive || !got.NextTokenExpiry.Equal(tt.wantNext) || !got.LastTokenExpired.Equal(tt.wantExpired) {
+				t.Errorf("ListServiceAccounts(%v) = %d active, next expiry %v, last expired %v, want %d, %v, %v",
+					now, got.ActiveTokens, got.NextTokenExpiry, got.LastTokenExpired, tt.wantActive, tt.wantNext, tt.wantExpired)
+			}
+		})
+	}
 }
 
 func TestIdentityFailedSignInCountedOnce(t *testing.T) {

@@ -35,6 +35,7 @@ type userResponse struct {
 	Name     string  `json:"name"`
 	Role     *string `json:"role"` // null when the user holds none
 	Disabled bool    `json:"disabled"`
+	Joined   bool    `json:"joined"`
 }
 
 type usersResponse struct {
@@ -52,12 +53,15 @@ type createServiceAccountRequest struct {
 }
 
 type serviceAccountResponse struct {
-	ID         string     `json:"id"`
-	Name       string     `json:"name"`
-	Role       *string    `json:"role"` // null when the account holds none
-	Disabled   bool       `json:"disabled"`
-	Declared   bool       `json:"declared"`
-	LastUsedAt *time.Time `json:"last_used_at"` // null until the first use
+	ID                 string     `json:"id"`
+	Name               string     `json:"name"`
+	Role               *string    `json:"role"` // null when the account holds none
+	Disabled           bool       `json:"disabled"`
+	Declared           bool       `json:"declared"`
+	LastUsedAt         *time.Time `json:"last_used_at"` // null until the first use
+	ActiveTokenCount   int        `json:"active_token_count"`
+	NextTokenExpiresAt *time.Time `json:"next_token_expires_at"` // null when no active token expires
+	LastTokenExpiredAt *time.Time `json:"last_token_expired_at"` // null when no unrevoked token has expired
 }
 
 type serviceAccountsResponse struct {
@@ -118,7 +122,7 @@ var identityAnswers = []identityAnswer{
 		cause:   auth.ErrLinkNotValid,
 		status:  http.StatusUnauthorized,
 		code:    "link_not_valid",
-		message: "The link was used, was replaced, or has expired. Ask an administrator for a new one. While no administrator exists, sortie admin setup-link on the host prints one, or the setup file holds the current token.",
+		message: "The link was used, was replaced, or has expired. Ask an administrator for a new one. On the host, sortie admin user invite NAME prints one. While no administrator exists, sortie admin setup-link does, or the setup file holds the current token.",
 	},
 	{
 		cause:   auth.ErrUnexpectedName,
@@ -184,7 +188,13 @@ var identityAnswers = []identityAnswer{
 		cause:   auth.ErrLastAdministrator,
 		status:  http.StatusConflict,
 		code:    "last_administrator",
-		message: "This is the only administrator. Make another user or service account an administrator first.",
+		message: "This is the only administrator. Make another user an administrator first.",
+	},
+	{
+		cause:   auth.ErrLastPasswordAdministrator,
+		status:  http.StatusConflict,
+		code:    "last_administrator_with_password",
+		message: "This is the only administrator with a password. Another administrator has to set one first.",
 	},
 	{
 		cause:   auth.ErrSetupRequired,
@@ -396,7 +406,7 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 }
 
 func newUserResponse(user auth.User) userResponse {
-	return userResponse{ID: user.ID, Name: user.Name, Role: optionalRole(user.Role), Disabled: user.Disabled}
+	return userResponse{ID: user.ID, Name: user.Name, Role: optionalRole(user.Role), Disabled: user.Disabled, Joined: user.Joined}
 }
 
 func optionalRole(role auth.Role) *string {
@@ -518,12 +528,15 @@ func (s *Server) handleCreateServiceAccount(w http.ResponseWriter, r *http.Reque
 
 func newServiceAccountResponse(account auth.ServiceAccount) serviceAccountResponse {
 	return serviceAccountResponse{
-		ID:         account.ID,
-		Name:       account.Name,
-		Role:       optionalRole(account.Role),
-		Disabled:   account.Disabled,
-		Declared:   account.Declared,
-		LastUsedAt: optionalTime(account.LastUsedAt),
+		ID:                 account.ID,
+		Name:               account.Name,
+		Role:               optionalRole(account.Role),
+		Disabled:           account.Disabled,
+		Declared:           account.Declared,
+		LastUsedAt:         optionalTime(account.LastUsedAt),
+		ActiveTokenCount:   account.ActiveTokens,
+		NextTokenExpiresAt: optionalTime(account.NextTokenExpiry),
+		LastTokenExpiredAt: optionalTime(account.LastTokenExpired),
 	}
 }
 

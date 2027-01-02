@@ -1033,11 +1033,14 @@
     "ServiceAccountResponse": {
       "description": "An account for a program, which calls the API with tokens and has no password.",
       "members": {
+        "active_token_count": "Number of tokens of the account that work at the moment of the answer, so neither revoked nor expired.",
         "declared": "True once an `access` declaration in the configuration has named the account, also after the declaration dropped it.",
         "disabled": "True while the account is disabled, so that none of its tokens works. An `access` declaration in the configuration that names the account enables it again.",
         "id": "Identifies the account in the paths under `/api/v1/service-accounts/{id}/`. It never changes.",
+        "last_token_expired_at": "Latest expiry among the tokens that have expired and were not revoked, in UTC; null when there is none.",
         "last_used_at": "Latest use of any token of the account, revoked and expired tokens included, in UTC. It can lag by up to a minute; null until the first use.",
         "name": "Unique among service accounts without regard to letter case. A user can have the same name.",
+        "next_token_expires_at": "Earliest expiry among the tokens that work at the moment of the answer, in UTC; null when none of them expires and when no token works.",
         "role": "The role the account holds, disabled or not, which none of its tokens exceeds; null when the account holds none. `viewer` reads, `operator` also uses the operator actions, and `admin` also manages users and service accounts."
       }
     },
@@ -1560,6 +1563,7 @@
       "members": {
         "disabled": "True once the user is disabled: the user cannot sign in, and the user's personal API tokens are refused.",
         "id": "Identifies the user in the paths under `/api/v1/users/{id}/`. It never changes.",
+        "joined": "True once the user has had a way to sign in, also after the user is disabled. False while the user was only created and has neither signed in nor used a link.",
         "name": "The user signs in with this name, shown in the letter case given when the user was created.",
         "role": "The role the user holds, disabled or not; null when the user holds none. `viewer` reads, `operator` also uses the operator actions, and `admin` also manages users and service accounts."
       }

@@ -53,6 +53,9 @@ const administratorExists = `EXISTS (SELECT 1 FROM principals p
 	JOIN role_bindings b ON b.principal_id = p.id
 	WHERE p.disabled_at = '' AND b.scope_id = ? AND b.role = ?)`
 
+// hasPassword is a condition on the principals row p.
+const hasPassword = `EXISTS (SELECT 1 FROM passwords w WHERE w.principal_id = p.id)`
+
 // querier is the database or one transaction on it.
 type querier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
@@ -208,7 +211,7 @@ func (s *Store) ListUsers(ctx context.Context) ([]storage.User, error) {
 	}
 
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT p.id, p.kind, p.name, p.disabled_at, p.declared, COALESCE(b.role, '')
+		`SELECT p.id, p.kind, p.name, p.disabled_at, p.declared, COALESCE(b.role, ''), `+hasPassword+`
 		FROM principals p
 		LEFT JOIN role_bindings b ON b.principal_id = p.id AND b.scope_id = ?
 		WHERE p.kind = ?
@@ -222,7 +225,7 @@ func (s *Store) ListUsers(ctx context.Context) ([]storage.User, error) {
 	for rows.Next() {
 		var u storage.User
 		var disabledAt string
-		if err := rows.Scan(&u.ID, &u.Kind, &u.Name, &disabledAt, &u.Declared, &u.Role); err != nil {
+		if err := rows.Scan(&u.ID, &u.Kind, &u.Name, &disabledAt, &u.Declared, &u.Role, &u.HasPassword); err != nil {
 			return fail(err)
 		}
 		if u.DisabledAt, err = parseIdentityTime(disabledAt); err != nil {
@@ -237,23 +240,33 @@ func (s *Store) ListUsers(ctx context.Context) ([]storage.User, error) {
 }
 
 // ListServiceAccounts implements [storage.IdentityStore].
-func (s *Store) ListServiceAccounts(ctx context.Context) ([]storage.ServiceAccount, error) {
-	return listServiceAccounts(ctx, s.db)
+func (s *Store) ListServiceAccounts(ctx context.Context, now time.Time) ([]storage.ServiceAccount, error) {
+	return listServiceAccounts(ctx, s.db, now)
 }
 
-func listServiceAccounts(ctx context.Context, q querier) ([]storage.ServiceAccount, error) {
+func listServiceAccounts(ctx context.Context, q querier, now time.Time) ([]storage.ServiceAccount, error) {
 	fail := func(err error) ([]storage.ServiceAccount, error) {
 		return nil, fmt.Errorf("list service accounts: %w", err)
 	}
+	if now.IsZero() {
+		return fail(errors.New("zero time"))
+	}
 
+	// An active token is one that GetAPIToken accepts from an enabled owner.
 	rows, err := q.QueryContext(ctx,
-		`SELECT p.id, p.kind, p.name, p.disabled_at, p.declared, COALESCE(b.role, ''), COALESCE(t.last_used_at, '')
+		`SELECT p.id, p.kind, p.name, p.disabled_at, p.declared, COALESCE(b.role, ''), COALESCE(t.last_used_at, ''),
+			COALESCE(t.active_tokens, 0), COALESCE(t.next_expiry, ''), COALESCE(t.last_expired, '')
 		FROM principals p
-		LEFT JOIN (SELECT principal_id, MAX(last_used_at) AS last_used_at FROM api_tokens GROUP BY principal_id) t
+		LEFT JOIN (SELECT principal_id,
+				MAX(last_used_at) AS last_used_at,
+				COUNT(*) FILTER (WHERE revoked_at = '' AND (expires_at = '' OR expires_at > ?1)) AS active_tokens,
+				MIN(expires_at) FILTER (WHERE revoked_at = '' AND expires_at > ?1) AS next_expiry,
+				MAX(expires_at) FILTER (WHERE revoked_at = '' AND expires_at <> '' AND expires_at <= ?1) AS last_expired
+			FROM api_tokens GROUP BY principal_id) t
 			ON t.principal_id = p.id
-		LEFT JOIN role_bindings b ON b.principal_id = p.id AND b.scope_id = ?
-		WHERE p.kind = ?
-		ORDER BY p.name_key ASC`, storage.RootScopeID, storage.PrincipalService)
+		LEFT JOIN role_bindings b ON b.principal_id = p.id AND b.scope_id = ?2
+		WHERE p.kind = ?3
+		ORDER BY p.name_key ASC`, identityTime(now), storage.RootScopeID, storage.PrincipalService)
 	if err != nil {
 		return fail(err)
 	}
@@ -262,14 +275,17 @@ func listServiceAccounts(ctx context.Context, q querier) ([]storage.ServiceAccou
 	accounts := []storage.ServiceAccount{}
 	for rows.Next() {
 		var a storage.ServiceAccount
-		var disabledAt, lastUsedAt string
-		if err := rows.Scan(&a.ID, &a.Kind, &a.Name, &disabledAt, &a.Declared, &a.Role, &lastUsedAt); err != nil {
+		var disabledAt, lastUsedAt, nextExpiry, lastExpired string
+		if err := rows.Scan(&a.ID, &a.Kind, &a.Name, &disabledAt, &a.Declared, &a.Role, &lastUsedAt,
+			&a.ActiveTokens, &nextExpiry, &lastExpired); err != nil {
 			return fail(err)
 		}
-		var disabledErr, lastUsedErr error
+		var disabledErr, lastUsedErr, nextErr, expiredErr error
 		a.DisabledAt, disabledErr = parseIdentityTime(disabledAt)
 		a.LastUsedAt, lastUsedErr = parseIdentityTime(lastUsedAt)
-		if err := errors.Join(disabledErr, lastUsedErr); err != nil {
+		a.NextTokenExpiry, nextErr = parseIdentityTime(nextExpiry)
+		a.LastTokenExpired, expiredErr = parseIdentityTime(lastExpired)
+		if err := errors.Join(disabledErr, lastUsedErr, nextErr, expiredErr); err != nil {
 			return fail(fmt.Errorf("principal %q: %w", a.ID, err))
 		}
 		accounts = append(accounts, a)
@@ -401,21 +417,23 @@ func (s *Store) SaveRoleBinding(ctx context.Context, b storage.RoleBinding, at t
 	}
 
 	if b.ScopeID == storage.RootScopeID {
-		others, err := otherAdministrators(ctx, tx, b.PrincipalID)
-		if err != nil {
-			return fail(err)
-		}
-		if others == 0 {
-			isAdministrator, err := administers(ctx, tx, b.PrincipalID)
+		if b.Role != storage.RoleAdmin {
+			if err := requireSuccessor(ctx, tx, b.PrincipalID, by.Actor); err != nil {
+				return fail(err)
+			}
+		} else {
+			others, err := otherAdministrators(ctx, tx, b.PrincipalID)
 			if err != nil {
 				return fail(err)
 			}
-			grantsAdmin := b.Role == storage.RoleAdmin
-			if grantsAdmin && !isAdministrator {
-				return fail(storage.ErrSetupRequired)
-			}
-			if !grantsAdmin && isAdministrator {
-				return fail(storage.ErrLastAdministrator)
+			if others == 0 {
+				isAdministrator, err := administers(ctx, tx, b.PrincipalID)
+				if err != nil {
+					return fail(err)
+				}
+				if !isAdministrator {
+					return fail(storage.ErrSetupRequired)
+				}
 			}
 		}
 	}
@@ -469,12 +487,8 @@ func (s *Store) DeleteRoleBinding(ctx context.Context, principalID, scopeID stri
 	defer tx.Rollback() //nolint:errcheck // rollback on error path; no-op after commit
 
 	if scopeID == storage.RootScopeID {
-		last, err := isLastAdministrator(ctx, tx, principalID)
-		if err != nil {
+		if err := requireSuccessor(ctx, tx, principalID, by.Actor); err != nil {
 			return fail(err)
-		}
-		if last {
-			return fail(storage.ErrLastAdministrator)
 		}
 	}
 
@@ -536,12 +550,8 @@ func (s *Store) DisablePrincipal(ctx context.Context, id string, at time.Time, b
 		return nil
 	}
 
-	last, err := isLastAdministrator(ctx, tx, id)
-	if err != nil {
+	if err := requireSuccessor(ctx, tx, id, by.Actor); err != nil {
 		return fail(err)
-	}
-	if last {
-		return fail(storage.ErrLastAdministrator)
 	}
 
 	if _, err := tx.ExecContext(ctx,
@@ -655,16 +665,36 @@ func otherAdministrators(ctx context.Context, tx *sql.Tx, principalID string) (i
 	return count, nil
 }
 
-func isLastAdministrator(ctx context.Context, tx *sql.Tx, principalID string) (bool, error) {
-	isAdministrator, err := administers(ctx, tx, principalID)
-	if err != nil || !isAdministrator {
-		return false, err
+// requireSuccessor refuses to let actor end the administratorship of
+// principalID without an adequate successor.
+func requireSuccessor(ctx context.Context, tx *sql.Tx, principalID, actor string) error {
+	var isAdministrator, hasOther, ownPassword, otherPassword, actorDeclared bool
+	if err := tx.QueryRowContext(ctx,
+		`SELECT COALESCE(MAX(p.id = ?1), 0),
+			COALESCE(MAX(p.id <> ?1), 0),
+			COALESCE(MAX(p.id = ?1 AND `+hasPassword+`), 0),
+			COALESCE(MAX(p.id <> ?1 AND `+hasPassword+`), 0),
+			COALESCE(MAX(p.id <> ?1 AND p.id = ?2 AND b.declared <> 0), 0)
+		FROM principals p
+		JOIN role_bindings b ON b.principal_id = p.id
+		WHERE p.disabled_at = '' AND b.scope_id = ?3 AND b.role = ?4`,
+		principalID, actor, storage.RootScopeID, storage.RoleAdmin,
+	).Scan(&isAdministrator, &hasOther, &ownPassword, &otherPassword, &actorDeclared); err != nil {
+		return fmt.Errorf("look for another administrator: %w", err)
 	}
-	others, err := otherAdministrators(ctx, tx, principalID)
-	if err != nil {
-		return false, err
+
+	switch {
+	case !isAdministrator:
+		return nil
+	case !hasOther:
+		return storage.ErrLastAdministrator
+	// A declared actor needs no password: its request proves that it can act,
+	// and the configuration keeps its account.
+	case !ownPassword || otherPassword || actorDeclared:
+		return nil
+	default:
+		return storage.ErrLastPasswordAdministrator
 	}
-	return others == 0, nil
 }
 
 // upsertRoleBinding appends no audit event.

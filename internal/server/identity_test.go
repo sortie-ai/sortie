@@ -413,17 +413,31 @@ func TestIdentityLinks(t *testing.T) {
 	f := identitySeeded(t, slog.New(slog.DiscardHandler))
 	admin := f.session(t, "admin", identityAdminID, "password", time.Now())
 
+	assertJoined := func(when string, want bool) {
+		t.Helper()
+		var list usersResponse
+		identityMust(t, json.Unmarshal(f.call(t, "GET /api/v1/users", "", http.StatusOK, "", admin).Body.Bytes(), &list))
+		if !slices.ContainsFunc(list.Users, func(u userResponse) bool { return u.ID == "id-ivy" && u.Joined == want }) {
+			t.Errorf("GET /api/v1/users %s = %+v, want id-ivy with joined %t", when, list.Users, want)
+		}
+	}
+
 	f.user(t, "ivy")
+	assertJoined("after creation", false)
 	token := f.link(t, admin, "id-ivy", "invite")
+	assertJoined("after a link is issued", false)
 	named := identityBody("token", token, "name", "ivy", "password", identityPassword)
 	f.call(t, "POST /api/v1/auth/exchange", named, http.StatusBadRequest, "invalid_body")
 	f.exchange(t, token, "fourteen chars", http.StatusBadRequest, "invalid_password_length")
 	session := identityCookie(t, f.exchange(t, token, identityPassword, http.StatusNoContent, ""))
+	assertJoined("once the link set a password", true)
 	f.call(t, "GET /api/v1/state", "", http.StatusOK, "", session)
 	f.signIn(t, "ivy", identityPassword)
 	f.exchange(t, token, identityPassword, http.StatusUnauthorized, "link_not_valid")
 	f.token(t, storage.PurposeInvite, "expired", "id-ivy", time.Now().Add(-time.Hour))
 	f.exchange(t, "expired", identityPassword, http.StatusUnauthorized, "link_not_valid")
+	f.call(t, "POST /api/v1/users/id-ivy/disable", "", http.StatusNoContent, "", admin)
+	assertJoined("after disabling", true)
 
 	fresh := identityNewStore(t, slog.New(slog.DiscardHandler))
 	fresh.token(t, storage.PurposeSetup, "setup-token", "", time.Time{})
@@ -650,7 +664,7 @@ func TestIdentityDeclaredServiceAccount(t *testing.T) {
 	const state = "GET /api/v1/state"
 	f.bearer(t, state, value, http.StatusOK, "")
 
-	accounts, err := f.store.ListServiceAccounts(t.Context())
+	accounts, err := f.store.ListServiceAccounts(t.Context(), time.Now())
 	identityMust(t, err)
 	if len(accounts) != 1 {
 		t.Fatalf("ListServiceAccounts() = %+v, want the declared account", accounts)
@@ -658,7 +672,7 @@ func TestIdentityDeclaredServiceAccount(t *testing.T) {
 	id := accounts[0].ID
 	stored := func() string {
 		t.Helper()
-		accounts, err := f.store.ListServiceAccounts(t.Context())
+		accounts, err := f.store.ListServiceAccounts(t.Context(), time.Now())
 		identityMust(t, err)
 		tokens, err := f.store.ListAPITokens(t.Context(), id)
 		identityMust(t, err)

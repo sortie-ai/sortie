@@ -914,6 +914,9 @@ export interface ServiceAccountResponse {
   disabled: boolean;
   declared: boolean;
   last_used_at: string | null;
+  active_token_count: number;
+  next_token_expires_at: string | null;
+  last_token_expired_at: string | null;
 }
 
 export interface ServiceAccountsResponse {
@@ -1351,6 +1354,7 @@ export interface UserResponse {
   name: string;
   role: "viewer" | "operator" | "admin" | null;
   disabled: boolean;
+  joined: boolean;
 }
 
 export interface UsersResponse {

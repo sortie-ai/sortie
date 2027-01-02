@@ -158,7 +158,7 @@ Each start that applies the block names these tokens in the warning `declared se
 
 ### Declared administrators
 
-An account with the role `admin` turns authentication on at the start that applies it, so give every client its token first. That start also ends an unused setup token.
+An account with the role `admin` turns authentication on at the start that applies it, so give every client its token first. That start also ends an unused setup token. The token of such an account can also do what no other caller can: remove [the last administrator with a password](authentication.md#administrators).
 
 Removing that account, or lowering its role, leaves authentication on. When no administrator remains, every start logs the error `no administrator remains and authentication stays on`. Recover with [`sortie admin setup-link`](admin-commands.md#recovery).
 

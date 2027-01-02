@@ -432,7 +432,7 @@ func TestChainAPITokenLastUse(t *testing.T) {
 	if err := store.RevokeAPIToken(ctx, "bot-id", "token-id", accountsEpoch.Add(4*time.Minute), storage.Attribution{Actor: "ada-id"}); err != nil {
 		t.Fatalf("RevokeAPIToken(bot) = %v, want nil", err)
 	}
-	accounts, err := store.ListServiceAccounts(ctx)
+	accounts, err := store.ListServiceAccounts(ctx, accountsEpoch)
 	if want := accountsEpoch.Add(2 * time.Minute); err != nil || len(accounts) != 1 || !accounts[0].LastUsedAt.Equal(want) {
 		t.Errorf("ListServiceAccounts() after the revocation = %+v, %v, want one account last used at %v", accounts, err, want)
 	}

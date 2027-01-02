@@ -31,8 +31,10 @@ Recovery needs access to the host, and never needs authentication to be off.
 | A user forgot the password | `sortie admin user reset NAME`, and give the link to the user |
 | No enabled administrator remains | `sortie admin setup-link`, and create one under a name that no user has |
 | Only a service account is an administrator | `sortie admin user create --role admin NAME`, then `sortie admin user invite NAME` |
+| Only an invited user is an administrator | `sortie admin user invite NAME`, and give the link to the user |
+| Somebody else uses the account of the only administrator | `sortie admin user reset NAME`, and open the link yourself: the new password ends every session and personal token of the account. Then follow [When a token leaks](api-tokens.md#when-a-token-leaks) |
 
-No operation enables a disabled user again. A service account with `admin` counts as an administrator, with or without a token. So the last person with `admin` can be disabled while such an account remains, and `setup-link` is refused then.
+No operation enables a disabled user again. `setup-link` is refused while anybody [counts as an administrator](authentication.md#administrators), and `sortie admin user list` shows who is only invited.
 
 ## The setup token
 
@@ -141,7 +143,8 @@ On Linux and macOS, `auth on` works through the host socket or with Sortie stopp
 | Column | Values |
 | --- | --- |
 | `ROLE` | The role, or `none` |
-| `STATE` of an account | `enabled`, `disabled` |
+| `STATE` of a user | `disabled`, else `invited` until the user has had a way to sign in, else `enabled` |
+| `STATE` of a service account | `enabled`, `disabled` |
 | `STATE` of a token | `revoked`, else `expired`, else `active` |
 | `ROLE CAP` | The role cap, or `none` |
 | `EXPIRES`, `LAST USED` | A time, or `never` |

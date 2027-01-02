@@ -70,7 +70,8 @@ func ReconcileDeclaration(ctx context.Context, store storage.AccessStore, d *Dec
 		before  storage.AccessState
 		planned accessPlan
 	)
-	after, err := store.ReconcileAccess(ctx, func(state storage.AccessState) (storage.AccessChanges, error) {
+	now := time.Now()
+	after, err := store.ReconcileAccess(ctx, now, func(state storage.AccessState) (storage.AccessChanges, error) {
 		before = state
 		if d == nil || d.Revision < state.AccessRevision {
 			return storage.AccessChanges{}, nil
@@ -80,7 +81,7 @@ func ReconcileDeclaration(ctx context.Context, store storage.AccessStore, d *Dec
 		if err != nil {
 			return storage.AccessChanges{}, err
 		}
-		planned = plan(state, d, hashes, time.Now())
+		planned = plan(state, d, hashes, now)
 		return planned.AccessChanges, nil
 	})
 	if err != nil {

@@ -2,7 +2,7 @@
 
 The JSON API under `/api/v1/` serves the running state, the run history, and the operator actions of one Sortie process. The dashboard reads the same routes as any script. This page holds the rules that connect several routes, rows, or requests.
 
-The meaning of one parameter, member, or status code is in [openapi.json](../openapi.json), which is generated from the Go comments on the response types. Look it up by the operation (`GET /api/v1/runs`) or the schema name (`RunResponse`) with the `jq` commands in [the index](../README.md). When a change gives a member another meaning, edit the Go comment, not this page.
+The meaning of one parameter, member, or status code is in [openapi.json](../openapi.json). Look it up by the operation (`GET /api/v1/runs`) or the schema name (`RunResponse`) with the `jq` commands in [the index](../README.md). That file is generated, and its member texts come from `internal/server/testdata/api_descriptions.json`, not from Go comments. When a change gives a member another meaning, edit the text there, not this page.
 
 Within `v1`, a stable route is only added to, except through a deprecation or an acknowledged break. So a client MUST ignore members, listed values, and stream event names that it does not know, and treat an unknown error code by its status. Which changes count as compatible, and how long a deprecation lasts, is decided in [ADR-0043](../decisions/0043-keep-stable-routes-of-the-json-api-backward-compatible-within-v1.md).
 
@@ -92,6 +92,7 @@ A path that no route takes answers `404`, and a wrong method on a health probe a
 | `409` | `user_name_taken`, `service_account_name_taken` | The name is in use. |
 | `409` | `user_disabled`, `service_account_disabled` | The account is disabled. |
 | `409` | `last_administrator` | The change would leave no administrator. |
+| `409` | `last_administrator_with_password` | The change would leave no [administrator with a password](authentication.md#administrators). |
 | `409` | `setup_required` | The role `admin` was asked for before the first administrator exists. |
 | `409` | `declared_service_account` | The `access` declaration manages this account. |
 | `500` | `session_not_started` | The password is set, and no session was started. |

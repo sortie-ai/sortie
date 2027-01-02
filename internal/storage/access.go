@@ -1,6 +1,9 @@
 package storage
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // SystemPrincipalID is Sortie itself as an actor. No principal has it.
 const SystemPrincipalID = "system"
@@ -25,7 +28,8 @@ type AccessChanges struct {
 // AccessStore applies an access declaration to the stored identities.
 type AccessStore interface {
 	// ReconcileAccess calls decide once and stores its changes in the
-	// transaction that read the state. An error of decide comes back as it is
-	// and stores nothing. The result is the authentication state afterward.
-	ReconcileAccess(ctx context.Context, decide func(AccessState) (AccessChanges, error)) (AuthState, error)
+	// transaction that read the state, with its accounts read at now. A zero now
+	// is an error. An error of decide comes back as it is and stores nothing.
+	// The result is the authentication state afterward.
+	ReconcileAccess(ctx context.Context, now time.Time, decide func(AccessState) (AccessChanges, error)) (AuthState, error)
 }

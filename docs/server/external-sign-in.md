@@ -26,9 +26,11 @@ Groups of the identity provider map to [role bindings](authentication.md#role-bi
 
 A strict switch refuses a sign-in that maps to no role.
 
+A role that the provider takes away ends, also when it was the last administrator's. Sortie MUST NOT answer with the [refusal that protects the last administrator](authentication.md#administrators), because it would turn into a failed sign-in of that person. A role given in Sortie is not touched.
+
 ### Break-glass administrators
 
-Local administrators remain beside single sign-on, as the way in when the identity provider fails. Once single sign-on works, local sign-in is for administrators only (`admins_only`). Whoever controls the host can also [recover access](admin-commands.md#recovery) without the provider.
+Local administrators remain beside single sign-on, as the way in when the identity provider fails. An administrator from the provider has no password in Sortie, so it does not replace [the last one who has](authentication.md#administrators). Once single sign-on works, local sign-in is for administrators only (`admins_only`). Whoever controls the host can also [recover access](admin-commands.md#recovery) without the provider.
 
 ## Proxy assertion
 
