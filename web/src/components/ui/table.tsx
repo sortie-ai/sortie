@@ -11,6 +11,8 @@ export interface TableProps extends ComponentProps<"table"> {
   isCompact?: boolean;
   /** How many leading columns name the row and stay in view while the table scrolls sideways. */
   frozenColumns?: 1 | 2;
+  /** With `frozenColumns={1}`, keeps that column at the leading edge in a narrow frame too, where it wraps. */
+  isFirstColumnKept?: boolean;
   /** Draws the table without its card, for a frame that already carries one. */
   isBare?: boolean;
 }
@@ -18,8 +20,9 @@ export interface TableProps extends ComponentProps<"table"> {
 /** Records where a second frozen column starts and how far a focused cell must stay from the leading edge to clear them all. */
 function measureFrozen(frame: HTMLDivElement) {
   const heads = [...frame.querySelectorAll("thead th")].slice(0, Number(frame.dataset.frozen));
-  const isFrozen = heads.length > 0 && getComputedStyle(heads[0]).position === "sticky";
-  const widths = heads.map((head) => (isFrozen ? (head as HTMLElement).offsetWidth : 0));
+  const widths = heads.map((head) =>
+    getComputedStyle(head).position === "sticky" ? (head as HTMLElement).offsetWidth : 0,
+  );
   frame.style.setProperty("--frozen-lead", `${widths[0] ?? 0}px`);
   frame.style.setProperty("--frozen-width", `${widths.reduce((sum, width) => sum + width, 0)}px`);
 }
@@ -42,6 +45,7 @@ export function Table({
   isWide = false,
   isCompact = false,
   frozenColumns,
+  isFirstColumnKept = false,
   isBare = false,
   className,
   ...props
@@ -50,6 +54,7 @@ export function Table({
     <div
       className={frozenColumns === undefined ? "overflow-x-auto" : "frozen-table"}
       data-frozen={frozenColumns}
+      data-first-kept={isFirstColumnKept ? "" : undefined}
       onScroll={frozenColumns === undefined ? undefined : onFrozenScroll}
       onFocus={frozenColumns === undefined ? undefined : onFrozenFocus}
     >

@@ -1,6 +1,6 @@
 # Dashboard rules
 
-The dashboard is the web application that Sortie serves under `/ui/`. It shows an operator what Sortie does, what needs a person, and what the work cost. This page holds the rules that a change to the dashboard must keep and that nobody can see by looking at a screen: where a figure comes from, how an unknown figure reads, when data is fetched again, who may act, and what survives a reload. Who gets in, what a request says about a session, and how `/ui/` is served are described in [dashboard-access.md](dashboard-access.md).
+The dashboard is the web application that Sortie serves under `/ui/`. It shows an operator what Sortie does, what needs a person, and what the work cost. Administrators also manage people and service accounts there. This page holds the rules that a change to the dashboard must keep and that nobody can see by looking at a screen: where a figure comes from, how an unknown figure reads, when data is fetched again, who may act, and what survives a reload. Who gets in, what a request says about a session, and how `/ui/` is served are described in [dashboard-access.md](dashboard-access.md).
 
 Layout, colors, and the order of elements are left to the code of the dashboard.
 
@@ -8,7 +8,7 @@ Layout, colors, and the order of elements are left to the code of the dashboard.
 
 The dashboard draws from the JSON API and its change stream alone, and never from `/metrics`. The server decides the status of an issue, the order of `active`, `attention`, and `held`, and the completeness of a figure. The rules for these are in [issue-status.md](issue-status.md), [attention.md](../observability/attention.md), and [api-rules.md](api-rules.md).
 
-- **Sentences come from the server.** Status, stall, hold, attention, and event texts are shown as served, so a new reason for a hold needs no change in the dashboard. The dashboard words only fixed labels and short values, such as the status of a run. In the events of a session, a completed turn whose number is known reads "Turn {n} completed" in place of its sentence, and a tool result shows its [`tool_line`](../observability/event-retention.md#wording-of-text-and-tool_line) and its duration.
+- **Sentences come from the server.** Status, stall, hold, attention, and event texts are shown as served, so a new reason for a hold needs no change in the dashboard. The dashboard words only fixed labels and short values, such as the status of a run, and the refusals of the dialogs that manage access, which it tells apart by error code. A refusal whose code it has no words for reads as the server's text. In the events of a session, a completed turn whose number is known reads "Turn {n} completed" in place of its sentence, and a tool result shows its [`tool_line`](../observability/event-retention.md#wording-of-text-and-tool_line) and its duration.
 - **A value it has no word for reads as served.** This holds for run statuses, rule names, retry triggers, and price sources. A cost status it does not know reads `unknown`.
 - **Served text renders as text, never as markup.** Text between backticks becomes inline code.
 - **A served link opens only with the scheme `http:` or `https:`.** The URLs come from trackers and forges, and a `javascript:` URL would run in the page.
@@ -23,7 +23,7 @@ The [change stream](event-stream.md) tells the dashboard that something changed,
 | --- | --- |
 | State answer | At once, also in a hidden tab, because the tab title and icon show it |
 | Issue detail, the runs of today on Overview and Pipeline, and the tally of today on Overview | At once, in a visible tab |
-| History, older runs of an issue or session, issue search of the command palette | At most once per 5 seconds, in a visible tab |
+| History, older runs of an issue or session, issue search of the command palette, people, service accounts, and their tokens | At most once per 5 seconds, in a visible tab |
 | Analytics report and the report of a selected span | At most once per 30 seconds, in a visible tab |
 | Analytics reports of earlier spans, used for comparison | Never |
 | Prices | Never |
@@ -34,6 +34,7 @@ Only what is on screen is fetched, except the state answer. The limits exist bec
 - **Return to the tab.** When a tab becomes visible or the network returns, stale data on screen is fetched at once, without the limit.
 - **Comparison reports** are read once per span. No turn ends in a past span later, so a second read would only repeat the scan. The previous range of an unzoomed report moves with each new report, so it is read once after each.
 - **Prices** are requested each time the screen opens and when its tab becomes visible. A signal is ignored, because every poll tick would otherwise repeat the history read behind the route.
+- **People, service accounts, and tokens** are also read each time a screen that shows them opens, and after a change that the person made there, because a change of accounts [sends no signal of its own](event-stream.md#change-signals).
 - **Failed fetches** are repeated up to 3 times, except an answer `401` or `403` with an error code.
 
 ### Silence sends no signal
@@ -54,7 +55,7 @@ A browser allows six HTTP/1.1 connections to one address over all tabs, and a st
 
 ## Pausing, and holding still
 
-**Pause.** An operator or a viewer can pause live updates. A signal that arrives meanwhile is remembered and acted on at resume. Clocks and the events of a session stand still, while the tab goes on collecting events. A pause does not stop the access check of a [broken stream](dashboard-access.md#which-screen-a-caller-sees), and the state is still fetched after an answer to Retry now or Check now and after a successful Acknowledge.
+**Pause.** An operator or a viewer can pause live updates. A signal that arrives meanwhile is remembered and acted on at resume. Clocks and the events of a session stand still, while the tab goes on collecting events. A pause does not stop the access check of a [broken stream](dashboard-access.md#which-screen-a-caller-sees), and the state is still fetched after an answer to Retry now or Check now, after a successful Acknowledge, and after a change of access.
 
 **Holding.** While the peek, the drawer with an issue's details, is open over Overview or Pipeline, the screen beneath keeps the data it had, so that a row does not move while the person reads. The peek itself follows every signal.
 
@@ -63,7 +64,7 @@ A browser allows six HTTP/1.1 connections to one address over all tabs, and a st
 | Kept in | What | Effect |
 | --- | --- | --- |
 | Browser storage | Theme, choice of Tokens or Cost, read items, dismissal of the exposure banner | Holds for every later load in this browser |
-| Address | Filters, sorting of the Analytics and Prices tables, Analytics range, zoom and selection, open peek, `units` | A reload or a shared link opens the same view |
+| Address | Filters, sorting of the Analytics and Prices tables, Analytics range, zoom and selection, open peek, `units`, and the search, status, sorting, and page of the tables of people, service accounts, and tokens | A reload or a shared link opens the same view |
 | Memory of the page | Pause, selected row, opened groups and folds, following, search text on Prices | Lost on reload |
 
 - **Storage can be refused.** The dashboard works without it, and the choice then lasts for the open page.
@@ -198,6 +199,8 @@ Acknowledge, Retry now, Check now, and Refresh now need the role `operator` or `
 - **The answer is shown in the server's words.** While a request for the same target runs, a second press sends nothing.
 
 What the server does for each action is described in [api-rules.md](api-rules.md#operator-actions).
+
+The screens People and Service accounts, and the page of a service account, need the role `admin`. For anyone else they are absent like the operator actions, from the rail, the command palette, the list of shortcuts, and the keys, and their addresses say who can open them.
 
 ## Accessibility
 

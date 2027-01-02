@@ -8,19 +8,20 @@ import { ExternalLink } from "@/components/ExternalLink";
 import { NavLink } from "@/components/carried-links";
 import { cn } from "@/lib/cn";
 import { fmtVersion, pluralVerb } from "@/lib/format";
-import { backOf } from "@/lib/issue-link";
+import { backOf, SERVICE_ACCOUNTS_PATH } from "@/lib/issue-link";
 
 import type { StateResponse } from "@/api/types.gen";
 import type { IconProps } from "@/components/icons";
 import type { ReactNode } from "react";
 
-/** `key` is the letter pressed after `G`, `path` is relative to the application's base path, and screens with the same `group` sit together; the screen at `/` is Overview, which carries the attention badge. */
+/** `key` is the letter pressed after `G`, `path` is relative to the application's base path, and screens with the same `group` sit together; the screen at `/` is Overview, which carries the attention badge. An entry without an `audience` is for everyone. */
 export interface ScreenEntry {
   key: string;
   label: string;
   path: string;
   group: number;
   icon: (props: IconProps) => ReactNode;
+  audience?: "admin";
 }
 
 const OVERVIEW_PATH = "/";
@@ -74,10 +75,12 @@ export interface RailProps {
 
 export function Rail({ screens }: RailProps) {
   const { data } = useStateQuery();
-  // On an issue or a session, the screen it was opened from keeps an outline.
-  const isDetail = useMatch("/issues/*") !== null;
-  const back = backOf(useLocation().state);
-  const origin = isDetail ? back.split(/[?#]/, 1)[0] : null;
+  const isIssueDetail = useMatch("/issues/*") !== null;
+  const isAccountDetail = useMatch("/service-accounts/:id") !== null;
+  const { state, pathname } = useLocation();
+  // On a detail page, the screen it belongs to keeps an outline.
+  const issueOrigin = isIssueDetail ? backOf(state, pathname).split(/[?#]/, 1)[0] : null;
+  const origin = isAccountDetail ? SERVICE_ACCOUNTS_PATH : issueOrigin;
   const groups = groupsOf(screens);
 
   return (

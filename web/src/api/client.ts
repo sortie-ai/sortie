@@ -4,20 +4,32 @@ import { isProtectedOrigin } from "@/lib/setup-address";
 
 import type {
   AcknowledgeResponse,
+  ApiTokensResponse,
+  ChangeRoleRequest,
   CheckNowResponse,
+  CreateServiceAccountRequest,
+  CreateUserRequest,
   ErrorDetail,
   ExchangeRequest,
+  IssueAPITokenRequest,
   IssueDetailResponse,
+  IssuedAPITokenResponse,
   IssueGroupsResponse,
+  LinkResponse,
   PricesResponse,
   RefreshResponse,
   Report,
   RetryNowResponse,
   RunsResponse,
+  ServiceAccountResponse,
+  ServiceAccountsResponse,
   SignInRequest,
   SpanReport,
   StateResponse,
+  UserResponse,
+  UsersResponse,
 } from "@/api/types.gen";
+import type { Role } from "@/lib/roles";
 
 const API_ROOT = "/api/v1/";
 
@@ -120,15 +132,28 @@ async function requireAcceptedTransport(): Promise<void> {
   }
 }
 
-async function postCredential(path: string, body?: SignInRequest | ExchangeRequest): Promise<void> {
+type RequestBody =
+  | SignInRequest
+  | ExchangeRequest
+  | CreateUserRequest
+  | CreateServiceAccountRequest
+  | ChangeRoleRequest
+  | IssueAPITokenRequest;
+
+async function postCredential<T = void>(
+  path: string,
+  body?: RequestBody,
+  accepted: 201 | 204 = 204,
+): Promise<T> {
   const response = await send(path, {
     method: "POST",
     headers: body === undefined ? undefined : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  if (response.status !== 204) {
+  if (response.status !== accepted) {
     throw await errorFrom(response);
   }
+  return (accepted === 204 ? undefined : await response.json()) as T;
 }
 
 function withQuery(path: string, query: Record<string, string | number | undefined>): string {
@@ -253,4 +278,70 @@ export function postCheckNow(
     `reactions/${encodeURIComponent(identifier)}/${encodeURIComponent(kind)}/check`,
     [202, 409],
   );
+}
+
+/** A person or a service account, as its routes are addressed. */
+export type Owner = { collection: "users" | "service-accounts"; id: string };
+
+function ownerPath({ collection, id }: Owner): string {
+  return `${collection}/${encodeURIComponent(id)}`;
+}
+
+export function getUsers(signal?: AbortSignal): Promise<UsersResponse> {
+  return getJson<UsersResponse>("users", signal);
+}
+
+export function createUser(body: CreateUserRequest): Promise<UserResponse> {
+  return postCredential<UserResponse>("users", body, 201);
+}
+
+/** Issues an invite to a person who has not joined and a reset link to any other; the link is a complete address. */
+export async function issueUserLink(
+  user: Pick<UserResponse, "id" | "joined">,
+): Promise<LinkResponse> {
+  const owner = ownerPath({ collection: "users", id: user.id });
+  const purpose = user.joined ? "reset" : "invite";
+  const answer = await postCredential<LinkResponse>(`${owner}/${purpose}`, undefined, 201);
+  // Without `server.public_url` the server knows only the path.
+  return { ...answer, link: new URL(answer.link, window.location.origin).href };
+}
+
+export function changeRole(owner: Owner, role: Role): Promise<void> {
+  return postCredential(`${ownerPath(owner)}/role`, { role });
+}
+
+export function disableOwner(owner: Owner): Promise<void> {
+  return postCredential(`${ownerPath(owner)}/disable`);
+}
+
+export function getServiceAccounts(signal?: AbortSignal): Promise<ServiceAccountsResponse> {
+  return getJson<ServiceAccountsResponse>("service-accounts", signal);
+}
+
+export function createServiceAccount(
+  body: CreateServiceAccountRequest,
+): Promise<ServiceAccountResponse> {
+  return postCredential<ServiceAccountResponse>("service-accounts", body, 201);
+}
+
+function tokensPath(accountId: string): string {
+  return `${ownerPath({ collection: "service-accounts", id: accountId })}/tokens`;
+}
+
+export function getServiceAccountTokens(
+  accountId: string,
+  signal?: AbortSignal,
+): Promise<ApiTokensResponse> {
+  return getJson<ApiTokensResponse>(tokensPath(accountId), signal);
+}
+
+export function createServiceAccountToken(
+  accountId: string,
+  body: IssueAPITokenRequest,
+): Promise<IssuedAPITokenResponse> {
+  return postCredential<IssuedAPITokenResponse>(tokensPath(accountId), body, 201);
+}
+
+export function revokeServiceAccountToken(accountId: string, tokenId: string): Promise<void> {
+  return postCredential(`${tokensPath(accountId)}/${encodeURIComponent(tokenId)}/revoke`);
 }

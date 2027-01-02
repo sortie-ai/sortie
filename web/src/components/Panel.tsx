@@ -15,6 +15,7 @@ export interface PanelProps {
   id?: string;
   /** Whether a rule runs under the title, for a panel whose content has no frame to draw one. */
   isRuled?: boolean;
+  className?: string;
   children: ReactNode;
 }
 
@@ -27,13 +28,17 @@ export function Panel({
   right,
   id,
   isRuled = false,
+  className,
   children,
 }: PanelProps) {
   return (
     // Controls overhang the title's line by --overhang on each side.
     <section
       id={id}
-      className="@container flex min-w-0 scroll-mt-(--overhang) flex-col gap-sm [--overhang:calc((var(--size-control)-var(--text-h7--line-height))/2)]"
+      className={cn(
+        "@container flex min-w-0 scroll-mt-(--overhang) flex-col gap-sm [--overhang:calc((var(--size-control)-var(--text-h7--line-height))/2)]",
+        className,
+      )}
     >
       <div
         className={cn(

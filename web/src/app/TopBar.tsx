@@ -1,6 +1,6 @@
 import { useLocation, useMatch } from "react-router";
 
-import { useStateQuery } from "@/api/queries";
+import { useServiceAccountsQuery, useStateQuery } from "@/api/queries";
 import { AccountMenu } from "@/app/AccountMenu";
 import { Kbd } from "@/app/Kbd";
 import { keyTip } from "@/app/key-tips";
@@ -25,7 +25,8 @@ interface BackCrumbProps {
 }
 
 function BackCrumb({ screens }: BackCrumbProps) {
-  const back = backOf(useLocation().state);
+  const { state, pathname } = useLocation();
+  const back = backOf(state, pathname);
   const backPath = back.split(/[?#]/, 1)[0];
   const label = screens.find((screen) => screen.path === backPath)?.label ?? FALLBACK_LABEL;
 
@@ -67,7 +68,8 @@ interface SessionBreadcrumbProps {
 
 function SessionBreadcrumb({ identifier, dispatchId, screens }: SessionBreadcrumbProps) {
   const session = useSessionRun(identifier, dispatchId, { drivePages: false });
-  const back = backOf(useLocation().state);
+  const { state, pathname } = useLocation();
+  const back = backOf(state, pathname);
   const isResolved = session.kind === "live" || session.kind === "finished";
 
   return (
@@ -83,6 +85,23 @@ function SessionBreadcrumb({ identifier, dispatchId, screens }: SessionBreadcrum
       </Link>
       <span aria-hidden="true">/</span>
       <span className="text-ink">{isResolved ? `Session ${session.number}` : "Session"}</span>
+    </nav>
+  );
+}
+
+interface AccountBreadcrumbProps {
+  id: string;
+  screens: ScreenEntry[];
+}
+
+function AccountBreadcrumb({ id, screens }: AccountBreadcrumbProps) {
+  const { data } = useServiceAccountsQuery();
+  const account = data?.service_accounts.find((candidate) => candidate.id === id);
+
+  return (
+    <nav aria-label="Breadcrumb" className="flex items-center gap-xs">
+      <BackCrumb screens={screens} />
+      <span className="text-ink wrap-anywhere">{account?.name ?? "Service account"}</span>
     </nav>
   );
 }
@@ -122,6 +141,7 @@ const CRUMBS =
 export function PageBreadcrumb({ screens }: PageBreadcrumbProps) {
   const identifier = useMatch("/issues/:identifier")?.params.identifier;
   const sessionParams = useMatch("/issues/:identifier/sessions/:dispatchId")?.params;
+  const accountId = useMatch("/service-accounts/:id")?.params.id;
 
   if (sessionParams?.identifier !== undefined && sessionParams.dispatchId !== undefined) {
     return (
@@ -131,6 +151,13 @@ export function PageBreadcrumb({ screens }: PageBreadcrumbProps) {
           dispatchId={sessionParams.dispatchId}
           screens={screens}
         />
+      </div>
+    );
+  }
+  if (accountId !== undefined) {
+    return (
+      <div className={CRUMBS}>
+        <AccountBreadcrumb id={accountId} screens={screens} />
       </div>
     );
   }

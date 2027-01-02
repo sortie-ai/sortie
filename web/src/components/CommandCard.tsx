@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/cn";
 
 const COPIED_MS = 1_500;
 
@@ -9,10 +10,20 @@ interface CommandCardProps {
   text: string;
   /** The accessible name of the copy button, which shows a shorter word. */
   action: string;
+  /** Breaks the text over lines anywhere, for a value that has to be seen whole. */
+  isWrapping?: boolean;
+  /** Called when neither way of copying works; the text is then left selected. */
+  onCopyFailed?: () => void;
 }
 
 /** Shows a command or configuration lines under a label, with a button that copies them. */
-export function CommandCard({ label, text, action }: CommandCardProps) {
+export function CommandCard({
+  label,
+  text,
+  action,
+  isWrapping = false,
+  onCopyFailed,
+}: CommandCardProps) {
   const [isCopied, setIsCopied] = useState(false);
   const textRef = useRef<HTMLPreElement>(null);
 
@@ -32,6 +43,12 @@ export function CommandCard({ label, text, action }: CommandCardProps) {
     } catch {
       if (textRef.current !== null) {
         window.getSelection()?.selectAllChildren(textRef.current);
+      }
+      // The older command copies the selection, and works where there is no clipboard.
+      if (document.execCommand("copy")) {
+        setIsCopied(true);
+      } else {
+        onCopyFailed?.();
       }
     }
   };
@@ -53,7 +70,13 @@ export function CommandCard({ label, text, action }: CommandCardProps) {
           {isCopied ? "Copied" : ""}
         </span>
       </div>
-      <pre ref={textRef} className="overflow-x-auto pr-xs pb-xxs font-mono text-body-md text-ink">
+      <pre
+        ref={textRef}
+        className={cn(
+          "pr-xs pb-xxs font-mono text-body-md text-ink",
+          isWrapping ? "break-all whitespace-pre-wrap" : "overflow-x-auto",
+        )}
+      >
         {text}
       </pre>
     </div>

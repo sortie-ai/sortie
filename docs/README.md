@@ -132,7 +132,7 @@ This is the only index of `docs/`: one line per document, grouped by directory. 
 - [declarative-access.md](server/declarative-access.md): `access`: accounts and tokens declared in the workflow file
 - [admin-commands.md](server/admin-commands.md): first administrator, setup token, recovery, `sortie admin`, host socket
 - [audit-trail.md](server/audit-trail.md): who changed what: recorded events, reading, export
-- [dashboard.md](server/dashboard.md): dashboard rules: refetch, pausing, unknown figures, roles
+- [dashboard.md](server/dashboard.md): dashboard rules: refetch, pausing, unknown figures, roles, managing access
 - [dashboard-access.md](server/dashboard-access.md): sign-in screens, exposure banner, serving `/ui/`
 - [api-rules.md](server/api-rules.md): JSON API: parameters, errors, null and zero, paging, operator actions
 - [issue-status.md](server/issue-status.md): `status` precedence, order of `active`, `pr_loop`

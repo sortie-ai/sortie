@@ -37,11 +37,11 @@ An automatic request within those 5 seconds goes unmarked, which moves the end o
 
 ## Credentials and links
 
-- The dashboard holds no bearer token. Its requests and its stream carry the session cookie.
+- The dashboard authenticates by the session cookie alone, which its requests and its stream carry. It never sends an API token.
 - **Over plain HTTP from another machine**, the dashboard tests the transport before it sends a password or a link token, with an exchange that holds an empty token ([http-server.md](http-server.md)).
 - **Link pages.** `/ui/setup`, `/ui/invite`, and `/ui/reset` take the token from the URL fragment, which no request line or log carries. The page checks the token by an exchange with an empty password, which spends nothing.
 - **The token leaves the address** once Sortie has answered for it, with a `400` or with `401` `link_not_valid`. The history entry is replaced. After any other answer it stays, so that a reload can try again.
-- **The token stays in memory.** It MUST NOT enter browser storage, history state, a cache, or the console.
+- **A token stays in memory.** This holds for the token of a link page, and for a token or link that a dialog has just created, which the dialog drops when it closes. Such a value MUST NOT enter browser storage, history state, a cache, or the console.
 
 ## Exposure banner
 

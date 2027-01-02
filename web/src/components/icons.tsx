@@ -248,6 +248,16 @@ export function ClockIcon(props: IconProps) {
   );
 }
 
+export function EllipsisIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <circle cx="12" cy="12" r="1" />
+      <circle cx="19" cy="12" r="1" />
+      <circle cx="5" cy="12" r="1" />
+    </Svg>
+  );
+}
+
 export function ExternalLinkIcon(props: IconProps) {
   return (
     <Svg {...props}>
@@ -301,6 +311,15 @@ export function InboxIcon(props: IconProps) {
     <Svg {...props}>
       <polyline points="22 12 16 12 14 15 10 15 8 12 2 12" />
       <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
+    </Svg>
+  );
+}
+
+export function KeyRoundIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z" />
+      <circle cx="16.5" cy="7.5" r=".5" fill="currentColor" />
     </Svg>
   );
 }
@@ -422,6 +441,16 @@ export function UserRoundIcon(props: IconProps) {
     <Svg {...props}>
       <circle cx="12" cy="8" r="5" />
       <path d="M20 21a8 8 0 0 0-16 0" />
+    </Svg>
+  );
+}
+
+export function UsersRoundIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <path d="M14 21a6 6 0 0 0-12 0" />
+      <path d="M22 17a6 6 0 0 0-6-6 4 4 0 1 0-3.2-6.4" />
+      <circle cx="8" cy="11" r="4" />
     </Svg>
   );
 }

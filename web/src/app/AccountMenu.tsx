@@ -8,16 +8,9 @@ import { toast } from "@/components/toaster";
 import { buttonStyles } from "@/components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { failureMessage } from "@/components/use-attention-actions";
-
-import type { CallerResponse } from "@/api/types.gen";
+import { roleLabel } from "@/lib/roles";
 
 const UNCONFIRMED = "Sortie did not answer. You may still be signed in.";
-
-const ROLE_WORDS: Record<CallerResponse["role"], string> = {
-  admin: "Administrator",
-  operator: "Operator",
-  viewer: "Viewer",
-};
 
 /** Ends this tab's session, and toasts the reason when the session stands. */
 export function useSignOut(): () => Promise<void> {
@@ -60,7 +53,7 @@ export function AccountMenu() {
           <span className="text-body-md font-medium text-ink wrap-anywhere">
             {caller.user_name}
           </span>
-          <span className="text-body-sm text-ink-muted">{ROLE_WORDS[caller.role]}</span>
+          <span className="text-body-sm text-ink-muted">{roleLabel(caller.role)}</span>
         </div>
         <MenuSeparator />
         <MenuItem onClick={() => void handleSignOut()}>Sign out</MenuItem>

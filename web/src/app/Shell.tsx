@@ -3,7 +3,7 @@ import { Outlet, ScrollRestoration, useLocation, useMatch, useSearchParams } fro
 import { useQueryClient } from "@tanstack/react-query";
 
 import { ApiError, postRefresh } from "@/api/client";
-import { queryKeys, useCanAct, useStateQuery } from "@/api/queries";
+import { queryKeys, useCanAct, useIsAdmin, useStateQuery } from "@/api/queries";
 import { CommandPalette } from "@/app/CommandPalette";
 import { DegradedBanner } from "@/app/DegradedBanner";
 import { useDocumentStatus } from "@/app/document-status";
@@ -17,6 +17,7 @@ import { ScreenCommandsProvider } from "@/app/screen-commands";
 import { RETURN, useScreenTop } from "@/app/screen-top";
 import { PageBreadcrumb, TopBar } from "@/app/TopBar";
 import { activeViewPath } from "@/components/ActiveHead";
+import { ScreenMessage } from "@/components/AdminOnly";
 import { IssuePeek } from "@/components/IssuePeek";
 import { useNavigate } from "@/components/carried-links";
 import { toast, Toaster } from "@/components/toaster";
@@ -51,17 +52,20 @@ interface ShellFrameProps {
 }
 
 function ShellFrame({ screens }: ShellFrameProps) {
-  const { data, status } = useStateQuery();
+  const { data, errorUpdateCount } = useStateQuery();
   const { togglePause, versionNotice, dismissVersionNotice } = useLive();
   const navigate = useNavigate();
-  const { state: routeState } = useLocation();
+  const { state: routeState, pathname } = useLocation();
   const client = useQueryClient();
   const canAct = useCanAct();
+  const isAdmin = useIsAdmin();
+  const offeredScreens = screens.filter((screen) => screen.audience === undefined || isAdmin);
   const peek = usePeek();
   const [search] = useSearchParams();
   const isOverview = useMatch("/") !== null;
   const isPipeline = useMatch("/pipeline") !== null;
   const isIssueRoute = useMatch("/issues/:identifier") !== null;
+  const isAccountRoute = useMatch("/service-accounts/:id") !== null;
   const sessionIdentifier = useMatch("/issues/:identifier/sessions/:dispatchId")?.params.identifier;
   const [isPaletteOpen, setIsPaletteOpen] = useState(false);
   const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
@@ -125,11 +129,11 @@ function ShellFrame({ screens }: ShellFrameProps) {
     }
     if (peek.identifier !== null) {
       peek.close();
-    } else if (isIssueRoute) {
-      void navigate(backOf(routeState), { state: RETURN });
+    } else if (isIssueRoute || isAccountRoute) {
+      void navigate(backOf(routeState, pathname), { state: RETURN });
     } else if (sessionIdentifier !== undefined) {
       void navigate(`/issues/${encodeURIComponent(sessionIdentifier)}`, {
-        state: { back: backOf(routeState) },
+        state: { back: backOf(routeState, pathname) },
       });
     }
   };
@@ -170,7 +174,7 @@ function ShellFrame({ screens }: ShellFrameProps) {
       },
     },
     { keys: ["Escape"], run: handleEscape },
-    ...screens.map((screen) => ({
+    ...offeredScreens.map((screen) => ({
       keys: [screen.key],
       chord: true,
       run: whenIdle(() => void navigate(screen.path)),
@@ -182,7 +186,7 @@ function ShellFrame({ screens }: ShellFrameProps) {
 
   return (
     <div className="grid min-h-screen grid-cols-1 md:grid-cols-[var(--spacing-nav-rail)_minmax(0,1fr)]">
-      <Rail screens={screens} />
+      <Rail screens={offeredScreens} />
       <div className="min-w-0">
         <NarrowBar onOpenPalette={handleOpenPalette} />
         <TopBar
@@ -198,20 +202,12 @@ function ShellFrame({ screens }: ShellFrameProps) {
           <ExposureBanner />
           <DegradedBanner />
           <main id="main">
-            {data !== undefined ? (
-              <Outlet />
-            ) : status === "error" ? (
-              <p className="text-body-md text-ink-body">
-                Sortie is not answering. The dashboard keeps trying.
-              </p>
-            ) : (
-              <p className="text-body-md text-ink-body">Loading</p>
-            )}
+            {data !== undefined ? <Outlet /> : <ScreenMessage hasFailed={errorUpdateCount > 0} />}
           </main>
         </div>
       </div>
       <CommandPalette
-        screens={screens}
+        screens={offeredScreens}
         open={isPaletteOpen}
         onOpenChange={setIsPaletteOpen}
         onRefresh={() => void handleRefresh()}
@@ -220,7 +216,11 @@ function ShellFrame({ screens }: ShellFrameProps) {
         onOpenShortcuts={() => setIsShortcutsOpen(true)}
       />
       <IssuePeek />
-      <ShortcutsDialog screens={screens} open={isShortcutsOpen} onOpenChange={setIsShortcutsOpen} />
+      <ShortcutsDialog
+        screens={offeredScreens}
+        open={isShortcutsOpen}
+        onOpenChange={setIsShortcutsOpen}
+      />
       {/* Each screen keeps where it was left on a return or a query change; useScreenTop opens it at its top otherwise. */}
       <ScrollRestoration getKey={(location) => location.pathname} />
     </div>

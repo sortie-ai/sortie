@@ -7,24 +7,35 @@ import {
   getIssueGroups,
   getPrices,
   getRuns,
+  getServiceAccounts,
+  getServiceAccountTokens,
   getState,
   getStats,
   getStatsSpan,
+  getUsers,
 } from "@/api/client";
 import { setServerOffset } from "@/lib/server-clock";
 
 import type { HistoryFilter } from "@/api/client";
 import type {
+  ApiTokensResponse,
   IssueDetailResponse,
   IssueGroupResponse,
   IssueGroupsResponse,
   PricesResponse,
   Report,
   RunsResponse,
+  ServiceAccountsResponse,
   SpanReport,
   StateResponse,
+  UsersResponse,
 } from "@/api/types.gen";
-import type { InfiniteData, UseInfiniteQueryResult, UseQueryResult } from "@tanstack/react-query";
+import type {
+  InfiniteData,
+  QueryKey,
+  UseInfiniteQueryResult,
+  UseQueryResult,
+} from "@tanstack/react-query";
 
 export type AnalyticsRange = "24h" | "7d" | "30d" | "90d" | "all";
 
@@ -77,6 +88,9 @@ export const queryKeys = {
   statsSpanBefore: (window: StatsWindow) =>
     ["stats-span-before", window.since, window.until] as const,
   prices: () => ["prices"] as const,
+  users: () => ["users"] as const,
+  serviceAccounts: () => ["service-accounts"] as const,
+  serviceAccountTokens: (id: string) => ["service-accounts", id, "tokens"] as const,
 };
 
 export const HISTORY_PAGE_SIZE = 20;
@@ -186,6 +200,52 @@ export function useStateQuery(): UseQueryResult<StateResponse> {
 export function useCanAct(): boolean {
   const role = useStateQuery().data?.caller.role;
   return role === "operator" || role === "admin";
+}
+
+/** `false` until a state says the caller is an administrator. */
+export function useIsAdmin(): boolean {
+  return useStateQuery().data?.caller.role === "admin";
+}
+
+// A change of accounts sends no signal of its own, so each opening asks again.
+function useAccessQuery<T>(
+  queryKey: QueryKey,
+  queryFn: (signal: AbortSignal) => Promise<T>,
+): UseQueryResult<T> {
+  const isAdmin = useIsAdmin();
+  return useQuery({
+    queryKey,
+    queryFn: ({ signal }) => queryFn(signal),
+    enabled: isAdmin,
+    staleTime: 0,
+    meta: { refetchFloorMs: HISTORY_REFETCH_FLOOR_MS },
+  });
+}
+
+export function useUsersQuery(): UseQueryResult<UsersResponse> {
+  return useAccessQuery(queryKeys.users(), getUsers);
+}
+
+export function useServiceAccountsQuery(): UseQueryResult<ServiceAccountsResponse> {
+  return useAccessQuery(queryKeys.serviceAccounts(), getServiceAccounts);
+}
+
+export function useServiceAccountTokensQuery(id: string): UseQueryResult<ApiTokensResponse> {
+  return useAccessQuery(queryKeys.serviceAccountTokens(id), (signal) =>
+    getServiceAccountTokens(id, signal),
+  );
+}
+
+/** Reads the given keys and the state again; settles when every read has, failed ones included. */
+export function useReadAgain(keys: readonly QueryKey[]): () => Promise<void> {
+  const client = useQueryClient();
+  return async () => {
+    await Promise.all(
+      [...keys, queryKeys.state()].map((queryKey) =>
+        client.refetchQueries({ queryKey, exact: true }),
+      ),
+    );
+  };
 }
 
 export function useIssueQuery(identifier: string | undefined): UseQueryResult<IssueDetailResponse> {
