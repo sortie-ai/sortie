@@ -287,9 +287,15 @@ type IssueGroupFilter struct {
 	// display_identifier equals it.
 	IssueKey string
 
-	// Search keeps the issues with a run whose identifier,
-	// display_identifier, or issue_title contains it, ignoring ASCII case.
+	// Search keeps the issues with a run that holds each of its words, as
+	// letters in order, in identifier, display_identifier, or issue_title,
+	// ignoring letter case.
 	Search string
+
+	// Text keeps the issues with a run where one of those three contains it
+	// as a whole, ignoring letter case. With Search set, the same run must
+	// meet both.
+	Text string
 
 	// RuleName nil matches every run; a pointer to "" selects the runs whose
 	// rule_name is empty.

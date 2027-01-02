@@ -67,6 +67,7 @@ var runsQuery = map[string]apiParam{
 var issueGroupsQuery = map[string]apiParam{
 	"issue":  textParam,
 	"q":      textParam,
+	"text":   textParam,
 	"rule":   textParam,
 	"status": textParam,
 	"stage":  textParam,

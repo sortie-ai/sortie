@@ -821,6 +821,11 @@ type issueGroupSeed struct {
 func TestQueryIssueGroups(t *testing.T) {
 	t.Parallel()
 
+	repoSeeds := []issueGroupSeed{
+		{issue: "A", identifier: "12", display: "sortie-ai/sortie#12"},
+		{issue: "B", identifier: "13", display: "sortie-ai/sortie#13", title: "Sort the queue"},
+		{issue: "C", identifier: "3", display: "sortie-ai/docs#3", title: "Sort tags"},
+	}
 	tests := []struct {
 		name        string
 		seeds       []issueGroupSeed
@@ -878,6 +883,60 @@ func TestQueryIssueGroups(t *testing.T) {
 			seeds:     []issueGroupSeed{{issue: "A", identifier: "BP-1", title: "Cut cost 50%"}, {issue: "B", identifier: "BP-2", title: "Cut cost 50 times"}},
 			filter:    storage.IssueGroupFilter{Search: "50%", Limit: 10},
 			wantPages: [][]string{{"A:1"}},
+		},
+		{
+			name:      "search letters apart find a key and a title",
+			seeds:     []issueGroupSeed{{issue: "A", identifier: "BP-701"}, {issue: "B", title: "Bump pool to 7"}, {issue: "C", title: "Bump pool"}},
+			filter:    storage.IssueGroupFilter{Search: "bp7", Limit: 10},
+			wantPages: [][]string{{"B:2", "A:1"}},
+		},
+		{
+			name:      "search words must all stand in one run",
+			seeds:     []issueGroupSeed{{issue: "A", title: "Fix the pager"}, {issue: "A", title: "Retry the upload"}, {issue: "B", title: "Retry the pager"}},
+			filter:    storage.IssueGroupFilter{Search: "pager retry", Limit: 10},
+			wantPages: [][]string{{"B:3"}},
+		},
+		{
+			name:      "search ignores the case of letters beyond ASCII",
+			seeds:     []issueGroupSeed{{issue: "A", title: "Ошибка входа"}, {issue: "B", title: "Вход"}},
+			filter:    storage.IssueGroupFilter{Search: "ошибка", Limit: 10},
+			wantPages: [][]string{{"A:1"}},
+		},
+		{
+			name:      "search letters of a repository name alone find nothing",
+			seeds:     repoSeeds,
+			filter:    storage.IssueGroupFilter{Search: "sort", Limit: 10},
+			wantPages: [][]string{{"C:3", "B:2"}},
+		},
+		{
+			name:      "text finds a repository name in any case",
+			seeds:     repoSeeds,
+			filter:    storage.IssueGroupFilter{Text: "SORTIE-AI/SORTIE", Limit: 10},
+			wantPages: [][]string{{"B:2", "A:1"}},
+		},
+		{
+			name:      "an issue key narrows a search to its issue",
+			seeds:     repoSeeds,
+			filter:    storage.IssueGroupFilter{IssueKey: "sortie-ai/sortie#13", Search: "srt", Limit: 10},
+			wantPages: [][]string{{"B:2"}},
+		},
+		{
+			name:   "an issue key with a search only other issues meet selects none",
+			seeds:  repoSeeds,
+			filter: storage.IssueGroupFilter{IssueKey: "sortie-ai/sortie#12", Search: "sort", Limit: 10},
+		},
+		{
+			name: "a search goes on over pages while a run is appended",
+			seeds: []issueGroupSeed{
+				{issue: "A", title: "Retry a"}, {issue: "X"}, {issue: "B", title: "Retry b"},
+				{issue: "C", title: "Retry c"}, {issue: "D", title: "Retry d"},
+			},
+			filter: storage.IssueGroupFilter{Search: "retry", Limit: 2},
+			// The new run lacks the searched word: a search picks issues, not
+			// runs, so this run still places its issue.
+			between:     &issueGroupSeed{issue: "B"},
+			wantPages:   [][]string{{"D:5", "C:4"}, {"A:1"}},
+			wantRestart: []string{"B:6", "D:5"},
 		},
 	}
 
