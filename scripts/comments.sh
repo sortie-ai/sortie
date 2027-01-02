@@ -53,6 +53,11 @@ BEGIN {
   SEQ_LABEL = "(^|[^[:alnum:]])(step|phase|check|rule|section|part|case|pass|stage|round|scenario)[[:space:]]+[0-9]"
   SPEC_NOUN = "(^|[^[:alnum:]])(Table|Tables|Appendix|Figure|Diagram|Criterion|Criteria|Requirement|Spec)[-[:space:]]+[0-9]"
   DOC_REF   = "(docs/architecture|docs/decisions|architecture\\.md|architecture-digest|\\.specs/|\\.plans/|ADR-?[0-9])"
+  # A vendor site has docs/agents pages too, so these names count only in a
+  # path or link of this repository.
+  OWN_DOCS  = "(^|[^[:alnum:]_./-]|\\./|(^|[[:space:]\"(])/|sortie/((blob|tree)/[^/]+/)?)docs/"
+  DOC_REF   = DOC_REF "|" OWN_DOCS "(configuration|orchestration|reactions|trackers|agents|observability|server|storage|contributing)([^[:alnum:]_-]|$)"
+  ROOT_DOC  = OWN_DOCS "[[:alnum:]_.-]+\\.md"
   SPEC_PREFIX = "(^|[^[:alnum:]])(AC|FR|NFR|REQ|US)-[0-9]"
   AGENT_CONTEXT = "(^|[^[:alnum:]_])(AGENTS|CLAUDE|CURSOR|GEMINI)\\.md"
 
@@ -234,7 +239,7 @@ function classify(c) {
   if (names_letter_rule(c)) return "spec-criteria reference"
   if (tolower(c) ~ VERIFICATION_PROPERTY) return "spec-criteria reference"
   if (c ~ TEST_TYPE) return "test-type reference"
-  if (c ~ DOC_REF) return "internal doc/ADR reference"
+  if (c ~ DOC_REF || c ~ ROOT_DOC) return "internal doc/ADR reference"
   if (c ~ AGENT_CONTEXT) return "agent context-file reference"
   if ((c ~ FRAME || c ~ DRAWN_FRAME) && c !~ PREFORMATTED && c !~ EDITOR_DIRECTIVE && c !~ BOX_BORDER) return "banner decoration"
   if (index(c, EM_DASH) > 0) return "em-dash"
@@ -250,8 +255,9 @@ explain() {
 	log "Comments must not carry what rots or points outside the tree:"
 	log "  - labels: Step 2, Phase 1, AC-7, FR-1, I-1, property P5, D1 to D3, Table 3,"
 	log "    rule LS"
-	log "  - references: docs/architecture, docs/decisions, ADR-3, .specs/, .plans/,"
-	log "    a section sign with a number, #811, AGENTS.md or CLAUDE.md"
+	log "  - references: a Markdown page under docs/, ADR-3,"
+	log "    .specs/, .plans/, a section sign with a number, #811, AGENTS.md or"
+	log "    CLAUDE.md"
 	log "  - decorations: banner lines, em-dashes, unicode arrows (write ->)"
 	log "Delete the label or reference and keep the plain-language reason."
 	log "Allowed: data IDs (PROJ-42, C-1), ISO-8601, SHA-256, RFC 7231, a spaced"

@@ -29,6 +29,7 @@ test: ## Run tests with the race detector (PKG=./path/to/pkg  RUN=TestFoo)
 test-shell: ## Run shell integration tests
 	sh tests/scripts/nightly-issue.sh
 	sh tests/scripts/protocol-pin.sh
+	sh tests/scripts/comments.sh
 
 .PHONY: test-coverage
 test-coverage: ## Run tests with coverage and print per-package percentages

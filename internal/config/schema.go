@@ -145,9 +145,8 @@ var knownFieldsRegistry = map[string]SectionSchema{
 	},
 }
 
-// staticKnownExtensionKeys lists extension top-level keys defined by
-// the architecture spec. These are not core schema keys but are
-// recognized by Sortie's optional modules.
+// staticKnownExtensionKeys lists extension top-level keys. These are not
+// core schema keys but are recognized by Sortie's optional modules.
 var staticKnownExtensionKeys = map[string]bool{
 	"server":      true,
 	"logging":     true,

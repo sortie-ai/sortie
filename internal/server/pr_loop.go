@@ -67,8 +67,7 @@ func prLoopEntryOf(kinds map[string]KindActivity, key string) prLoopStationRespo
 	return entry
 }
 
-// reactionKeysOf lists the reactions keys the shape holds, in the order the
-// workflow reference gives them.
+// reactionKeysOf lists the reactions keys the shape holds, in a fixed order.
 func reactionKeysOf(r orchestrator.ShapeReactions) []string {
 	keys := make([]string, 0, 7)
 	for _, member := range []struct {

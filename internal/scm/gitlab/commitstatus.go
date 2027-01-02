@@ -61,9 +61,8 @@ func commitStatusesPath(project, sha string) string {
 
 // scopeToPipeline returns, in input order, every entry of entries whose
 // PipelineID equals pipelineID. It accepts any input including nil and
-// always returns a non-nil slice. docs/gitlab-adapter-notes.md records
-// this filter as load-bearing rather than defensive: a commit carrying
-// two pipelines returns both pipelines' entries unfiltered on the wire.
+// always returns a non-nil slice. The filter is needed: for a commit with
+// two pipelines GitLab returns the entries of both.
 func scopeToPipeline(entries []gitlabCommitStatus, pipelineID int64) []gitlabCommitStatus {
 	scoped := make([]gitlabCommitStatus, 0, len(entries))
 	for _, entry := range entries {

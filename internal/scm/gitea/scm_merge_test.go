@@ -15,9 +15,8 @@ import (
 
 // pr_merged.json is schema-inferred from the upstream MergedCommitID
 // *string field in modules/structs/pull.go at the Gitea v1.27.0 tag this
-// project pins (JSON key merge_commit_sha), the same provenance marker
-// docs/gitea-adapter-notes.md records for this field: the lab instance
-// carried no merged pull request to populate it live.
+// project pins (JSON key merge_commit_sha): the lab instance carried no
+// merged pull request to populate it live.
 func TestGiteaSCMGetMergeability(t *testing.T) {
 	t.Parallel()
 
