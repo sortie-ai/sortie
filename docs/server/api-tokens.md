@@ -158,7 +158,7 @@ A client with a valid token and a high enough role sees no difference when authe
 
 ## Replace or retire a token
 
-1. Issue a second token for the same account. In the dashboard, Replace on the first token fills in its name, role cap, and length of validity.
+1. Issue a second token for the same account. In the dashboard, Replace on the first token fills in its name, its role cap but no more than the present role of the account, and its length of validity. A length that the form does not offer becomes a last day, which counts to its end.
 2. Deploy it to the client.
 3. Wait until its `LAST USED` shows a time.
 4. Revoke the first token.
