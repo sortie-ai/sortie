@@ -1,288 +1,260 @@
 # Agent Client Protocol adapter notes
 
-Working notes for anyone changing Sortie's Agent Client Protocol adapter in `internal/agent/clientprotocol`.
+Working notes for whoever changes the `agent-client-protocol` kind in `internal/agent/clientprotocol`. This one kind drives every runtime that speaks the Agent Client Protocol (ACP), so these notes hold what is common to all of them: the pinned schema, the usage declaration of a runtime, refusals and token limits, session load, tool delivery, and session options.
 
-Last updated: 2026-10-29
-
-This kind names no default runtime. The operator's `agent.command` picks the binary and the flag or subcommand that puts it into protocol mode, so these notes cover several runtimes. A runtime's version is never pinned here; the adapter records it per session from the `initialize` handshake. Runtime-specific traps live in `docs/gemini-adapter-notes.md`, `docs/kiro-adapter-notes.md`, `docs/copilot-adapter-notes.md`, and `docs/opencode-adapter-notes.md`.
+The facts of one runtime are in its own notes: [Copilot CLI](copilot-adapter-notes.md), [OpenCode](opencode-adapter-notes.md), [Kiro CLI](kiro-adapter-notes.md), and [Gemini CLI](gemini-adapter-notes.md). The settings of the kind are in [agent-client-protocol-settings.md](configuration/agent-client-protocol-settings.md), and the steps to add a runtime in [adding-an-agent-adapter.md](contributing/adding-an-agent-adapter.md#add-a-runtime-over-the-agent-client-protocol).
 
 ## Pinned schema artifact
 
 The generated wire types in `wire_gen.go` come from a pinned release of the protocol's stable schema. The tag and commit live in `schemagen/generate.go` and in `PROVENANCE.txt` beside the schema copy under `testdata/`. Changing them is a pin move, not a routine edit.
 
-The adapter deliberately ignores some members of the pinned schema. It names a tool call by its tool kind instead of the optional tool `name`, except that the kinds `other` and `switch_mode` name none. A runtime's declaration may name a call of kind `other` from its title and raw input, as Copilot's declaration names a skill call, and a call of that kind that no declaration recognizes stays unnamed. It does not advertise the client capabilities for notice and compaction session updates, and does not read those updates.
-
 A scheduled check reports when the publisher's stable schema releases differ from the pin. It never moves the pin, and it closes its own report on the first run that finds no difference.
 
-## Runtimes
+The client fills in a default for a field it cannot read, and does not refuse the message. So a change in the shape of a message it already handles does not fail at run time. Only the shape assertions of the gated suite show it.
 
-What each runtime showed in its `initialize` handshake:
+### Members that are left unread
 
-| Runtime | Protocol entry point | What was observed |
-|---|---|---|
-| `gemini` | `--acp` (`--experimental-acp` is deprecated) | Driven end to end by the gated suite. Advertises no `sessionCapabilities` object. |
-| `kiro-cli` | `acp` subcommand, listed only under `--help-all` | `agentInfo.name` is `Kiro CLI Agent`; the `--agent-engine v3` engine sends none. The gated suite runs the whole scripted-model contract with `SORTIE_CLIENTPROTOCOL_SPEND_DECLARATION=Kiro CLI Agent`, every scenario, locally and over SSH, expecting no token figure and asserting no credits. Empty `sessionCapabilities`; `mcpCapabilities.sse` is false. |
-| `copilot` | `--acp` | `agentInfo.name` is `Copilot`. The gated suite runs with `SORTIE_CLIENTPROTOCOL_SPEND_DECLARATION=Copilot`. On a local launch its scripted-model run asserts exact usage per token class and per model, with the settling source and strategy, for completed, tool-calling, resumed, and cancelled turns. Its journal is not written at once, so a killed turn can end with no figure, its amount unknown, never zero. Over SSH the same assertions pass as locally, because the records are read on the worker host. It advertises `mcpCapabilities.http`, so the tool-server SSH scenarios run with `SORTIE_CLIENTPROTOCOL_HTTP_TOOLS=1`, and the SSH kill, cancellation after output, and continuation pass. `sessionCapabilities` has `close` and `list`, not `resume`. |
-| `opencode` | `acp` subcommand | `agentInfo.name` is `OpenCode`. The gated suite runs the whole scripted-model contract with `SORTIE_CLIENTPROTOCOL_SPEND_DECLARATION=OpenCode`, `SORTIE_CLIENTPROTOCOL_REPORTED_MODEL_PREFIX=scripted/`, and a `SORTIE_CLIENTPROTOCOL_STATUS_CALL` that scripts the model's `execute` tool, the only route through which OpenCode 2.x offers MCP tools to the model. On a local launch it asserts exact usage per token class and per model, with the settling source and strategy, for completed, tool-calling, resumed, cancelled, and killed turns. Over SSH the same assertions pass as locally, because the session export is read on the worker host. It advertises `mcpCapabilities.http`, so the tool-server SSH scenarios run with `SORTIE_CLIENTPROTOCOL_HTTP_TOOLS=1`. `sessionCapabilities` has `close`, `delete`, `fork`, `list`, and `resume`. |
-| `claude` | none | The CLI exposes no protocol entry point. |
-| `codex` | none | `app-server` speaks a different JSON-RPC dialect, the one the `codex` adapter drives. |
+- **Notices and compaction.** The client does not advertise the capabilities for the `notice` and compaction session updates of the schema, and does not read those updates.
+- **The `name` of a tool call** is optional in the protocol and is not used. A call is named by its tool kind, and a call of kind `other` or `switch_mode` has no name. A declaration can name a call of kind `other` from its title and raw input through `OtherToolCall`, as the one of Copilot CLI does for a skill. A call of that kind that no declaration recognizes stays unnamed.
 
-A local launch needs up to three command-line switches: one that puts the runtime on the protocol, one that trusts the workspace so declared tool servers are not dropped, and one for a posture that does not ask before running a tool. Runtimes spell them differently, and no shared code branches on which runtime it is.
+## Where a runtime's support belongs
 
-| Switch | `gemini` | `kiro-cli` | `copilot` | `opencode` |
-|---|---|---|---|---|
+A runtime that is new to Sortie is built on this kind from the start, because the protocol route already has the boundary and the test machinery that every adapter needs. A runtime that is reachable through a kind of its own and through this kind is in a migration, and a measured route-parity record ends it.
+
+Codex CLI and Claude Code are the exceptions. They keep their own kinds as their routes. This kind reaches them only through a bridge, which keeps the same coupling to their CLIs, adds a Node runtime to every host, and drops part of the spend and usage-limit data. The `claude` CLI has no protocol entry point, and `codex app-server` speaks another JSON-RPC dialect.
+
+## Command and switches of each runtime
+
+The kind names no default runtime. `agent.command` picks the binary and the flag or subcommand that puts it into protocol mode. The adapter records the runtime's version per session from the `initialize` handshake, so no version is pinned here.
+
+A launch needs up to three switches: one for the protocol, one that trusts the workspace so that declared tool servers are not dropped, and one for a posture that does not ask before a tool runs. Each runtime spells them differently, and no shared code branches on the runtime.
+
+| | `gemini` | `kiro-cli` | `copilot` | `opencode` |
+| --- | --- | --- | --- | --- |
 | Protocol | `--acp` | `acp` subcommand | `--acp` | `acp` subcommand |
 | Trust | `--skip-trust` | `-a` | none | none |
 | Posture | `--approval-mode yolo` | `-a`, the same switch | `--allow-all-tools` | none |
+| Name in the handshake | `gemini-cli` | `Kiro CLI Agent`; none with `--agent-engine v3` | `Copilot` | `OpenCode` |
 
-`kiro-cli` uses one switch for trust and posture, so you cannot take back one without the other. Without `--allow-all-tools`, a `copilot` tool call raises `session/request_permission`, a refusal fails the call, and the turn ends without a follow-up model request. The exception is a shell command `copilot` recognizes as read-only, such as `cat`: it runs without asking, even on a file outside the working directory and with `--disallow-temp-dir`, so Sortie never sees a request to refuse. A command that also writes, such as one piped through `tee` into a file, still asks. `opencode` takes no model switch either: its model comes from its own configuration, which the qualification passes through `OPENCODE_CONFIG_CONTENT`.
+Commands that Sortie runs on the runtime's host beside the session, such as a usage pull, cut `agent.command` at the word that names the runtime. They never receive the elements of `agent-client-protocol.args`. The credential check does read them before it decides on a [reduction](agents/credential-verification.md#when-a-reduction-is-not-applied), so a switch there that the reduction would also set leaves the full context, as in `agent.command`.
 
-A switch every dispatch rule shares may stay in `agent.command`. A switch a rule changes, such as a model or a tool rule, goes in `agent-client-protocol.args`, a list appended after the command on every launch, which a rule's block replaces whole. A local launch runs the command's words, then each `args` element as one argument, then the switches a verification addition appends. Over SSH each element reaches the remote shell as one word, for both forms of `agent.command`. The elements are read before the addition decides whether to claim the launch, so a switch in `args` that the addition would also set leaves the launch unclaimed, as the same switch in `agent.command` does. Host commands that cut the command at its runtime word, such as a usage pull, never receive the elements.
+Some runtimes send many messages under a vendor method prefix. They are notifications, not requests, so the client answers none of them. Only a usage declaration reads some of them, and the rest are logged as `unhandled notification` at debug level. Do not add handlers to quiet a log.
 
-Some runtimes send many notifications under their own vendor method prefix. They are notifications, not requests, so the client answers none of them and depends on none of them.
+Run history and `sortie stats` record every run of this kind under `agent-client-protocol`, whatever the runtime.
 
-## Agent message chunks
+## Usage declarations: selection
 
-A runtime streams one reply as many `agent_message_chunk` updates. Chunks of one message share a `messageId`, and a new ID starts a new message. Each text chunk is reported as a notification with an empty message, which keeps the stall timer fresh without replacing the run's last agent message. The text accumulates, capped at 500 runes, and the completed message is reported once, when a chunk with another ID, a user message chunk, or any update reported as an event arrives, or when the turn or the stream ends. Updates that are only logged do not end a message. The completed message carries the time its last chunk arrived, so a reply a session load replays is not dated into the next turn. A non-text chunk belongs to its message and is reported as its own event.
+The same wire field means different things in different runtimes. Each runtime therefore has a usage declaration in `internal/agent/clientprotocol/usagesource`, which says how the runtime reports spend, windows, refusals, and token limits. The transport, the domain model, and the orchestrator never branch on the runtime.
 
-## Usage reporting
+A session selects its declaration once:
 
-The kind derives `turn_end` arrival and `session_total` attribution for every session, local or remote, because its live source is the protocol messages read at turn end and they name no model. The stable wire carries no token counter. A `usage_update` session update stays out of every token figure, and its optional `cost` member is read as a reported amount under the default declaration. The `_meta.quota` block on a prompt result is a presence signal and a lower bound, never the accounting figure.
+1. **The name in the handshake** decides. A name without a declaration selects the default declaration.
+2. **Without a name**, the launch command decides: a command line that names the runtime selects its declaration. So a runtime whose newer engine sends no `agentInfo` is still measured. A command that names no known runtime selects the default declaration.
 
-A runtime's figure comes from the usage declaration its session runs under: the one the handshake names, or the default declaration. An amount a declaration reads outside a turn counts nothing, and a declaration reads no frame a session load replays before its result, because its readers run only once the session is established.
+The command is the configured agent command. On an SSH worker that is the remote command line, never the `ssh` executable. The words of a list-form command are its elements as written, on an SSH worker as on a local launch, so a launcher element that holds a space stays one word.
 
-A spend declaration is selected once from the handshake name, like the other declarations, and says how the runtime reports spend. The declaration for `Copilot` pairs a live source with a records source. The live source reads the `usage` member of each prompt result as a counter cumulative over the runtime's process. The counter starts again at zero in a new process, which a session load starts. It holds cache reads and writes inside input and reasoning inside output, and names no model. A member that is absent, null, or not an integer leaves that count unknown, and `totalTokens`, `thoughtTokens`, and the `usage_update` occupancy never enter a figure. The records source reads the `session.usage_record` lines of the session-state journal on the runtime's host, one per model request, each naming the model that served it and an opaque request identity. The journal's location and read caps live in `internal/agent/clientprotocol/usagesource`. The session id is checked by the path-segment rule of the shared runtime read, which refuses an id that is not a plain file name before any file is opened or any process starts.
+When the handshake names another runtime than the command does, the handshake wins. The session logs one warning, `agent runtime differs from its configured command`, with `configured_runtime`, `handshake_runtime`, and `usage_declaration`.
 
-The same records carry the runtime's two amounts. Premium requests are `data.usage.cost` for a record whose `data.usage.initiator` is `user`, 0 for `agent` and `sub-agent`, and unknown for any other or absent initiator. AI credits are `data.usage.copilotUsage.totalNanoAiu` divided by 10^9. The records source declares both as per-request amounts, in the units `premium requests` and `AI credits`. Over the protocol itself the two amounts travel only in the `assistant.usage` session event, which reaches a client that subscribed to it in `initialize` and is ephemeral. Sortie reads that event for a token limit (see Turn token limits) and takes no amount from it. The Copilot declaration maps a token shape of its own, so it leaves `usage_update.cost` unread.
+Where Sortie must know the runtime before the handshake, it takes the identity from the configured command, or from the name that an earlier handshake of the same launch setup reported. The handshake confirms it. The subscription in the `initialize` request is such a case.
 
-The declaration for `OpenCode` also pairs a live source with a records source. The live source reads the `usage` member of each prompt result as the counts of that turn alone, the sum of the turn's steps in this session, so a reading below the previous one is a smaller turn and never a counter restart. Cache reads and writes sit outside input and reasoning sits outside output, so the figure adds cache to input and reasoning to output and reports the cache counts apart. The runtime omits a counter that is zero, so an absent `thoughtTokens`, `cachedReadTokens`, or `cachedWriteTokens` reads as zero, while an absent `inputTokens` or `outputTokens`, and any member that is null or not an integer, leaves that count unknown. The live source names no model. The records source is the session export, run as the runtime's own command in the session's workspace with the launch environment, so it uses the binary and settings the session runs on. The command is the configured one cut after the runtime's name, so a launcher, `env` assignments, or a path before it carry over and `acp` does not; a command that does not name the runtime runs `opencode` from `PATH`. The export yields one record per finished assistant message, keyed by the message id and named by provider and model, which is the alias when an alias is configured. The export's session aggregate is never read, because it includes requests no message records. The export parser lives in `internal/agent/clientprotocol/usagesource`.
+## Usage declarations: spend
 
-Sortie turns off OpenCode's session title generation on every session it launches, locally and over SSH, by adding a switch to the OpenCode configuration document and keeping every member the operator set, so those sessions carry no title and the first turn of a created session is complete. The document comes from `agent-client-protocol.env` or, when that sets none, from Sortie's environment. The switch is `agents.title.disabled` when the document defines `agents.title`, because the runtime replaces the legacy entry whole, and `agent.title.disable` otherwise. The credential check merges its tool denial into the same document, as the last top-level rule with every other member kept, locally and over SSH; a document that sets permission rules for one agent keeps the full context instead, because those rules apply after the denial. An operator's own title switch other than `true`, a value that is not a JSON object, or an `env` program assignment of the variable in the command stays as set and makes the session's figures lower bounds, as does a configured command that does not name the runtime, because that launch carries no addition.
+How figures settle, what counts as complete, and what a resumed session leaves out is in [usage-accounting.md](agents/usage-accounting.md). This section holds what the protocol adds.
 
-A subagent's requests fall outside the parent's prompt result and the parent's export. The transport reads the subagent's start and the session it runs in from the parent's update stream, and at turn end reads that session's own export. Each record counts once, in the turn that ran the subagent, toward the run total and `agent.max_tokens`, and joins the per-model split. The turn is complete only when every subagent it started completed, named its session, and had its export read. A subagent that fails, goes unnamed, or has an export that cannot be read leaves its turn a lower bound.
+### What is no token figure on the wire
 
-OpenCode announces each compaction in `_meta["opencode/compaction"]` of a session update. The declaration's `OwnRequest` reads that member, whatever its status, and marks the turn as reaching the model, because no figure covers the summary request. A turn with no figure then carries spend of unknown amount, and a turn settled with a figure keeps that figure, which leaves the summary request out.
+The stable protocol carries no token counter.
 
-The declaration for `gemini-cli` also pairs a live source with a records source. The live source reads the `usage` member of each prompt result as the counts of that turn alone, through the mapping the OpenCode declaration shares: `inputTokens` as input with cache reads inside it, `outputTokens` plus `thoughtTokens` as output, `cachedReadTokens` as cache read, and `cachedWriteTokens` as cache write, which the runtime never sends. The runtime omits a counter that is zero, so an absent `thoughtTokens`, `cachedReadTokens`, or `cachedWriteTokens` reads as zero, while an absent `inputTokens` or `outputTokens`, and any member that is null or not an integer, leaves that count unknown. `totalTokens` leaves reasoning out and is never read. The live source names no model, and the per-model block of `_meta.quota` is unread, because it names the requested model and not the one that served a request after a tool call. The records source is the chat journal, a JSON Lines file the runtime writes under `.gemini/tmp/<project>/chats` in `GEMINI_CLI_HOME`, else in the user's home directory. Sortie can compute neither the project directory nor the start minute in the file name, so the transport finds the file by the name pattern `session-*-<first 8 characters of the session id>.jsonl` through the shared runtime read. A session id whose first 8 characters are not ASCII letters, digits, or `-` is refused before any file is opened or any process starts. A matched file counts only when its first line is a header whose `sessionId` equals the session id, so the file each process start writes and another session's file contribute nothing. Each `gemini` line that carries `tokens` is one record, keyed by the message `id` and named by the message `model`: input is `input` plus `tool`, output is `output`, reasoning is `thoughts`, and cache read is `cached`. A line that repeats an `id` counts once, and a model alias the API serves under another name is attributed under the alias. The reader scans lines in file order and skips the header and every other control line. `$rewindTo` and `$patch` remove nothing, because a rewound or compressed request was still billed. A runtime appends a request's line when the request completes, so the request streaming at a cancel or a kill is in no record, and a line that does not decode is an unknown reading, never zero. A session whose current model, from the result of `session/new` or `session/load`, is `auto`, begins with `auto-`, or is absent makes a model request that picks the model and that no source records, so every turn of that session is a lower bound. A session on a concrete model reports complete figures. Web search and web fetch are requests outside the main chat that no source records, as are the loop check, history compression, invalid streams and subagents; dynamic routing escapes only when the operator adds a model definition with `tier: "auto"` under a name that does not start with `auto`; a turn containing one of these requests reads complete.
+- A `usage_update` session update reports the occupancy of the context (`used` and `size`) and stays out of every token figure. Its optional `cost` member is read as a reported amount, and only under the default declaration.
+- The `_meta.quota` block on a prompt result is a presence signal and a lower bound, never the figure.
+- The `usage` member of a prompt result is an optional extension. Only the declaration says what its counts mean: per turn or cumulative over the process, and whether cache and reasoning tokens are inside or beside the input and output.
 
-The declaration for `Kiro CLI Agent` declares no token shape and no records source. It reads each turn's credits off the runtime's credit frame, the `_kiro.dev/metadata` notification on the default engine and the `turn_completion` session info update on the `--agent-engine v3` engine, as an amount in the unit `credits`, per turn, held on no model. A Kiro CLI turn settles no token figure, so its run stays unmeasured and carries its credits beside the other runs' amounts, and no token or money total includes them. A session load replays credit frames, and none of them counts. `docs/kiro-adapter-notes.md` describes the frames.
+A declaration's readers run only once the session is established. So a frame that a session load replays before its result is never read.
 
-The default declaration covers a runtime with no declaration of its own. It reads the `usage` member of each prompt result: `inputTokens` as input, `outputTokens` as output, `cachedReadTokens` as cache read, and `cachedWriteTokens` as cache write. `thoughtTokens` and `totalTokens` are not read. The counts are read as cumulative over the runtime's process under the same reset rule, with cache inside input and reasoning inside output, and a missing member or `usage` object is unknown, never zero. The protocol has not settled whether these counts are per turn or cumulative, so the figure is exact for a runtime that reports cumulative counts and never more than the true spend for one that reports per-turn counts. It is therefore always a lower bound, never complete, and its turn carries unaccounted spend. A reading that adds no input and no output tokens on a turn that reached the model is no figure. A runtime that reports no usage fields leaves its turns as spend that occurred with the amount unknown. The default declaration also reads the standard `cost` member of a `usage_update`, `amount` and `currency`, as a session-cumulative amount in the unit `currency` names: a three-letter code such as an ISO 4217 currency, uppercased, or any other unit, such as `credits`, as reported. An empty `currency`, an absent or null `cost`, and every other update variant yield no reading. An amount that is not a finite non-negative number reads as unknown in that unit, never as zero, and marks the amount a lower bound. A created session counts the amount from 0, and the first reading of a continued session counts nothing and marks the amount a lower bound. The gated suite runs under the default declaration with `SORTIE_CLIENTPROTOCOL_SPEND_DECLARATION=default`, which registers no declaration for the run and expects the scripted figure marked a lower bound, over SSH too, and the nightly run carries a Copilot CLI row for it.
+### The default declaration
 
-On every launch, local or remote, the transport reads the records at the start of a continued session, one the runtime loads or resumes, so the requests that session already holds count as history and never as this run's spend, and again at every turn end. A session the runtime creates holds no history and reads nothing at start. It counts each model request once in the run total, whichever source reports it and whichever earlier reads failed, and a model request joins the per-model split at most once. A turn the live figure settles keeps its amount whether the records read splits it by served model, fails, or finds nothing; a failed read leaves that amount unsplit. A turn with no live figure, such as a cancelled turn or a result without `usage`, is settled from the records when they can be read, and ends as spend occurred with the amount unknown when they cannot. A runtime that writes its records when a turn ends can reply to a cancel before the turn's records exist, so when the cancelled turn's live figure shows spend and the records hold none of it yet, the read repeats until they do or the agent read timeout ends. For a live source cumulative over the process, a reading below the previous one is a counter restart; a per-turn reading is never one. A restart counts in full, the turn is not complete, and no record counts until a later complete turn fixes a new boundary. A served model no price table carries stays unpriced. A remote read runs on the worker host over a new SSH connection built like the session's own launch, streams the journal line by line under the same size and line caps as a local read, and finds the runtime's home as the worker's shell resolves it, from the variables the launch carried and the worker's own login environment. A records file whose name holds a part Sortie cannot compute is found by a name pattern: one read-only command lists the regular files under the home whose path matches, with the pattern passed as quoted arguments so no wildcard option of the remote shell applies, and each listed file is then streamed as above. A stream cut mid-journal, a dropped connection, and a read that outlasts the agent read timeout are failed reads, never complete ones. Each read moves the whole journal, at most 64 MiB.
+A runtime without a declaration of its own runs under the default one. It reads the `usage` member of each prompt result:
 
-A session raises `tokenCounts` to `ours` at the handshake when its declaration's live source maps a token shape. The first turn that reached the model and ends with no figure, while no earlier turn produced one, lowers it to `gap` for the rest of the session.
+| Member | Read as |
+| --- | --- |
+| `inputTokens` | Input, with cache inside it |
+| `outputTokens` | Output, with reasoning inside it |
+| `cachedReadTokens`, `cachedWriteTokens` | Cache read, cache write |
+| `thoughtTokens`, `totalTokens` | Not read |
 
-A turn that made a model request no figure accounts for is recorded as "spend occurred, amount partly unknown". The issue's summed total then becomes a lower bound, which is different from a measured zero.
+- The counts are read as cumulative over the runtime's process, and a lower reading is a restart of the counter. The protocol has not settled whether these counts are per turn or cumulative.
+- The figure is exact for a runtime that reports cumulative counts, and never more than the true spend for one that reports per turn. It is therefore always a lower bound, and its turn has unaccounted spend.
+- A missing member or `usage` object is unknown, never zero. A runtime that reports no usage leaves its turns as spend of unknown amount.
 
-A runtime declaration can also pull its usage windows when a turn ends, for a runtime whose limits the wire never carries. When the prompt response arrives and the turn was not cancelled, the pump starts the pull in its own goroutine, publishes the windows ahead of the turn's terminal event, and finalizes the turn once the pull has answered; the pull's bound caps the wait. A credential verification session and a cancelled turn run no pull. The pump sends the declaration's request without naming the runtime. The declaration reaches the connection, the launch environment, and the runtime's home files only through the pull runtime the transport hands it, and the transport reads a home file, and runs a read-only command, on the far host for a remote launch. A declaration can also run the runtime's own command line on its host, in the workspace with the launch environment, and can exchange messages with that command over its standard streams, on the far host for a remote launch. An error on the pull is logged at debug level and drops that turn's windows, and a declaration that finds its source unsupported ends the session's pulls.
+The default declaration also reads `cost` of a `usage_update`, with `amount` and `currency`, as an amount cumulative over the session. The unit is what `currency` names: a three-letter code, uppercased, or any other unit, such as `credits`, as reported.
 
-A declaration is selected by the name the handshake reports, and a name with no declaration selects the default declaration. When the handshake reports no name, the launch command decides: a command line that names the runtime selects its declaration, so a runtime whose newer engine sends no `agentInfo` still pulls. The command is the configured agent command, which on an SSH worker is the remote command line and never the SSH executable that carries it. A list-form command's words are its elements as written, unquoted, on an SSH worker as on a local launch, so a launcher element that holds a space stays one word. A handshake that names a different runtime than the command does selects the handshake's declaration, and the session logs one `Warn` record, `agent runtime differs from its configured command`, with `configured_runtime`, `handshake_runtime`, and `usage_declaration`. The notes of each runtime whose pull the kind runs describe it: `docs/copilot-adapter-notes.md`, `docs/opencode-adapter-notes.md`, `docs/gemini-adapter-notes.md`, and `docs/kiro-adapter-notes.md`.
+- An empty `currency`, and an absent or null `cost`, yield no reading. An `amount` that is not a finite number of zero or more reads as unknown in that unit.
+- A created session counts the amount from 0. The first reading of a continued session counts nothing and makes the amount a lower bound.
+- A declaration that maps a token shape or an amount of its own leaves `usage_update.cost` unread.
 
-## Usage-limit refusals
+### What a declaration can add
 
-The kind declares that it recognizes a provider usage-limit refusal. The transport consults the usage declaration its session selected and names no runtime: the declaration states which `session/prompt` errors and which notifications of the turn are a refusal or a transient failure, whether the refusal's reset comes from the pull the turn already makes, and which opt-in the `initialize` request carries to receive the notifications. A runtime whose declaration states none keeps today's outcomes: `response_error` for a prompt error, `credential_unverified` for `-32000`, and the stop reason's outcome for a result. Recognition reads only members the runtime itself produces, never message text, `statusCode`, `errorCode`, or a body a provider authored. A recognized refusal ends the turn as `usage_limit`, unless the turn's stop reason is `cancelled`, which stays `cancelled`. It outranks a token limit.
+- **A records source**: the runtime's own records, one per model request. See [below](#reading-the-runtimes-records).
+- **A launch addition**, which turns off a model request that the runtime makes by itself and no source records, such as a session title. A session where it cannot take effect is a lower bound throughout.
+- **Child sessions**: sessions in which the runtime runs part of a turn's work. The live source does not count their requests, so their own records count in the turn that ran them.
+- **Sessions with unrecorded requests**, recognized from the result that opened the session. Each turn of such a session that reached the model is a lower bound.
+- **Amounts** in the runtime's own units, read off session updates and other notifications.
 
-A run a refusal ended is recorded `usage_limited`, which `agent.max_sessions` does not count, only when the refusal has a future reset that Sortie accepts, no turn of the run made a model request that no figure covers, the run counted no output token, and either its token figure is measured or its runtime is known to show every model request it makes in a turn. Every other refused run counts, because a missing figure alone is not read as zero. A refused run with no token figure fares as follows:
+Registration refuses a declaration that maps neither a token shape nor an amount.
 
-| Runtime | Counts toward `agent.max_sessions` | Why |
-|---|---|---|
-| OpenCode | No, when the conditions above hold | The refusal states that the runtime shows every model request, and text, thoughts, tool calls, and the compaction marker each mark the turn. In a session whose figures are a lower bound, such as one where the operator keeps title generation on, a request leaves no sign, so the run counts. |
-| Copilot CLI | Yes | No figure Sortie reads holds its compaction request, and the `Error:` text after a refusal marks the turn. |
-| Gemini CLI | Yes | No source records the requests the runtime makes itself, such as model choice under `auto`, history compression, and the loop check. |
-| Kiro CLI | Yes | It reports no token figure, and nothing reports what a failed turn spent. |
+### The `token counts` capability
 
-What each runtime shows:
+A session raises `token counts` from `gap` to `ours` at the handshake when its declaration maps a token shape. The first turn that reached the model and ends with no figure, while no earlier turn produced one, lowers it to `gap` for the rest of the session.
 
-| Runtime | Refusal shape | Held on |
-|---|---|---|
-| OpenCode | A prompt error whose `data.errorName` is `provider.free-limit`, `provider.quota`, `provider.budget-limit`, `provider.model-budget-limit`, or `provider.go-limit`. The error code is `-32003` for `provider.quota` and `-32603` for the other names seen, and is not read. `provider.rate-limit` is a throttle and `provider.go-active` asks for another model, so both stay `response_error`. | The configured model |
-| Copilot CLI | A `session.error` event with `errorType` `quota` or `rate_limit`, which the runtime sends as a notification and then ends the turn with `end_turn`. Apart from the token-limit shapes under Turn token limits, any other `errorType`, and any event naming another session, leaves the stop reason's outcome. | The configured model |
-| Gemini CLI | A prompt error with code `429`. Codes `503` and `500` stay `response_error`. | The configured model |
-| Kiro CLI, `--agent-engine v3` | A prompt error, sent as `-32000`, whose `data.errorType` is `UsageLimitReachedError` or `OverageLimitReachedError`. A `data.retryErrorType` of `THROTTLING` is a throttle and ends `response_error`, not a rejected credential. | The whole kind |
-| Kiro CLI, default engine | A `_kiro.dev/error/rate_limit` notification with no `retry_warning` earlier in the turn, followed by a prompt error that is not `-32000`. | The whole kind |
+### Reading the runtime's records
 
-Shared vocabularies back this table. The OpenCode error names live in `internal/agent/clientprotocol/usagesource`. The Copilot `session.error` reading lives in `internal/agent/clientprotocol/usagesource`.
+The records are read on the host where the runtime runs, also over SSH. A remote read of a journal file finds the runtime's home as the worker's shell resolves it, from the variables that the launch carried and the worker's own login environment. The read streams the file line by line under the same limits as a local read. Each read moves the whole journal, which costs time over SSH and must finish within `agent.read_timeout_ms`.
 
-The reset instant comes from these sources, in this order of preference:
+Some records files have a name with a part that Sortie cannot compute. Such a file is found by a name pattern: one read-only command lists the regular files under the home whose path matches, and each listed file is then streamed. The pattern is passed as quoted arguments, so that no wildcard option of the remote shell applies.
 
-1. The refusal the runtime's own records hold for the turn. The turn-end records read, the same session export that settles spend, also returns the refused message's error and its retry delay, anchored at the time the runtime recorded the failure. The refusal is used only when it names the same error as the prompt error and carries a delay.
-2. The delay the report itself carries, counted from the time the error arrived. OpenCode sends it in `data.retryAfterMs` when the provider sent a delay. The records instant replaces it, because it is the same delay counted from the failure. The delay keeps a reset when the export read fails, a credential verification session included, which runs no pull.
-3. The latest reset among the exhausted gating windows of the pull the turn already makes, for refusals that read windows. The gating windows are those that name no model plus the configured model's windows, and a request passes only when every one of them has room. An exhausted gating window with no future reset leaves the refusal with no reset. Refusals that read windows are OpenCode's console-metered names (`provider.free-limit`, `provider.budget-limit`, `provider.model-budget-limit`, `provider.go-limit`), Copilot's `quota`, every Gemini `429`, and every Kiro refusal. OpenCode's `provider.quota` never takes a console window, because any provider can send it, and a Copilot `rate_limit` never does, because no quota snapshot reports a rate limit.
-4. Zero, which the orchestrator treats like `turn_failed` and retries on the exponential backoff. A records read or a pull that fails, times out, finds nothing, or does not apply lands here, and so does a runtime with no pull.
+A session id is checked by the path-segment rule of the shared runtime read before any file is opened or any process starts. An id that is not a plain file name is refused. This is a security boundary.
 
-The OpenCode console windows meter a workspace, not a model, so the configured model filters none of them. Gemini's buckets meter one model each. With `agent-client-protocol.model` set, only that model's exhausted bucket supplies a Gemini reset, so a `429` after the runtime's silent retries of a per-minute throttle finds an unexhausted bucket and keeps zero. Without it the refused model is unknown, because the runtime may route a request to another model than the session shows, and every bucket counts. On this kind `model` names the held model and scopes the reset. It does not select the runtime's model, which `agent.command` does.
+## Usage windows at the end of a turn
 
-What an operator sees and controls:
+When a pull runs, and when it must not, is in [usage-windows.md](agents/usage-windows.md#windows-that-sortie-asks-for). For this kind:
 
-- Copilot sends `session.error` only to a client that subscribed in `initialize`. Sortie subscribes only when `agent.command` names the `copilot` executable or the `@github/copilot` package, so a wrapper script that hides the name receives no subscription and the refused turn ends successful, as before. A runtime also drops events when its notification queue backs up, which loses the subscription's event the same way.
-- Gemini refuses only after its own silent retries, which can run for several minutes before the prompt error arrives. An API-key or Vertex session pulls no bucket, so its reset is zero and the issue retries on backoff.
-- Kiro's credit window resets on the billing-cycle date, read as 00:00 UTC. Whether the pull reports credits above the limit for an account with overage enabled is not established. If it does, a daily or hourly refusal on such an account takes the billing-cycle reset and the hold outlasts the real one; the orchestrator caps the wait.
-- A reset comes from the runtime host's clock. On an SSH worker, skew between the two hosts shifts the instant, and the orchestrator ignores a past instant and caps a far one.
+- The pump starts the pull in a goroutine of its own when the prompt response arrives, or, if the turn needs a read of the runtime's records, when that read has ended. Do not run the two at once: each can start the runtime in the same workspace, and the contention can make the read fail.
+- The pump publishes the windows ahead of the turn's terminal event and finalizes the turn once the pull has answered, so the bound of the pull caps the wait.
+- The pump sends the declaration's request without naming the runtime. The declaration reaches the connection, the launch environment, and the runtime's home files only through the pull runtime that the transport hands it.
+- A declaration can also run the runtime's own command on its host, in the workspace with the launch environment, and exchange messages with it over its standard streams.
+- A runtime whose declaration has no pull reports no window.
 
-Refusal shapes that carry no structured member stay unrecognized and keep their old outcomes:
+## Declaring a refusal or a token limit
 
-- A Kiro default-engine overage, which arrives as a bare `-32603`.
-- A Kiro default-engine throttle or capacity shortage, which a `retry_warning` precedes. A usage limit the service answers at HTTP 429 reads the same way, and so does a refusal that follows a retried throttle in the same turn, because `retry_warning` latches for the turn.
-- A Gemini quota hit during chat compression, which arrives as code `500`.
-- A Copilot refusal on a launch that sent no subscription.
-- A Copilot refusal followed by an automatic switch to another model (`eligibleForAutoSwitch`), which the captures never showed. A turn that switches and finishes would read as refused.
+The transport names no runtime and reads only these members of the declaration:
 
-Every fixture behind these rules comes from a real runtime talking to a local stand-in upstream that answered each model request with one refusal. The runtime's frames are its own, while the provider's status, headers, and body are the stand-in's. No real provider refusal was captured on any runtime, so whether a live OpenCode refusal carries a retry delay is not established, and the design treats the delay as optional. The files under `testdata/usage_limit/` carry the provenance of each capture.
+| Member | What it states |
+| --- | --- |
+| `PromptError` | Reads the error response of `session/prompt`: a refusal, a token limit, or a transient failure of the provider. |
+| `TurnNotification` | Reads a notification other than `session/update` and `session/request_permission`, for a runtime that reports the ending this way and then ends the turn normally. |
+| `UsageUpdateBeforeRequest` | The runtime sends a `usage_update` before each model request. |
+| `OwnRequest` | Names a session update that shows a model request the runtime makes itself and no source records, such as a compaction. |
+| `InitializeMeta` | The `clientCapabilities._meta` object of the `initialize` request, for a runtime that sends its events only to a client that subscribed. |
+| `ReadRecords` | Returns the spend records, and the refusal that the records hold for the turn with its reset. |
+
+- **`PromptError`** outranks the rule that `-32000` is a refused credential. Use the verdict "transient" for a throttle that would otherwise read as one.
+- **`TurnNotification`** receives the context report of the turn: `used` and `size` of the newest `usage_update`, and whether the newest compaction failed for a cause other than the context limit. It can report a refusal, a token limit, the end of a compaction, or an announced retry. After an announced retry, a later notification of the same turn does not count as a refusal.
+- **`OwnRequest`** makes the turn count as reaching the model. A turn with no figure then has spend of unknown amount. A turn that settled with a figure keeps it, and the figure leaves that request out.
+- **`InitializeMeta`** requires `Launches`, so the subscription goes only to a launch whose command names the runtime, locally and over SSH.
+
+A refusal carries these values:
+
+- `ModelOnly`: true wherever the allowance is per model, or is not known to cover the account.
+- `WindowReset`: true when the reset comes from the exhausted windows of the pull. A pulled window states the model it meters in `Span.Model`; leave it empty for a window that meters every model.
+- `RetryAfter`: the delay in the report itself, if it has one. A reset from `ReadRecords` replaces the one counted from it.
+- `ShowsRequests`: the runtime is known to show every model request it makes in a turn, its own compaction included. What it changes is in [When a refused run does not count](orchestration/usage-limit-hold.md#when-a-refused-run-does-not-count).
+
+### What may be recognized
+
+Recognize only members that the runtime itself produces: an error name, a typed error class, or a notification method. Never read message text, a provider's status or body, or a field that a stand-in upstream wrote, because a runtime can reword a message between releases. A refusal or token limit without such a member stays unrecognized, and the runtime's notes list it with the reason.
+
+Prove a refusal with `agenttest.AssertUsageLimitRefusal` on a recorded refusal of the runtime, and add a negative case for each throttle or capacity error that has a similar shape. Prove a token limit with a replay row in `testdata/usage_limit/replay_cases.json` that expects `turn_token_limit`, beside one for each look-alike ending that must keep its outcome.
+
+Keep the provenance of each capture: which frames are the runtime's own, and which are the stand-in's. Every refusal capture under `testdata/usage_limit/` comes from a real runtime that talked to a local stand-in upstream. The frames are the runtime's. The provider's status, headers, and body are the stand-in's, and no refusal of a real provider was captured.
+
+### Usage-limit refusals of each runtime
+
+Everything that follows from a refusal, such as the reset and the hold, is in [usage-limit-hold.md](orchestration/usage-limit-hold.md).
+
+| Runtime | Shape of the refusal | Held on |
+| --- | --- | --- |
+| [OpenCode](opencode-adapter-notes.md#usage-limits) | A prompt error whose `data.errorName` is one of the refusal names | The configured model |
+| [Copilot CLI](copilot-adapter-notes.md#usage-limit-refusals) | A `session.error` event with `errorType` `quota` or `rate_limit`, then `end_turn` | The configured model |
+| [Gemini CLI](gemini-adapter-notes.md#usage-limits) | A prompt error with code `429` | The configured model |
+| [Kiro CLI](kiro-adapter-notes.md#usage-limit-refusals), `--agent-engine v3` | A prompt error, sent as `-32000`, whose `data.errorType` is `UsageLimitReachedError` or `OverageLimitReachedError` | The whole kind |
+| Kiro CLI, default engine | A `_kiro.dev/error/rate_limit` notification without an earlier `retry_warning` in the turn, then a prompt error that is not `-32000` | The whole kind |
 
 ## Turn token limits
 
-A turn that ends at a token limit of the model, because of its prompt, its conversation, or an answer, ends `turn_token_limit`. The scheduler does not retry it, because Sortie cannot know whether the next run fits, so a person decides.
+A turn that ends at a token limit of the model ends `turn_token_limit` and [is not retried](agents/adapter-contract.md#token-limit-of-the-model). The stop reason `max_tokens` means this on every runtime. Other shapes come from the runtime's declaration. Which endings are recognized and which are not is in the notes of each runtime: [Copilot CLI](copilot-adapter-notes.md#token-limits), [OpenCode](opencode-adapter-notes.md#token-limits), [Kiro CLI](kiro-adapter-notes.md#token-limits), and [Gemini CLI](gemini-adapter-notes.md#token-limits).
 
-The stop reason `max_tokens` ends a turn this way on every runtime. A usage declaration states the other shapes, as `session/prompt` errors (`PromptError`) and turn notifications (`TurnNotification`). Recognition reads only members the runtime itself sets. It reads no message text, no provider's error code, and no provider's body, because a runtime can reword a message between releases. The Copilot rule checks whether a `statusCode` is present and does not read its value, and a `query` error that carries one is not a token limit. A shape or value Sortie does not know keeps the outcome it would have without a token-limit rule.
+A token limit that a notification reports does not end the turn by itself:
 
-What Sortie recognizes:
+- **A later model request voids it**, because the limit did not end the turn. With `UsageUpdateBeforeRequest`, the next `usage_update` shows that request. This covers a cut answer that the runtime continues to its end. The newest report of the turn wins.
+- **When the prompt returns a result**, the stop reason `cancelled` keeps its own handling. Otherwise a usage-limit refusal ends the turn `usage_limit`, and after that the report ends it `turn_token_limit`.
+- **When the prompt returns an error**, a report from a notification plays no part. The declaration's refusal verdict wins. Its token-limit verdict applies when no notification reported a refusal.
 
-| Runtime | Ending | Recognized by |
-|---|---|---|
-| OpenCode | An answer still truncated after the runtime's own continuations | A prompt error whose `data.errorName` is `output-limit`. The prompt result does not carry `max_tokens` on this runtime. |
-| Copilot CLI | The runtime rejects the prompt before sending it | A `session.error` event with `errorType` `query` and no `statusCode`, while the turn's newest `usage_update` reports `used` above `size`, unless the turn's newest compaction failed for a cause other than `context_limit` |
-| Copilot CLI | The provider rejects the prompt after history was dropped | A `session.error` event with `errorType` `context_limit` |
-| Copilot CLI | An answer cut at a length limit, such as a full window, that the runtime does not go on to finish | An `assistant.usage` event with `finishReason` `length`, from an `initiator` other than `sub-agent`, on the last model request of the turn |
-| Gemini CLI | The runtime's own pre-flight check refuses the prompt | The `max_tokens` stop reason |
-| Kiro CLI, `--agent-engine v3` | Overflow with auto-compaction off | A prompt error whose `data.errorType` is `ContextWindowExceededError` |
-| Kiro CLI, `--agent-engine v3` | An answer cut at the output limit | The `max_tokens` stop reason |
+A report erases no mark that the turn reached the model. With `UsageUpdateBeforeRequest`, agent text before the first `usage_update` of the turn is the runtime's own, and so is text after a report until the next `usage_update`. Neither counts as output of the model. A prompt that was rejected before any model request therefore has no unaccounted spend, and marks the turn earned earlier stay. A usage-limit refusal resets nothing.
 
-What stays unrecognized:
-
-| Runtime | Ending | Why it cannot be told apart | Outcome |
-|---|---|---|---|
-| OpenCode | Overflow after compaction, or a failed compaction | `provider.invalid-request` is also an ordinary bad request, `compaction.failed` is also a malformed summary, a compaction marker precedes some bad requests, and the session export adds only the provider's own body | `response_error`, retried |
-| Copilot CLI | A provider rejection with no history to drop, or with a text the runtime does not classify | It arrives as a `query` error, as any failed request does | Completed |
-| Copilot CLI | A prompt over the window while compaction fails in an outage | A healthy session ends the same way | Completed |
-| Gemini CLI | The provider refuses the length | It is the same error as any 400 | `response_error`, retried |
-| Gemini CLI | An answer cut | The runtime folds it into `end_turn`, and its journal records no finish reason | Completed |
-| Kiro CLI, default engine | Overflow | The one sign is text in a `-32603` error | `response_error`, retried |
-| Kiro CLI, default engine | An answer cut | The turn ends `end_turn`, and the session file records a normal end | Completed |
-| Kiro CLI, `--agent-engine v3`, default settings | Overflow | It ends `max_turn_requests` after 300 requests, as a long tool-using turn does | `turn_request_limit`, retried |
-
-The Copilot compaction condition keeps a healthy session out of the outcome. When the newest tool results alone do not fit and compaction fails on a 503, a 429, or a closed connection, the runtime sends the same over-window error, and the same input completes once the provider is back. The newest compaction of the turn decides even when later requests succeeded, because the runtime skips compaction for a while after repeated failures. A failed compaction that names no `failureReason` counts as another cause.
-
-A report that a notification makes does not end the turn by itself:
-
-- A later model request voids it, because the reported limit did not end the turn. Under a declaration that sends a `usage_update` before each model request, the next `usage_update` shows that request. This covers a truncated answer the runtime continues to its end. The newest report of the turn wins.
-- When the prompt returns a result, a `cancelled` stop reason keeps its own handling, then a usage-limit refusal ends the turn `usage_limit`, then the report ends it `turn_token_limit`.
-- When the prompt returns an error, a report from a notification plays no part. The declaration's refusal verdict wins, and its token-limit verdict applies when no notification reported a refusal.
-
-A report erases no mark that the turn reached the model. Under a declaration that sends a `usage_update` before each model request, the runtime's `Error:` text after a report does not count as model output until the next `usage_update`, so a prompt rejected before any model request carries no unaccounted spend. Marks the turn earned earlier stay. A usage-limit refusal resets nothing, so a refused Copilot turn stays marked.
-
-A token limit met during credential verification ends `credential_unverified` and is retried. The verification prompt carries nothing of the issue, so the limit comes from the host's setup.
-
-A Copilot launch that sent no subscription, or a runtime that drops the event, loses the event shapes above, and the turn keeps the completed outcome. The graded `limit_reached` rows and declarations in the Copilot CLI and Kiro CLI notes predate this recognition and stand until the next live capture.
+A token limit during credential verification ends `credential_unverified` and is retried, because that prompt carries nothing of the issue.
 
 ## Session close and delete
 
-Teardown sends `session/close` when the handshake advertises `sessionCapabilities.close`. The gated suite drives this path against Copilot CLI and OpenCode, whose handshakes advertise `sessionCapabilities.close`.
+Teardown sends `session/close` when the handshake advertises `sessionCapabilities.close`. When it advertises `sessionCapabilities.delete`, the teardown of a credential-verification session sends `session/delete` instead, so that the conversation does not stay in the runtime's store. A working session is never deleted.
 
-When a handshake advertises `sessionCapabilities.delete`, a verification session's teardown sends `session/delete` instead, so the verification conversation does not stay in the runtime's store. OpenCode advertises it, and its credential-verification session was deleted through the protocol. Copilot CLI does not advertise it.
+## Errors at start and prompt
 
-## Credential verification
+- A `-32000` answer to `initialize`, `session/new`, or `session/prompt` is a refused credential. The exceptions are in [credential-verification.md](agents/credential-verification.md#a-refused-credential-on-any-turn).
+- A runtime that exits before it answers any startup request gets the [early-exit report](agents/process-lifecycle.md#a-runtime-that-exits-before-it-responds), not a credential diagnosis.
+- A connection that is lost while the runtime stays alive past the observation grace ends `port_exit` with the message of the transport.
 
-The `initialize` wait during credential verification is the larger of `agent.read_timeout_ms` and `agentcore.CredentialExchangeBound`, because a runtime may talk to its own backend before it answers. `kiro-cli` with an API key takes far longer than the 5-second default read timeout to answer `initialize`; with a stored device login it answers in well under a second. With the longer wait, a refused key fails its first prompt with a `-32603` error whose `data` names the invalid bearer token.
+The wait for `initialize` is longer than an ordinary request, see [Timeouts](agents/adapter-contract.md#timeouts). Do not shorten it to `agent.read_timeout_ms`: a runtime may talk to its own backend before it answers, and with the longer wait a refused key fails its first prompt with an error that names the cause.
 
-A `-32000` response to `initialize`, `session/new`, or `session/prompt` means the runtime refused its credential, on a verification session and a working one alike, except where the session's usage declaration reads a `session/prompt` error as a usage-limit refusal or a throttle (see Usage-limit refusals). A runtime that exits before it answers any startup request gets the shared early-exit report, not a credential diagnosis. A connection lost while the runtime stays alive past the observation grace keeps `port_exit`'s transport message. A failed `session/load` or `session/resume` still falls back to a fresh session and is never read as a credential refusal.
+## Continuing a session
 
-## Session load spacing
+`session/load` is preferred to `session/resume`. Before the first continuation call, the adapter sends one request for a method in a namespace of its own, which no runtime implements. This negative control tells an unimplemented continuation method from a broken one by the error code.
 
-The adapter holds a `session/load` call until the clock leaves the UTC minute in which this process created the session. The wait runs on the open connection, after the handshake and the negative control, and is bounded at one minute.
+A successful answer to `session/load` is not enough. The session counts as continued only when the runtime also replays at least one chunk of it, before the answer or within `agent.read_timeout_ms` after it. An answer to `session/resume` is enough, because no replay is expected there. What happens otherwise is in [Session continuity](agents/adapter-contract.md#session-continuity).
 
-It exists because one runtime's `session/load` inside that minute fails and permanently destroys the session's resumability. `docs/gemini-adapter-notes.md` has the evidence.
+### Session load spacing
 
-The session continuation capability record cannot do this job, because the call that would observe the defect is the call that causes it. A per-process record of when this adapter created each session is the only way to keep the load out of that minute.
+The adapter holds a `session/load` until the clock leaves the UTC minute in which this process created the session. The wait runs on the open connection, after the handshake and the negative control, and lasts at most one minute.
 
-This wait is load-bearing. Do not trim it as dead time: removing it brings the defect back silently, and nothing notices until a run comes back with no history.
+**This wait is load-bearing. Do not trim it as dead time.** One runtime's `session/load` inside that minute fails and permanently destroys the session's resumability ([Gemini CLI](gemini-adapter-notes.md#three-traps-of-sessionload)). Without the wait the defect returns silently, and nobody notices until a run comes back with no history.
+
+The capability record of session continuation cannot do this job, because the call that would observe the defect is the call that causes it. So the adapter keeps a record of when this process created each session.
 
 Limits:
 
-- A session created by an earlier process is not covered, because the record lives in memory.
-- A wall-clock step backward larger than the deferral can still land the load inside the creation minute, because the deferral is clamped at one minute instead of re-reading the clock.
-- On an SSH launch the wait uses the orchestrator host's clock, so clock skew between the hosts larger than the deferral can still land the load inside the runtime host's creation minute.
+- A session that an earlier process created is not covered, because the record lives in memory.
+- A wall-clock step backward that is larger than the deferral can still put the load inside the creation minute. The deferral is clamped at one minute, and the clock is not read again.
+- On an SSH launch the wait uses the clock of Sortie's host. Skew between the hosts that is larger than the deferral has the same effect.
 
 ## What a delivered tool server needs to be callable
 
-A runtime that advertises `mcpCapabilities.http` receives Sortie's tool server as an HTTP server hosted on the orchestrator host, on every launch. The entry names a loopback address and carries a per-session bearer as an `Authorization` header inside the request, which is the only place the protocol lets a header value travel. On a remote launch the address is the remote end of a reverse SSH forward. A runtime without HTTP support receives the stdio entries on a local launch and runs without Sortie's tools on a remote launch, with the gap declared in the opening notice.
+Delivery itself is in [Tools](agents/tools.md#what-each-kind-receives). The protocol lets a header value travel only inside the request that opens the session, so that request holds the bearer of Sortie's tool server. A runtime can write it to its log, as [Kiro CLI](kiro-adapter-notes.md#where-to-get-the-volatile-facts) does.
 
-`copilot --acp` rejects every stdio entry a client sends, with no error and no notification, so an operator stdio server never reaches it, and the session is told nothing. It accepts HTTP entries. `kiro-cli` at its debug log level writes the `Authorization` value to its log; the bearer is useless once its session ends.
+A delivered tool can still be out of reach. The runtime gets the declaration, reaches the server, and lists its tools. But if it asks the client for consent before a call, the default `permissions: deny-all` refuses it, and the tool does not run. The protocol's server declaration has no trust or approval field, so Sortie cannot mark a server as approved in advance. What helps is one of these:
 
-Delivery is not the problem: `session/new` carries the declaration, and the runtime reaches the server and lists its tools. But a runtime that asks the client for consent before a tool call gets a refusal, and the tool is not called. The protocol's server declaration has no trust or approval field, so Sortie cannot mark a server as pre-approved on the wire. The only lever is the runtime's own configuration, reached through `agent.command`: an approval mode that does not ask, or a rule that pre-approves the tools of Sortie's server.
+- a switch of the runtime that does not ask, or a rule in its own configuration that approves the tools of Sortie's server;
+- [`permissions: approve-all`](configuration/agent-client-protocol-settings.md#permissions), which answers the request.
 
-Both `gemini` and `kiro-cli` behave this way: under a posture that asks, the declared server is delivered and its tool is never called. `opencode` behaves this way once its configuration carries a permission rule that asks about every tool: it resolves the declared server's tool and raises a permission request for it, Sortie refuses the request, and the tool does not run. In the measured launch the model called the tool from inside `opencode`'s `execute` code tool, which hands the refusal back to the model as its result, so the model carried on and the turn succeeded. A refused call to a tool the model calls directly, such as the built-in `read` or shell tool, ends the turn: `opencode` answers the prompt with the `cancelled` stop reason and Sortie records the turn as failed. Without such a rule `opencode` asks about none of the declared server's tools, and the declared server's tool runs and the turn consumes its answer. The remaining runtimes are unmeasured on this point.
+Under a posture that asks and the default `deny-all`, the server reaches `gemini`, `kiro-cli`, and `copilot`, and its tool never runs. The same holds for `opencode` when its configuration has a rule that asks about every tool. Without such a rule it asks about none of the server's tools, and they run. What a refusal does to the turn differs, and the notes of each runtime say so. A runtime can also drop the servers before any question of posture: [Kiro CLI with an API key](kiro-adapter-notes.md#an-api-key-removes-sorties-tools), and [Gemini CLI in an untrusted workspace](gemini-adapter-notes.md#trust-decides-whether-tool-servers-arrive).
 
-`kiro-cli` adds a second condition: with an API-key credential it drops every declared server before any posture question. See `docs/kiro-adapter-notes.md`.
+### How a refused request becomes visible
 
-The adapter reports a refused permission request once per session, on two surfaces. The notification reaches the orchestrator's generic event handling, which logs the event type at `Debug` and keeps the message only as the running entry's last agent message, where the next message overwrites it. The `Warn` log record is the only surface that outlives the run.
+Each refused permission request emits a notification, except one that arrives while the turn is already being ended: it is answered as cancelled and reported nowhere. In a session to which tool servers were delivered, the first one also draws a second notification and the warning `a tool call was gated by consent in a session that delivered tool servers`, with `reason` `permission_refused`, once per session. Look for the warning. The text of a notification is replaced as the last agent message by the next one.
 
-That record comes from a refused permission request. Under a posture that never asks it never fires, and under `permissions: approve-all` it fires only for a request the kind refuses, one offering no `allow_once` option or several, so an untrusted workspace that silently drops the declared servers leaves no signal on this path.
+The warning needs a refused request. It does not appear under a posture that never asks. Under `approve-all` it appears only for a request that is refused all the same, one that offers no `allow_once` option or several. An untrusted workspace that silently drops the servers leaves no signal on this path.
 
 ## Session options and the reasoning level
 
-The kind sets, through the runtime's session configuration, each entry of its `config_options` key, the model in its `model` key, and the level in its `effort` key. All go through one path. The registration declares `EffortForwarded`, and `effort` is read through the shared reader, so a non-string value refuses the start with the type fault that `sortie validate` reports as `agent-client-protocol.effort.wrong_type`.
+What `config_options`, `model`, and `effort` do, their order, and the messages for a value that is not applied are in [Options of a session](configuration/agent-client-protocol-settings.md#options-of-a-session-config_options-model-effort). For whoever changes the code:
 
-`config_options` is a mapping of session option ids to value ids, both strings. A value of another type refuses the start, and `sortie validate` reports it as `agent-client-protocol.config_options.wrong_type` with the same message. The ids are the runtime's own, written by the operator, so the kind holds no table of runtimes and names no option. An entry reaches the select option the runtime lists under that id. An option of the `model` or `thought_level` category never qualifies, because the model has the one key `model` and the level the one key `effort`; a `boolean` option never qualifies either.
+- All three keys go through one path and are sent as `session/set_config_option`. That request is declared by hand in the package, because the schema generator cannot emit it.
+- The option of the model and of the level is found by its category and never by its id. Ids differ per runtime, and a table of them would put the identity of runtimes into the generic kind.
+- Reading the options picks targets. It changes no capability record.
+- The model step sends at most one request per session open. When it fails, the runtime is torn down as for every failed start.
+- A lost connection or an ended start context fails the start, as for any start request.
+- On a verification session an entry applies after the switches of the verification addition, so the check carries what the option adds.
 
-Entries apply in the order the runtime lists its options, not the order of the mapping. After every set, the options list in the runtime's answer replaces the list before it for every later check, because setting one option can change what another lists. The model goes next and `effort` last, each against the list the previous set returned: a named agent can carry a model, and the model decides the levels.
+A runtime that lists its models only in the unstable `models` member of the session result counts as listing none, because the kind does not read that member. There, `model` draws the warning and selects nothing, and a switch selects the model.
 
-The model target is the first select option, in the order the runtime sent them, whose category is the protocol's `model` category, and the runtime's option id is never consulted for it. The step runs on every session open and sends at most one request, the configured value after every entry and before the level. It follows the entries because a named agent an entry selects can carry a model of its own, and the configured model is the one that must run. A model the session does not confirm fails the start, because a session that silently runs another model misstates its cost and the usage-limit hold that names it. `finishSession` tears the runtime down on that path as for every start failure. The error carries the outcome:
-
-| Outcome | Error kind | Message |
-| --- | --- | --- |
-| `not_offered`, no request sent | `response_error` | `agent-client-protocol.model "<model>" is not offered by the agent's model option "<option id>", which offers <values>` |
-| `rejected` | `response_error` | `agent-client-protocol.model "<model>" was refused by the agent with error <code>: <runtime text>` |
-| `no_answer` | `response_timeout` | `agent-client-protocol.model "<model>" got no answer from the agent within <ms> ms` |
-| `other_value` | `response_error` | `agent-client-protocol.model "<model>" was not applied, because the agent reports "<current>" as its current model` |
-| `other_value`, the answer lists no model option | `response_error` | `agent-client-protocol.model "<model>" was not applied, because the agent's answer lists no current model` |
-
-The offered values are bounded by the adapter's message limit. A credential-verification session that fails this way draws the one full-context retry, which runs the step again and fails the same way. A session that lists no model option starts and writes one warning, `model not applied by the agent`, with `agent_kind`, `model`, and `reason` set to `no_option`, and runs the model its launch selects. A continued session with no `model` sends nothing, and when the result that opened it lists a model option with a current value, the kind writes one `Info` record, `continued session keeps the agent's model`, with `agent_kind`, `option`, and `current`.
-
-The `effort` target is selected by category. It is the first select option, in the order the runtime sent them, whose category is the protocol's reasoning-level category (`thought_level`). The runtime's option id is never consulted for it, because ids differ per runtime and a table of them would put runtime identity in the generic kind. Reading the options picks targets and changes no capability record.
-
-Timing is once per session open, on created, loaded, resumed, and credential-verification sessions alike, before the session's first prompt and never per turn. On a verification session an entry applies after any launch switches the verification addition sets, so the check carries what the option adds. A value is sent with `session/set_config_option` only when the option offers a value byte-equal to it. The request is declared by hand in the package, because the schema generator cannot emit it. Every outcome other than a lost connection lets the session start at the runtime's current value and writes one warning per value through the shared `agentcore` helpers. An entry draws `session option not applied by the agent` with `agent_kind`, `option`, `value`, and `reason`. The level keeps `reasoning level not applied by the agent`, which carries `option` ahead of the attributes below for every reason but `no_option`. The `reason` values and their extra attributes are the same for both records:
-
-| `reason` | Condition | Extra attributes |
-| --- | --- | --- |
-| `no_option` | The latest list holds no select option with the entry's id outside the `model` and `thought_level` categories; for `effort`, none of the reasoning-level category | `advertised`: the ids of the select options outside those categories, in sent order |
-| `not_offered` | The option lists no value byte-equal to the configured one | `offered` |
-| `rejected` | The runtime answers the request with an error | `agent_error` |
-| `no_answer` | No answer arrives within `agent.read_timeout_ms` | `read_timeout_ms` |
-| `other_value` | The answer lists the option at another current value | `current` |
-
-An entry whose id matches no option draws `no_option` after the entries that did match, in byte order of the ids. Sortie stops waiting for an unanswered request but cannot withdraw it, so a runtime that answers late may still apply the value after the first prompt. A lost connection or an ended start context fails the start as it fails any start request.
-
-An option no entry names keeps the value its runtime holds, so removing an entry does not reset its option: on a continued session the value can be one an earlier session set. The kind cannot know an option's default, so the route back is an entry that sets the default value id, for example `""` where the runtime offers it. A continued session with no `effort` sends no level and runs at the level its runtime holds. When the result that opened it lists a target option with a current value, the kind writes one `Info` record, `continued session keeps the agent's reasoning level`, with `option` and `current`. On a continued session it also writes one `Info` record, `continued session keeps the agent's session option`, with `agent_kind`, `option`, and `current`, for each select option whose category begins with `_`, which no entry names, and which holds a non-empty current value. Options of other categories always hold a value, as Copilot's `mode` and `allow_all` do, and would log on every continuation.
-
-What runtimes showed:
-
-- OpenCode lists its model under the `model` category and an `effort` option under the reasoning-level category when its model has levels. Its `mode` option, category `mode`, offers `build` and `plan` and holds `build`.
-- The Gemini CLI and Kiro CLI captures list no reasoning option, so `effort` there draws `no_option` and the runtime's own switch in `agent-client-protocol.args` or `agent.command` stays the route. Their models are listed only in the unstable `models` member, which the kind does not read, so `model` there draws `no_option` too and a model switch in `args` selects the model.
-- Copilot CLI lists `reasoning_effort` under the reasoning-level category with the values low, medium, high, xhigh, and max, so a block `effort` targets it; `--reasoning-effort` in `agent-client-protocol.args` is the measured route.
-- Copilot CLI lists an `agent` option under the category `_agent`. Its values are the agent profiles the workspace and the user define plus `""`, the default Copilot agent, and it holds `""` on a new session. Without any profile Copilot does not list the option. Setting it to a profile answers with that value and applies the profile's instructions to the turn. A `session/load` of that session in a fresh process lists `agent` at the value set earlier.
-- The Kiro CLI `--agent-engine v3` capture lists a `model` option, which `model` sets.
-- Copilot CLI's notes pair `model` with `--model <id>` in `agent-client-protocol.args`. A session that lists a select option of the `model` category gets that option set. A session that lists none draws the warning and runs the `--model` id.
-- Copilot CLI accepts `--agent <name>` under `--acp` and selects no agent, so the option is the route for a named agent.
-- Copilot CLI lists `mode` with the values agent, plan, and autopilot as URLs, and `allow_all` under the category `permissions`, which reads `off` even with `--allow-all-tools`.
-
-The gated case for entries runs under `SORTIE_CLIENTPROTOCOL_CONFIG_OPTION`, which names a JSON document: `testdata/config_option/copilot_agent.json` sets Copilot's `agent` option to a workspace profile and defines the profile file and the marker word its instructions add to the reply. It runs in the nightly Copilot scripted row and in the release job.
-
-The completeness test requires the shared effort assertion in this package now that the kind declares `forwarded`. Its probe reads each turn's level off the last `session/set_config_option` request the kind sent in that session before the turn's prompt, and `""` when none. The gated case in `TestIntegration_ScriptedModel` runs under `SORTIE_CLIENTPROTOCOL_EFFORT`.
+The completeness test requires the shared effort assertion in this package, because the kind declares `EffortForwarded`. Its probe reads the level of each turn off the last `session/set_config_option` request that the session sent before the prompt, and reads `""` when there was none.
 
 ## Verifying a change
 
-The live tests in `integration_test.go` are gated on `SORTIE_CLIENTPROTOCOL_TEST=1`. Because the kind has no default runtime, `SORTIE_CLIENTPROTOCOL_COMMAND` supplies the launch command, and the suite skips without it. The other coordinates are described in the test file and in `docs/agent-adapter-howto.md`. Traps:
+The live tests are gated on `SORTIE_CLIENTPROTOCOL_TEST=1` and need `SORTIE_CLIENTPROTOCOL_COMMAND`, because the kind has no default runtime. The other variables are in [Variables of the protocol kind's suite](contributing/testing.md#variables-of-the-protocol-kinds-suite), and the settings of each runtime are in the nightly workflow. Traps:
 
-- The scripted tool-server case needs the runtime's trust and posture switches in the command. Without the trust switch `gemini` drops the declared server; without the posture switch it asks, gets refused, and the call never reaches the server.
-- `SORTIE_CLIENTPROTOCOL_ASKING_COMMAND`, used by the scripted refusal case, must leave out the posture switch. A runtime that never asks runs the guarded command and the case fails.
-- The scripted cases isolate `HOME` and the XDG directories, so a version-manager shim that reads `HOME` fails to start. Name the runtime by an absolute path.
-- The client fills in a default for a field it cannot read instead of refusing the message. A change in the shape of a message it already handles therefore does not fail at runtime. The gated suite's shape assertions are the only place that shows up.
-- The `(default declaration)` Copilot run names `claude-sonnet-4.5`, a model id Copilot's multiplier table knows. An unknown id, such as `scripted-model`, makes Copilot print a "No token count multiplier is known" notice as agent text before the first `usage_update`.
-- Whether the model calls a tool when asked is the model's choice, not a protocol obligation. The live suite logs a missing tool call as a `model-dependent observation` and does not fail on it. It still fails when a tool call arrives without a normalized tool result. The scripted cases drive the tool call deterministically and do fail without it.
+- The scripted tool-server case needs the trust and posture switches of the runtime in the command. Without the trust switch `gemini` drops the declared server. Without the posture switch it asks, gets a refusal, and the call never reaches the server.
+- `SORTIE_CLIENTPROTOCOL_ASKING_COMMAND`, for the scripted refusal case, MUST leave out the posture switch. A runtime that never asks runs the guarded command, and the case fails.
+- The scripted cases isolate `HOME` and the XDG directories. A version-manager shim that reads `HOME` then fails to start, so name the runtime by an absolute path.
+- Whether a live model calls a tool when asked is the model's choice. The live suite logs a missing call as a `model-dependent observation` and does not fail on it. It still fails when a tool call arrives without a normalized tool result. The scripted cases drive the call and do fail without it.
+- `SORTIE_CLIENTPROTOCOL_SPEND_DECLARATION=default` registers no declaration for the run and expects the scripted figure marked as a lower bound. The nightly run has a [Copilot CLI row](copilot-adapter-notes.md#verifying-a-change) for it.
 
-The qualification profile in `tools/qualify` drives a live model for minutes and spends real credits. It has its own gate; `docs/agent-adapter-howto.md` describes its coordinates and the `make qualify-*` targets. Things that are not obvious:
-
-- A named authentication variable with no value is a clean skip, because the operator mints a temporary credential for each run. Every other missing or malformed coordinate fails the run, so a typo cannot pass green.
-- An offline staleness gate on every push fails when a tracked profile changes without a fresh measurement, or when a runtime's notes disagree with its tracked measurement.
-- The nightly live shard compares the tracked profile's `capability_gap_labels` with the live gap labels through `SORTIE_CLIENTPROTOCOL_PROFILE`, so a capability that changes after qualification is caught. A session that goes unmeasured after its first turn counts `token counts` as a gap even though no notice names it.
+What a runtime can do, and the grades, come from [runtime qualification](contributing/runtime-qualification.md), which has a gate of its own and drives a live model.

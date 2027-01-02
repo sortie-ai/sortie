@@ -1,6 +1,6 @@
 ---
 name: code-review
-description: "Reviews pull requests in this repository for the defect classes a mechanical checklist misses: documentation that outlived the code it describes, reaction and retry state that leaks or clobbers a sibling, contract widenings that leave test doubles silently asserting nothing, kind-keyed maps missing a new entry, configuration literals that mean opposite things in adjacent blocks, error-taxonomy routing gaps, and wire assumptions that break on pagination. Use on every pull request review in addition to the coding standards in copilot-instructions.md. Covers Go orchestrator code, adapter packages, the architecture specification under docs/architecture/, accepted decision records, and operator-facing strings."
+description: "Reviews pull requests in this repository for the defect classes a mechanical checklist misses: documentation that outlived the code it describes, reaction and retry state that leaks or clobbers a sibling, contract widenings that leave test doubles silently asserting nothing, kind-keyed maps missing a new entry, configuration literals that mean opposite things in adjacent blocks, error-taxonomy routing gaps, and wire assumptions that break on pagination. Use on every pull request review in addition to the coding standards in copilot-instructions.md. Covers Go orchestrator code, adapter packages, the specification under docs/, accepted decision records, and operator-facing strings."
 license: MIT
 ---
 
@@ -25,8 +25,10 @@ Two rules govern every finding.
 
 ## Documentation is part of the change
 
-The specification under `docs/architecture/` is the contract implementation follows, so drift is a defect, not a nicety. For any behavior change, find the section that describes that behavior and confirm the PR updates it.
+The specification under `docs/` is the contract implementation follows, so drift is a defect, not a nicety. For any behavior change, find the document that describes that behavior through `docs/README.md` and confirm the PR updates it.
 
+- **A second copy of a rule.** Each rule stands in full in one document. Flag a diff that states a default, limit, condition or enumeration that another document already states; the fix is a link. Never ask for the same rule to be added to a second document.
+- **Text added beside text it replaces.** When a diff only adds lines to a paragraph about behavior it changes, read the whole paragraph: the old sentence is usually still there and now wrong. Flag a paragraph or list item over 150 words, a table cell that holds a paragraph, and a file over 40 KB.
 - **A documented guarantee with no enforcing line.** When a document claims a safety property ("marked dispatched synchronously, which prevents duplicate dispatch"), locate the code that provides it. If the code does it later, elsewhere, or not at all, the document is wrong and the PR that touched the area should fix it.
 - **Absolute claims.** "No path releases X", "the only mechanism", "always", "never". One counterexample falsifies these permanently, and they rot silently. Ask whether the diff introduces a second path that makes an existing absolute false.
 - **Counts in prose.** "has nine parts", "three tables", "two packages implement". A new pass, table, or implementation makes them false and nobody notices. Flag the count, and propose a formulation that states the ordering or the property instead.

@@ -8,7 +8,7 @@ decision-makers: Serghei Iakovlev
 
 ## Context and Problem Statement
 
-The `AgentTool` interface and `ToolRegistry` exist (Section 10.4.2–10.4.3) but tools are prompt-advertised only: agents see tool documentation in their prompts but cannot call tools at runtime. Section 10.4.3 explicitly marks the runtime execution channel as undesigned. Issue #224 requires a concrete transport mechanism so registered tools become callable during agent sessions.
+The `AgentTool` interface and `ToolRegistry` exist ([tool registration and the prompt](../agents/tools.md#registration-and-the-prompt)) but tools are prompt-advertised only: agents see tool documentation in their prompts but cannot call tools at runtime. The Tool registry section explicitly marks the runtime execution channel as undesigned. Issue #224 requires a concrete transport mechanism so registered tools become callable during agent sessions.
 
 ## Decision Drivers
 
@@ -16,7 +16,7 @@ The `AgentTool` interface and `ToolRegistry` exist (Section 10.4.2–10.4.3) but
 2. **Single-binary constraint.** The solution MUST NOT introduce additional binaries, shared libraries, or runtime dependencies. Per ADR-0001, the output is one statically-linked Go binary.
 3. **Session isolation.** Each agent session MUST have its own execution channel instance scoped to the session's issue, workspace, and credentials. Tool calls from one session MUST NOT leak state to another.
 4. **Lifecycle simplicity.** The execution channel's lifecycle MUST be tied to the agent process, with no orphan processes or stuck goroutines. The worker MUST NOT manage the MCP server process directly.
-5. **Consistency with architecture.** The channel MUST integrate with the existing `ToolRegistry` for tool discovery and dispatch, and coexist with the file-based `.sortie/status` advisory channel (Section 10.4.6) without interference.
+5. **Consistency with architecture.** The channel MUST integrate with the existing `ToolRegistry` for tool discovery and dispatch, and coexist with the file-based `.sortie/status` advisory channel ([status file or tool call](../agents/status-file.md#status-file-or-tool-call)) without interference.
 
 ## Considered Options
 
@@ -48,7 +48,7 @@ The MCP server expects the following environment variables:
 | `SORTIE_SESSION_ID` | Session identifier for Tier 1 run-history queries | Config `env` field | Yes |
 | Tracker credentials | Adapter-specific (e.g., GitHub token, Jira API key) | Config `env` field | Tier 2 tools only. Worker propagates all `SORTIE_*` process variables into the config env block. |
 
-`SORTIE_ISSUE_ID`, `SORTIE_ISSUE_IDENTIFIER`, and `SORTIE_WORKSPACE` are existing hook environment variables (Section 5.3.4). `SORTIE_DB_PATH` is an existing top-level env override for `db_path` (documented in the workflow reference); the worker propagates it into the config `env` field so the MCP server can locate the database without re-resolving the workflow. `SORTIE_SESSION_ID` is the only new variable introduced by this ADR — the hook environment does not need it because hooks do not correlate with agent sessions. The MCP server needs `SORTIE_DB_PATH` to open a read-only SQLite connection for Tier 1 tools, and `SORTIE_SESSION_ID` to scope run-history queries to the current session.
+`SORTIE_ISSUE_ID`, `SORTIE_ISSUE_IDENTIFIER`, and `SORTIE_WORKSPACE` are existing hook environment variables ([variables Sortie sets](../configuration/hooks.md#variables-sortie-sets)). `SORTIE_DB_PATH` is an existing top-level env override for `db_path` (documented in [Environment overrides](../configuration/loading-and-reload.md#environment-overrides-sortie_)); the worker propagates it into the config `env` field so the MCP server can locate the database without re-resolving the workflow. `SORTIE_SESSION_ID` is the only new variable introduced by this ADR — the hook environment does not need it because hooks do not correlate with agent sessions. The MCP server needs `SORTIE_DB_PATH` to open a read-only SQLite connection for Tier 1 tools, and `SORTIE_SESSION_ID` to scope run-history queries to the current session.
 
 Per-session variables (the first five rows) are computed by the worker at config generation time and written into the `env` field of `.sortie/mcp.json`. They do not exist in the orchestrator's process environment — multiple workers run concurrently with different values for each session. The config file `env` field is the correct delivery mechanism: the agent runtime reads it and sets these variables on the MCP server child process at spawn time.
 
@@ -79,7 +79,7 @@ The `.sortie/mcp.json` file written to disk uses the standard MCP configuration 
 
 The `command` field MUST contain the absolute path to the running `sortie` binary, resolved via `os.Executable()` at config generation time. This eliminates a PATH dependency — the agent runtime spawns the MCP server as a child process using this path directly, without requiring `sortie` to be on the agent's PATH.
 
-The `--workflow` argument MUST contain the absolute path to the resolved WORKFLOW.md file. The worker already resolves this path at startup (Section 5.1); it passes the same resolved path to the `args` array. Relative paths are prohibited because the agent runtime sets the MCP server's working directory to the workspace root, which may differ from the orchestrator's cwd.
+The `--workflow` argument MUST contain the absolute path to the resolved WORKFLOW.md file. The worker already resolves this path at startup ([where Sortie looks for the file](../configuration/workflow-file.md#where-sortie-looks-for-the-file)); it passes the same resolved path to the `args` array. Relative paths are prohibited because the agent runtime sets the MCP server's working directory to the workspace root, which may differ from the orchestrator's cwd.
 
 The `env` field contains per-session context variables and all `SORTIE_*`-prefixed variables from the orchestrator's process environment, including credential variables such as `SORTIE_TRACKER_API_KEY`. The file is written with `0o600` permissions (owner read/write only) and resides within the workspace directory under the orchestrator's control.
 
@@ -131,16 +131,16 @@ The subcommand reuses the `config`, `registry`, and adapter packages. No tracker
 
 If `--workflow` is omitted, the subcommand exits with a usage error. The worker always provides this flag — omission indicates a manual invocation outside the intended lifecycle.
 
-Entry point: `sortie mcp-server` subcommand in the existing binary, maintaining the single-binary constraint per ADR-0001. The subcommand handler lives in `cmd/sortie/` (wiring only). The MCP server implementation — JSON-RPC stdio transport, `tools/list`, and `tools/call` dispatch — lives in `internal/tool/mcpserver/`. This separates the transport layer from tool implementations (`internal/tool/trackerapi/` and future tool packages) while keeping the entire tool subsystem under the `internal/tool/` tree per Section 10.4.
+Entry point: `sortie mcp-server` subcommand in the existing binary, maintaining the single-binary constraint per ADR-0001. The subcommand handler lives in `cmd/sortie/` (wiring only). The MCP server implementation — JSON-RPC stdio transport, `tools/list`, and `tools/call` dispatch — lives in `internal/tool/mcpserver/`. This separates the transport layer from tool implementations (`internal/tool/trackerapi/` and future tool packages) while keeping the entire tool subsystem under the `internal/tool/` tree per [Sortie's tools for the agent](../agents/tools.md).
 
 ### Relationship to prompt-time tool advertisement
 
-The existing `buildToolAdvertisement` path (Section 10.4.3) appends tool documentation to the first-turn prompt. This ADR does not remove it. With MCP active, agents receive tool information through two channels:
+The existing `buildToolAdvertisement` path ([tool registration and the prompt](../agents/tools.md#registration-and-the-prompt)) appends tool documentation to the first-turn prompt. This ADR does not remove it. With MCP active, agents receive tool information through two channels:
 
 - **Prompt text** — human-readable Markdown description of each tool's name, purpose, and input schema. Present in the conversation history. Serves as a fallback for agents without MCP client support and as a readable reference the agent can consult across turns.
 - **MCP `tools/list`** — machine-readable JSON Schema used by the agent runtime for actual tool dispatch.
 
-Both channels draw from the same `ToolRegistry`, so the tool set is always consistent. Redundancy is intentional, following the same defense-in-depth rationale as the tool / status file separation (Section 10.4.6): if MCP is unavailable, the agent still knows the tools exist; if the prompt is truncated, MCP `tools/list` is authoritative.
+Both channels draw from the same `ToolRegistry`, so the tool set is always consistent. Redundancy is intentional, following the same defense-in-depth rationale as the tool / status file separation ([status file or tool call](../agents/status-file.md#status-file-or-tool-call)): if MCP is unavailable, the agent still knows the tools exist; if the prompt is truncated, MCP `tools/list` is authoritative.
 
 ### Graceful degradation: MCP server crash
 
@@ -150,9 +150,9 @@ This is by design, for three reasons:
 
 1. **The worker cannot observe the crash.** The MCP server's exit status is delivered to the agent runtime (its parent process), not to the worker. Adding detection would require the worker to monitor a process it did not spawn, violating the lifecycle boundary established in this ADR.
 
-2. **Existing error paths handle the outcome.** The agent sees tool call failures and decides how to proceed — retry, work around the missing tool, or exit with a failure code. If the agent exits non-zero, the worker maps the exit code to an error category per Section 10.5, and the orchestrator retries the attempt per its retry policy (Section 10.6 step 5). No MCP-specific error category is needed.
+2. **Existing error paths handle the outcome.** The agent sees tool call failures and decides how to proceed — retry, work around the missing tool, or exit with a failure code. If the agent exits non-zero, the worker maps the exit code to an error category per [Error kinds](../agents/adapter-contract.md#error-kinds), and the orchestrator retries the attempt per its retry policy ([retry and backoff](../orchestration/retry-and-backoff.md)). No MCP-specific error category is needed.
 
-3. **Defense in depth provides resilience.** Per Section 10.4.6, the tool channel and file channel are independent. If the MCP execution channel becomes unavailable, the agent still has prompt-time tool documentation and the `.sortie/status` advisory file channel. Neither channel is a single point of failure for the other.
+3. **Defense in depth provides resilience.** Per [Status file or tool call](../agents/status-file.md#status-file-or-tool-call), the tool channel and file channel are independent. If the MCP execution channel becomes unavailable, the agent still has prompt-time tool documentation and the `.sortie/status` advisory file channel. Neither channel is a single point of failure for the other.
 
 Adding MCP-server-specific crash detection to the worker would violate the agent-agnostic principle: the worker would need knowledge of the MCP server's process identity and failure semantics, coupling it to the sidecar transport choice.
 
@@ -178,7 +178,7 @@ Each adapter becomes a bespoke tool-call interceptor, breaking the agent-agnosti
 Beyond the agent-agnostic violation, two further problems apply:
 
 - **Process isolation lost.** A tool that panics crashes the orchestrator — not just the current session but all concurrent sessions sharing the process. A slow `tracker_api` HTTP call blocks the adapter's event loop, preventing subsequent agent output from being read until the tool returns. Goroutine-based concurrency within the adapter mitigates blocking but introduces synchronization complexity between concurrent tool execution and the agent's serial stdio stream.
-- **Layer violation.** The architecture places agent communication (Section 10) and the tool subsystem (Section 10.4) in separate packages with distinct responsibilities. In-process dispatch merges them: the adapter becomes both communication handler and tool dispatcher, complicating testing and violating the single-responsibility boundary.
+- **Layer violation.** The architecture places agent communication ([agent adapter contract](../agents/adapter-contract.md)) and the tool subsystem ([Sortie's tools for the agent](../agents/tools.md)) in separate packages with distinct responsibilities. In-process dispatch merges them: the adapter becomes both communication handler and tool dispatcher, complicating testing and violating the single-responsibility boundary.
 
 ## Consequences
 

@@ -1,42 +1,112 @@
 # Copilot CLI adapter notes
 
-Working notes for anyone changing how Sortie drives GitHub Copilot CLI: through the `agent-client-protocol` kind running `copilot --acp`, with the runtime's readers in `internal/agent/clientprotocol/usagesource`.
+Working notes for whoever changes how Sortie drives GitHub Copilot CLI: through the `agent-client-protocol` kind running `copilot --acp`, with the runtime's readers in `internal/agent/clientprotocol/usagesource`. What is common to every protocol runtime is in the [protocol notes](agent-client-protocol-adapter-notes.md).
+
+The fact that explains most of this page: Copilot folds failures, refusals, and token limits into a turn that ends normally with `end_turn`. Only session events, which a client must subscribe to, tell them apart.
 
 Eligibility: qualified
 
 Product conformance: qualified
 
-This file is checked against the tracked measurement under `tools/qualify/probe/testdata/copilot-cli/`. Changing a grade row below fails the staleness gate until a fresh run replaces that measurement.
+This file is checked against the tracked measurement under `tools/qualify/probe/testdata/copilot-cli/`. Changing a grade row fails the staleness gate until a fresh run replaces that measurement.
 
 ## Where to get the volatile facts
 
-Nothing here pins a flag list, an event vocabulary, or a payload shape. Read the flags off `copilot --help` on the version you target, and the output format, permission flags, hooks, and telemetry from GitHub's Copilot CLI reference. Check the upstream issue tracker when the docs and the binary disagree. The readers in `internal/agent/clientprotocol/usagesource` define what Sortie actually sends and reads.
+Nothing here pins a flag list, an event vocabulary, or a payload shape. Read the flags off `copilot --help` on the version you target. Read the output format, permission flags, hooks, and telemetry in GitHub's Copilot CLI reference. Check the upstream issue tracker when the docs and the binary disagree.
+
+## Entry points
+
+`copilot --acp` is the only protocol entry point. It keeps one process open for the session. The sample workflow is `examples/WORKFLOW.agent-client-protocol.copilot.md`.
+
+Every grade on this page was measured under a stored login, with no token variable passed to the runtime.
+
+### Approval of tool calls
+
+- `--allow-all-tools` approves every tool request, for Sortie's tools and the runtime's own. Without it, each of them asks. It leaves the runtime's `allow_all` option at `off`.
+- `--allow-all` is the blanket grant. It covers tool approval, the verification of file paths, and URL access. Setting the `mode` option to its autopilot value through `config_options` also turns it on.
+- `--allow-tool <rule>` without an `--allow-all` switch replaces the blanket grant, so it also restores the confinement of file access to the working directory. A rule has the form `kind(argument)`, and a bare kind names the whole kind, for example `write` or `shell(git:*)`.
+- `--deny-tool <rule>`, `--available-tools <list>`, and `--excluded-tools <list>` compose with a blanket grant and do not change what the launch approves.
+
+A shell command that Copilot recognizes as read-only, such as `cat`, runs without asking. It does so even on a file outside the working directory and with `--disallow-temp-dir`, so Sortie never sees a request to refuse. A command that also writes, such as one piped through `tee` into a file, still asks.
+
+### Model, level, and named agent
+
+**Model.** Give the id twice: `--model <id>` in `agent-client-protocol.args`, and the same id in `agent-client-protocol.model`. A session that lists a model option gets that option set. A session that lists none draws one warning and runs the `--model` id, or the account default without the switch. A `--model` id that the account does not offer fails `session/new`. With a custom provider (`COPILOT_PROVIDER_BASE_URL`) the runtime skips its model check, and the name reaches the provider as written.
+
+**Level.** Copilot lists `reasoning_effort` in the category of reasoning levels, with the values low, medium, high, xhigh, and max, so `agent-client-protocol.effort` reaches it. `--reasoning-effort <level>` in `args` is the measured route.
+
+- The switch outranks `effortLevel` in the user and repository settings of Copilot, and no environment variable carries a level.
+- A level that the runtime does not know exits with status 1 before the handshake and lists the accepted levels on standard error.
+- A level for a model without levels completes the handshake and then fails `session/new` with error `-32603`, as `--model claude-haiku-4.5 --reasoning-effort high` does.
+
+**Named agent.** Use `agent: <name>` in `config_options`. `--agent <name>` is accepted under `--acp` and selects no agent. The `agent` option has the category `_agent` and is listed only when the workspace or the user defines an agent profile. Its values are those profiles plus `""`, the default agent, which a new session holds. Setting it applies the instructions of the profile to the turn, and a `session/load` in a fresh process lists the value set earlier.
+
+Copilot also lists `mode`, with the values agent, plan, and autopilot as URLs, and `allow_all` in the category `permissions`.
+
+### Other switches
+
+- `--disable-builtin-mcps` withholds the built-in MCP servers, and `--experimental` enables experimental features.
+- `--no-custom-instructions` is accepted over the protocol and withholds nothing there. In an untrusted workspace the runtime loaded `AGENTS.md`, `.github/copilot-instructions.md`, and the instructions in a directory that `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` names, with and without the switch. Personal instruction files in the operator's Copilot home load as well.
+- A switch in `args` or `agent.command` rides every launch of a session, the credential check included. `--available-tools` or `--no-custom-instructions` there makes the check [run with the configured tools](agents/credential-verification.md#when-a-reduction-is-not-applied).
+- Autopilot and `--max-autopilot-continues` have no carrier on this route. An agent that stops early gets a continuation turn from Sortie while the issue stays active, up to `agent.max_turns`.
+
+No launch measured whether the `agent` option applies the tools and model of the profile, what `--experimental` changes, or whether `--autopilot`, which leaves the session mode at `agent`, continues a turn that stops early.
+
+### Tool servers of the operator
+
+Copilot loads a server declared in `session/new` only over HTTP. It ignores a stdio declaration: the model is not offered the tool, the turn completes, and nothing on the wire marks the failure, although the runtime's own log has a warning. Sortie's server arrives over HTTP, so only an operator's stdio server is affected.
+
+Put an operator's stdio server into a file passed with `--additional-mcp-config @<file>`. A `timeout` member in that file reaches the runtime and bounds tool discovery. The same member in `agent-client-protocol.mcp_config` [fails the session start](agents/tools.md#servers-of-the-operator-mcp_config).
+
+### Sign-in
+
+An invalid `GITHUB_TOKEN` beside a stored login does not stop a run, because the stored login authenticates it. A refused, malformed, or absent credential fails `session/new` with `-32000 "Authentication required"`, before any prompt, and the run ends `credential_unverified`.
 
 ## Token accounting: records in the journal
 
-The Copilot declaration of the `agent-client-protocol` kind reads the journal, and the shared usage component does the arithmetic. The reader parses lines and states what each record means; it subtracts no baseline, hands no figure over to the next run, and decides no completeness.
+How a turn settles is in [usage-accounting.md](agents/usage-accounting.md). The reader parses lines and states what each record means. It subtracts no baseline and decides no completeness.
 
-The source is the journal's `session.usage_record` lines: one per model request, with the counts, the serving model, and an identity under `data.usage`. Cache reads and writes sit inside the input count, and reasoning sits inside the output count (`reasoningTokens` is not read). The runtime does not write the journal at once, so a kill can leave a completed request's record unwritten, even the whole file absent. The reader scans the records in two places: at the start of a resumed session, where their total is the session's starting point, and at the end of every turn, where the records past that point are the turn's spend. The read runs locally or through the shared remote read on the session's SSH launch, so an SSH-worker run is measured like a local one. A read that fails (unsafe session ID, file above the size cap, line above the line cap, SSH failure, timeout) leaves the starting point or the turn's records unknown, never zero; a later turn reads again. A missing file is no failure and reads as no records.
+**The live source** is the `usage` member of each prompt result. It is a counter cumulative over the runtime's process, and a new process, which a session load starts, begins at zero. Cache is inside input and reasoning inside output, and no model is named. `totalTokens`, `thoughtTokens`, and the occupancy of `usage_update` never enter a figure.
 
-The runtime's session-state tree opens only by a known ID, and the shared read validates that ID against a path-segment character set before any file opens or process starts. Both properties are security boundaries, not stylistic choices. The journal's location, the ID rule, and the read size and line caps live in `internal/agent/clientprotocol/usagesource`.
+**The records source** is the `session.usage_record` lines of the session-state journal on the runtime's host. Each line is one model request and has the counts, the serving model, and an opaque identity under `data.usage`. Cache is inside input and reasoning inside output, and `reasoningTokens` is not read.
 
-Each record also carries the request's `cost`, its `initiator`, and `copilotUsage.totalNanoAiu`, and the source declares both units as per-request amounts, `premium requests` and `AI credits`, each in its own unit and never added to a token figure or converted to the other. `cost` is the multiplier applied to every call, so a record's premium requests are `cost` when `initiator` is `user`, 0 when it is `agent` or `sub-agent`, and unknown for any other or absent initiator, which leaves the amount a lower bound. AI credits are `totalNanoAiu` divided by 10^9 whatever the initiator. Summing every record's `cost` overshoots wherever an agent-initiated record exists.
+- Counts decode only as JSON integers. An absent, null, or other count makes the reading unknown.
+- A missing file is no failure and reads as no records. A failed read, such as a file or a line above the cap, leaves the turn's records unknown, never zero.
+- A resumed process starts from the total of every record the journal holds, so the records that a killed process did write count as history. When that first read fails, the first turn settles only from the live counter.
 
-A resumed process's counter starts from the total of every usage record the journal holds, so the records a killed process did write count. When the read at the start fails, the first turn's journal records cannot be separated from history. That turn then settles only from the live usage counter, which starts at zero in each process, and settles no figure when it has none. Later turns settle their own deltas, and none of them claims to cover the whole session.
+The session-state tree opens only by a known session ID, and the shared read refuses an ID that is not a plain file name before any file opens or process starts. Both are security boundaries.
 
-Counts decode only as JSON integers. An absent, null, or non-integer count makes the reading unknown instead of zero. The journal writes `cost`, `requests.cost`, and `totalNanoAiu` as floats such as `1.0`, so they decode as JSON numbers, never as integers, and `1.0` reads 1. An amount that is absent, null, not a number, not finite, or negative reads unknown instead of zero.
+### The journal is written late
 
-Under a custom model provider (`isByok: true`) the runtime writes the journal in one piece when the turn ends and exits within milliseconds of SIGTERM, so a session killed while a request is in flight leaves no journal at all. After SIGKILL the journal can lack the records of completed requests too, and a request in flight at a kill leaves no record either, so a turn can end with no figure, its amount unknown and its spend unaccounted. The protocol cancels a turn without killing the process, so a cancelled turn settles a figure whenever its usage data is available.
+The runtime does not write the journal at once. A kill can leave the record of a completed request unwritten, or even the whole file absent.
 
-The practical rule: the "measured" flag distinguishes an unknown spend from a genuine zero. Assertions that ignore that distinction pass for the wrong reason.
+Under a custom model provider (`isByok: true`) the runtime writes the journal in one piece when the turn ends, and it exits within milliseconds of SIGTERM. A session killed while a request is in flight then leaves no journal at all. After SIGKILL the journal can also lack completed requests, and a request in flight at a kill leaves no record either way. Such a turn can end without a figure, its amount unknown.
+
+The protocol cancels a turn without killing the process, so a cancelled turn settles a figure whenever its usage data is available.
+
+In assertions, keep the "measured" flag apart from a zero. A test that ignores the difference passes for the wrong reason.
+
+### Premium requests and AI credits
+
+Each record also carries amounts, which the source declares per request in the units `premium requests` and `AI credits`. Neither is converted to the other or added to a token figure.
+
+- **Premium requests.** `data.usage.cost` is the multiplier applied to every call. So the premium requests of a record are `cost` when `data.usage.initiator` is `user`, 0 when it is `agent` or `sub-agent`, and unknown for any other or absent initiator. Summing every record's `cost` overshoots wherever an agent-initiated record exists.
+- **AI credits** are `data.usage.copilotUsage.totalNanoAiu` divided by 10^9, whatever the initiator.
+- **The journal writes these numbers as floats** such as `1.0`. Decode `cost`, `requests.cost`, and `totalNanoAiu` as JSON numbers, never as integers. An amount that is absent, null, not a number, not finite, or negative reads as unknown.
+
+Over the protocol, the two amounts travel only in the `assistant.usage` session event, which is ephemeral. Sortie takes no amount from it. The declaration also leaves `usage_update.cost` unread.
 
 ## Quota windows are pulled, not streamed
 
-Neither the runtime's output nor the session-state journal carries a quota figure. The runtime's quota snapshot event is ephemeral and never reaches the journal, so the reader asks for the quotas after a turn that reached the runtime has ended. A cancelled turn and a credential-verification session do not ask. A pull the runtime cannot answer ends the session's pulls; any other failure leaves the next turn to try again.
+The runtime's output and the journal carry no quota figure. `initialize` acknowledges no quota opt-in, `usage_update` has only `used` and `size`, and the connection answers `account.getQuota` with method-not-found. The runtime's quota snapshot event is ephemeral. So Sortie [asks at the end of a turn](agents/usage-windows.md#windows-that-sortie-asks-for), on two routes in one pull.
 
-There are two paths, tried in one pull. Both yield one reading per quota that is not unlimited. Test the unlimited flag, not the entitlement: the SDK documents `-1` for an unlimited entitlement, while a live answer for an unlimited quota carries `0`.
+Both routes yield one reading per quota that is not unlimited. Test the unlimited flag, not the entitlement: the SDK documents `-1` for an unlimited entitlement, while a live answer has `0`.
 
-The endpoint route is `GET https://api.github.com/copilot_internal/user` with `Authorization: token <T>`. `T` is the first non-empty of `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, `GITHUB_TOKEN`, read from the turn's environment. The fields read, trimmed:
+With `COPILOT_PROVIDER_BASE_URL` set in the runtime's environment, the turn spends no Copilot quota, and the pull ends before any request.
+
+### The endpoint route
+
+`GET https://api.github.com/copilot_internal/user` with `Authorization: token <T>`. `T` is the first of `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, and `GITHUB_TOKEN` that is not empty in the session's launch environment. The fields read, trimmed:
 
 ```json
 {
@@ -53,9 +123,17 @@ The endpoint route is `GET https://api.github.com/copilot_internal/user` with `A
 }
 ```
 
-`percent_remaining` is the share left, so the used share is its complement. `timestamp_utc` is when the snapshot was taken, and `quota_reset_date_utc` is the instant the quotas reset. The answer is fresh on every call. The sibling `quota_reset_date` is a bare date and is not read. A 401, 403, or 404 falls through to the headless route. Any other HTTP error is reported as its status code alone. The token goes in that one header and nowhere else, and the response body is never logged.
+- `percent_remaining` is the share left. `timestamp_utc` is when the snapshot was taken, and `quota_reset_date_utc` is the reset. The sibling `quota_reset_date` is a bare date and is not read.
+- The answer is fresh on every call.
+- A 401, 403, or 404 falls through to the headless route. Any other HTTP error is reported as its status code alone.
+- The token goes into that one header and nowhere else, and the response body is never logged.
+- The request leaves from Sortie's host, also for a remote session. A token that only the remote host sets is invisible there, so such a session reaches the quotas through the headless route.
 
-The headless route runs when no token variable is set, or when the endpoint refuses the token. It starts `copilot --headless --no-auto-update --stdio` on the runtime's host, locally or over the session's SSH launch, and speaks JSON-RPC with `Content-Length` framing on the standard streams. The exchange is `connect` first, with the parameters `@github/copilot-sdk` sends, then `account.getQuota` with `{}`, then stdin closes. The answer, trimmed:
+### The headless route
+
+It runs when no token variable is set, or when the endpoint refuses the token. It starts `copilot --headless --no-auto-update --stdio` on the runtime's host and speaks JSON-RPC with `Content-Length` framing. The command is the configured one cut after the `copilot` word: a launcher, environment assignments, and a path before the word stay, and `--acp` and every later word are dropped.
+
+The exchange is `connect`, with the parameters that `@github/copilot-sdk` sends, then `account.getQuota` with `{}`, then stdin closes. The answer, trimmed:
 
 ```json
 {
@@ -71,61 +149,73 @@ The headless route runs when no token variable is set, or when the endpoint refu
 }
 ```
 
-Two traps live in this answer. First, the runtime serves it from a cached copy of the endpoint's answer, kept in its user cache file outside `COPILOT_HOME`, with no network round trip. Authenticated headless runs did not refresh that cache, so the figure can trail the endpoint. Second, `resetDate` is the time the cached snapshot was taken, not a reset: it equals the cache's `timestamp_utc` and differs from the endpoint's `quota_reset_date_utc`. The reader reads it as the observation time and reports no reset on this route. An error answer, such as `Not authenticated`, means the runtime holds no GitHub sign-in of its own, and it ends the session's pulls.
+Traps in this answer:
 
-The Copilot declaration of `agent-client-protocol` runs this pull, reading the token variables from the session's launch environment. Its headless command is the configured command cut after the `copilot` word: `--acp` and every later word are dropped, a launcher, environment assignments, or a path before the word stay, and the headless arguments follow. The protocol's live channel carries no quota: `initialize` acknowledges no quota opt-in, a `usage_update` carries only `used` and `size`, and the ACP connection answers `account.getQuota` with method-not-found.
+- **It is cached.** The runtime serves a copy of the endpoint's answer from its user cache file outside `COPILOT_HOME`, without a network round trip. Authenticated headless runs did not refresh that cache, so the figure can trail the endpoint.
+- **`resetDate` is no reset.** It is the time of the cached snapshot and equals the cache's `timestamp_utc`. The reader takes it as the observation time and reports no reset on this route.
 
-A custom provider reports no quota. With `COPILOT_PROVIDER_BASE_URL` set in the runtime's environment the turn spends no Copilot quota, so the pull returns unsupported before any request on either route.
+An error answer, such as `Not authenticated`, means that the runtime has no GitHub sign-in of its own, and it ends the session's pulls.
 
-The endpoint request is made from Sortie's host, also for a remote session. A token that only the remote host sets is invisible there, so such a session reaches the quotas through the headless route on the remote host.
+## Usage-limit refusals
 
-## Failure modes worth recognizing
+A refused turn ends with `end_turn`. The only structured sign is a `session.error` event whose `data.errorType` is `quota` or `rate_limit`. Every HTTP 402 quota answer ends `quota`. Every HTTP 429 ends `rate_limit`, after the runtime's own retries of a short throttle.
 
-A launch whose process exits before the handshake, whether from a configuration file the CLI cannot parse or a rejected switch, fails the run before its first turn with the runtime's exit status and the tail of its standard error, which holds the diagnosis. Look there first when a run fails with no events at all.
+**The subscription.** The runtime sends session events only to a client that subscribed in `initialize`. Sortie subscribes to `session.error`, `assistant.usage`, and `session.compaction_complete`, and only when `agent.command` names the runtime. What a launch without it loses, and where the reset comes from, is in [Resets of each protocol runtime](orchestration/usage-limit-hold.md#resets-of-each-protocol-runtime).
 
-Two failures worth recognizing come from outside our code entirely, and both are worth checking before you go looking for a bug in the adapter. A resume that comes back with no conversation history, on a session whose journal is present on disk, points at the journal itself rather than at our resume logic: the journal is line-delimited JSON and a raw character sequence that breaks a line-oriented parse takes the whole history with it. And a subprocess that starts, prints nothing, and never exits has been seen under environment managers that wrap the shell and rearrange its file descriptors; there is nothing on our side to fix, and stall reconciliation is what ends such a turn. If either reproduces, confirm it against the current release before treating it as known.
+**The scope.** The refusal holds the configured model, because a premium-request quota leaves the included models serving, and some rate limits name one model.
 
-Session state accumulates under the user's home directory, outside the workspace, so removing a workspace does not reclaim it. The runtime offers no session delete on the protocol route, so the credential-verification conversation stays there too.
+**Other error types.** `context_limit` is a [token limit](#token-limits), and `query` can be one. An automatic switch to another model after a refusal (`eligibleForAutoSwitch`) was never captured. Any other `errorType`, and an event that names another session, leaves the turn's outcome as it is.
 
-A `session.error` event whose `data.errorType` is `quota` or `rate_limit` is a provider usage-limit refusal: every HTTP 402 quota answer ends `quota`, and every HTTP 429 answer ends `rate_limit` after the runtime's own retries of a short throttle. The runtime sends session events only to a client that subscribed in `initialize`. Sortie subscribes to `session.error`, `assistant.usage`, and `session.compaction_complete`, and only when `agent.command` names the runtime. The refused turn ends with `end_turn`, which without the event reads as a successful turn. The turn ends `usage_limit` and holds the configured model, because a premium-request quota leaves the included models serving and some rate limits name one model. A `quota` refusal waits for the latest reset among the exhausted quota windows of the turn-end pull; an exhausted window with no future reset leaves the refusal with no reset, retried on the exponential backoff. A `rate_limit` refusal has no window and retries on the exponential backoff. The refusal parser lives in `internal/agent/clientprotocol/usagesource`. An `errorType` of `context_limit` ends the turn `turn_token_limit`. `query` keeps the turn's outcome except in the over-window case that "Protocol-specific observations" describes, and any other `errorType` keeps it too. A refused run with no token figure counts toward `agent.max_sessions`, because no figure Sortie reads holds the runtime's compaction request, so the declaration does not set `ShowsRequests`, and the `Error:` text announcing the refusal marks the turn as reaching the model. A refusal followed by an automatic switch to another model (`eligibleForAutoSwitch`) has not been observed, so a turn that switches and finishes would read as refused. `docs/agent-client-protocol-adapter-notes.md` describes the subscription condition and the reset sources.
+**A refused run without a token figure counts** toward `agent.max_sessions`. No figure that Sortie reads holds the runtime's compaction request, so the declaration does not set `ShowsRequests`. The `Error:` text that announces the refusal also marks the turn as reaching the model.
 
-## Verifying a change
+## Token limits
 
-The route is covered by the Copilot fixtures of the `clientprotocol` gated suite: a scripted-model scenario, the usage-limit answer and the config-option answer under that suite's `testdata/`, run locally and over SSH. The suite skips cleanly without its gate, which the head of `internal/agent/clientprotocol/integration_test.go` documents. Traps:
+The runtime reports a token limit as agent text and ends the turn with `end_turn`. Sortie reads the session events, never the text. These cases end `turn_token_limit`, by the [common rules](agent-client-protocol-adapter-notes.md#turn-token-limits):
 
-- The working case needs a real credential: one of the token variables the CLI accepts, or an authenticated `gh`.
-- The scripted-model case uses the CLI's own-provider settings, with the offline switch turning off GitHub authentication, telemetry, and update traffic.
-- The scripted-model case isolates `HOME` and the XDG directories and puts the runtime home inside them, so a version-manager shim that reads `HOME` fails to start. Name the binary by an absolute path.
+| Ending | Recognized by |
+| --- | --- |
+| The runtime rejects the prompt before it sends it | A `session.error` with `errorType` `query` and no `statusCode`, while the newest `usage_update` of the turn has `used` above `size`. The newest compaction of the turn must not have failed for a cause other than `context_limit` |
+| The provider rejects the prompt after history was dropped | A `session.error` with `errorType` `context_limit` |
+| The answer stays cut at a length limit, such as a full window | An `assistant.usage` event with `finishReason` `length`, from an `initiator` other than `sub-agent`, and no later model request |
 
-## Entry points
+Sortie checks only whether a `statusCode` is present, not its value. A `query` error that has one was answered by a provider and is no token limit.
 
-One route drives this runtime: the generic `agent-client-protocol` kind running `copilot --acp`, which keeps one process open for the session. The runtime's usage and quota readers live in `internal/agent/clientprotocol/usagesource`. This page records how the route meets the generic adapter. The sample workflow for the route is `examples/WORKFLOW.agent-client-protocol.copilot.md`.
+**The condition on compaction** keeps a healthy session out. When the newest tool results alone do not fit and compaction fails on a 503, a 429, or a closed connection, the runtime sends the same over-window error. The same input completes once the provider is back. The newest compaction decides even when later requests succeeded, because the runtime skips compaction for a while after repeated failures. A failure that names no `failureReason` counts as another cause.
 
-`--acp` is the only protocol entry point. The route delivers session continuation, spend through the shared usage component, and Sortie's own tool server over HTTP.
+These endings stay unrecognized, and the turn ends completed:
 
-`--allow-all-tools` sets the posture. It approves every tool permission request, so removing it brings back asking for every tool, Sortie's and the runtime's own. No other switch is needed for a declared tool server to arrive; the trust section below explains why.
+- A provider rejection with no history to drop, or with a text that the runtime does not classify. It arrives as a `query` error with a `statusCode`, as any failed request does.
+- A prompt over the window while compaction fails in an outage. A healthy session ends the same way.
+- A case of the table on a launch without the subscription, or when the runtime drops the event.
 
-`--model <id>` pins the model, and it goes in `agent-client-protocol.args`. Without it the account default applies. Set `agent-client-protocol.model` to the same id. Where the session lists a select option of the `model` category, Sortie sets that option to the id each time a session opens, and an id the option does not offer fails the session start. Where the session lists none, Sortie logs one warning and the run uses the `--model` id. An id the account does not offer fails `session/new`.
+### A `usage_update` precedes every model request
 
-A stored login authenticates a run. Every grade on this page was measured under a stored login with no token variable passed to the runtime.
+Every model request sends a `usage_update` before its text. The declaration rests on that order and reads no message identifier. The order held on a custom provider and on the hosted one, for text and for tool calls.
+
+The runtime's own text can come before the first `usage_update`, so the rule reads model text and not any chunk. Two such lines were seen:
+
+- `Warning: No token count multiplier is known ...`, for a model id that the multiplier table of the CLI does not know, such as `scripted-model`. `claude-sonnet-4.5` is known and prints no notice.
+- `Info: Disabled tools: ...`, at the start of a credential-verification session on the hosted provider.
+
+The runtime's own chunks carry no message identifier and no metadata. Model text on the captured custom-provider route carries a `messageId`.
 
 ## Load-bearing capability observations
 
-No row blocks transport parity. Turn disposition and retry classification are usable on the protocol surface and a gap on the native stream, which reports no outcome for an endpoint failure, a cancellation, or a question for a person. Token accounting is a gap on the protocol surface only, and the native stream carries the figure, so the routes differ on that row.
+No row blocks transport parity. Turn disposition and retry classification are usable on the protocol surface. They are a gap on the native stream, which reports no outcome for an endpoint failure, a cancellation, or a question for a person.
 
-No prompt response in the capture carried a token figure, although Sortie reads one from the wire when it is present. Sortie took the figure from the runtime's own records, the session-state journal. The effective adapter returned a measured figure from that source, and the ceiling stop worked: a live run through Sortie's orchestrator stopped at the figure ("stopped at ... token(s), the issue entered the token budget hold") and dispatched nothing in the quiet window after it. The grade stays a gap because it describes the wire, the way the Gemini notes record theirs.
+**Token accounting** is a gap on the protocol surface only. No prompt response in the capture carried a token figure, although Sortie reads one from the wire when it is present, and the figure came from the journal. The ceiling stop worked: a live run through Sortie's orchestrator stopped at the figure and dispatched nothing in the quiet window after it. The grade stays a gap because it describes the wire.
 
-In the tracked capture the native stream's `session.usage_checkpoint` line carried the token figure the recognizer reads, per served model, under `accountingSnapshot`. Current releases send that line without `accountingSnapshot`: it holds the premium requests and AI credits of the session, and no token spend. The terminal event reports no token counts either, so the recognizer finds no figure there and the native token row stands only until the next live capture.
+The native token row stands only until the next live capture. In the tracked capture the line `session.usage_checkpoint` had the figure, per served model, under `accountingSnapshot`. Current releases send that line without the member. It then holds the premium requests and AI credits of the session and no token spend, and the terminal event reports no tokens either.
 
-Other gaps on the protocol route, each with an owner:
+**Refusals** are declared, not measured, as never produced on both surfaces. On the protocol surface a request that the model declines ends `end_turn` with the refusal as the model's prose. A refusal or a content filter that a local stand-in upstream answered ends the same way, with the stand-in's text and none of the runtime's own. On the native stream such a request ends with `exitCode` 0, and the terminal event has no member that a refusal could set.
 
-- The documentation site has no page for the protocol route of this runtime. The sample workflow points at the generic reference page.
+**`limit_reached`** is declared on the protocol surface as folded into a completed turn. The [recognition](#token-limits) described on this page is newer than that grade, which stands until the next live capture. On the native surface the prompt channel cannot carry a request big enough to induce it.
 
-The refusal cases, a turn ending in `runtime_refusal` and a retry classified as `non_retryable_refusal`, are declared, not measured, on both surfaces as never produced. On the protocol surface a request the model declines ends `end_turn` with the refusal as the model's prose, and so does a refusal or a content filter answered by a local stand-in upstream, after only the stand-in's own text; the runtime writes no text of its own. On the native stream a request the model declines ends the launch with `exitCode` 0, and the terminal event has no member a refusal could set. `limit_reached` is declared on the protocol surface as folded into a completed turn: an over-budget prompt, and a context-length error from a local stand-in endpoint, each arrive as `Error:` agent text followed by `end_turn`, and the runtime's journal records the over-budget rejection as a `session.error` whose `errorType` is `query`. On the native surface it was not induced, because the prompt channel cannot carry a request big enough. The protocol declaration, and the `limit_reached` lines under "Excluded capability cases", predate Sortie's token-limit recognition and stand until the next live capture.
+**An endpoint failure** is a declared outcome on the protocol surface and not inducible on the native one. A failure that can be retried passed on both: after one SIGKILL to its group, the launch reported transport loss.
 
-On the protocol surface, retry classification excludes the human-input case as not applicable. The consent request the asking-posture launch raised offered a refusing option, the client refused it inside the protocol, and the turn went on. That exclusion does not cover a question addressed to a person. The native stream has no terminal vocabulary for the human-input outcome, so the case is not inducible there.
+**Cancellation** passed on the protocol surface, where the turn ended as cancelled after its own context was cancelled.
 
-An endpoint failure is a declared outcome on the protocol surface and not inducible on the native one; the next section gives the frames. Cancellation passed on the protocol surface, where the turn ended in cancellation after its own context was cancelled. The native stream writes its terminal only at exit, so cancellation cannot be induced there. The retryable failure case passed on both surfaces: after one SIGKILL to its group, the launch reported transport loss. The `unknown_outcome` case has no deterministic inducer on either surface, so it carries no obligation.
+**Human input** is not applicable on the protocol surface only for a consent request, which the client refuses inside the protocol. That exclusion does not cover a question addressed to a person.
 
 - protocol turn_disposition: Observed: usable
 - protocol retry_classification: Observed: usable
@@ -138,88 +228,63 @@ An endpoint failure is a declared outcome on the protocol surface and not induci
 - native_stream_json token_ceiling: Observed: usable
 - native_stream_json session_continuation: Observed: usable
 
-A case that was induced and that the surface reported no outcome for keeps its obligation. It counts against that surface; it is not forgiven.
+What the grades mean is in [Runtime qualification](contributing/runtime-qualification.md#grades).
 
 ## Protocol-specific observations
 
-The handshake reports the agent's own name, `Copilot`, and its version, which the gated suite's identity rule reads. It advertises `mcpCapabilities.http`, and `sessionCapabilities` carries `close` and `list` but not `resume`.
+The handshake reports the name `Copilot` and a version. It advertises `mcpCapabilities.http`, and `sessionCapabilities` has `close` and `list` but neither `resume` nor `delete`. So the conversation of a credential check stays in the session store.
 
-Session continuation restores the session and its memory: the recall turn runs under the seed's own session identifier and returns what the seed asked it to remember. A successful load alone does not prove that; only the recall answer does.
+**Continuation** restores the session and its memory. The recall turn runs under the seed's session identifier and returns what the seed asked it to remember. A successful load alone does not prove that.
 
-Copilot loads a tool server declared in `session/new` only over HTTP. A stdio declaration is ignored: the model is not offered the tool, the turn completes, and nothing on the wire marks the failure, though the runtime's own log holds a warning. Sortie's own tool server arrives over HTTP, so only an operator's stdio server is affected. A tool call is titled `<server>-<tool>`, on this route and on the native one.
+**A refused permission request** fails the call with "The user rejected this tool call.", prints "Info: Operation cancelled by user", and ends the turn without a further model request. Under a posture that asks, a declared tool is therefore delivered and never called. Sortie grades that turn a success, because it ends `end_turn`. While the issue stays active, the continuation turn goes on in the same session with the refusal in the model's history.
 
-Without `--allow-all-tools`, a tool call raises `session/request_permission`. When Sortie answers `reject_once`, Copilot fails the call with "The user rejected this tool call.", prints "Info: Operation cancelled by user", and ends the turn without a follow-up model request. Nothing is left pending. So under a posture that asks, a declared tool is delivered and never called. Sortie grades that turn a success, because Copilot ends it with `end_turn`, and the continuation turn carries the work on in the same session with the refusal in the model's history.
+**A denied call** is different. Under `--allow-all-tools`, a shell call that `--deny-tool shell` matched failed with the code `denied`, no permission request arrived, and the turn went on.
 
-Under `--allow-all-tools`, a shell call that `--deny-tool shell` matched failed with the error code `denied`, no permission request arrived, and the turn went on.
+**No question to a person appeared**, with or without `--no-ask-user`. A prompt that told the model to ask the user drew no `elicitation/create` and no asking tool call, and the turn ended `end_turn`.
 
-No asking path appeared, with or without `--no-ask-user`. A prompt telling the model to ask the user drew no `elicitation/create` and no asking tool call, and the turn ended with `end_turn`.
+**Names of tool calls.** A call to a tool server is titled `<server>-<tool>`, on this route and on the native one. A skill is a `tool_call` of kind `other`, titled `Using skill: <name>`, whose raw input has the name in `skill`. No later update changes them. The declaration recognizes only the skill call, by that title prefix, and reads the name of the skill from `skill`. A call of kind `other` with any other title stays unnamed, one to a tool server included.
 
-`--reasoning-effort` with a level the runtime does not know exits with status 1 before the handshake and lists the accepted levels on standard error. `--model claude-haiku-4.5 --reasoning-effort high` completed the handshake and then failed `session/new` with error -32603, because that model does not support a reasoning level.
+### An endpoint failure looks like a completed turn
 
-An invalid `GITHUB_TOKEN` beside a stored login did not stop a run. The stored login authenticated it, and the sample workflow says the same.
+When the model endpoint answers HTTP 400, Copilot sends the error as agent text (`Error: 400 ...`) and ends the turn `end_turn`. The stop reason marks no failure. A subscribed client also receives a `session.error` of `errorType` `query` with a `statusCode`, which Sortie does not read as a token limit, so the turn ends completed.
 
-Copilot reports a skill as a `tool_call` of kind `other`, titled `Using skill: <name>`, with a raw input whose `skill` member holds the name. No later update changes the title, kind or input. The Copilot declaration names such a call from its title, so the run's skills record it, and a call of kind `other` with any other title stays unnamed.
-
-A refused, malformed or absent credential fails `session/new` with the error `-32000 "Authentication required"`, before any prompt. Sortie ends the run `credential_unverified`, which retries on the exponential backoff.
-
-A stdio server in a file passed with `--additional-mcp-config @<file>` carries its `timeout` member to the runtime, where it bounds tool discovery.
-
-In an untrusted workspace the runtime loaded `AGENTS.md`, `.github/copilot-instructions.md`, and the instructions in a directory `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` names, with and without `--no-custom-instructions`.
-
-No launch measured whether the `agent` option applies the profile's tools and model, what `--experimental` changes, or whether `--autopilot`, which is accepted and leaves the session mode at `agent`, continues a turn that stops early.
-
-An endpoint failure is folded into a completed turn. When the scripted model endpoint answers HTTP 400 after its script is exhausted, Copilot renders the error as agent text and ends the turn normally. The frames of the script-exhaustion run:
-
-- frame 6: `agent_message_chunk`, "Warning: No token count multiplier ..."
-- frame 7: `usage_update`
-- frames 8 and 9: `tool_call` and `tool_call_update`
-- frame 10: `usage_update`
-- frame 11: `agent_message_chunk`, "Error: 400 scripted model: request 2 ... arrived after the script was exhausted"
-- frame 12: `{"stopReason":"end_turn",...}`
-
-The stop reason marks no failure. A subscribed client also receives a failed request as a `session.error` event of `errorType` `query`. One that a provider answered carries a `statusCode`, which Sortie does not read as a token limit, so the turn ends completed. The profile declares the case for the protocol surface only, as an outcome folded into another case. Prompt mode differs: it exits with status 1, prints the error on stderr, and writes no result event. That is why the native surface carries the `output_channel_silent_on_failure` entry for the same case.
-
-An over-budget prompt ends with the same stop reason, and the runtime rejects the prompt itself, before any upstream request. The last frames of an oversize turn:
-
-- a `usage_update` whose `used` exceeds `size`
-- a `session.error` event with `errorType` `query` and no `statusCode`, sent to a subscribed client
-- `agent_message_chunk`, "Error: Request exceeds the model's prompt budget after reserving output (... tokens; limit ...). Reduce context or compact before continuing."
-- `{"stopReason":"end_turn",...}`
-
-Sortie reads the session events, not the text, and ends a turn `turn_token_limit`, which the scheduler does not retry, in these cases:
-
-- The runtime rejects the prompt before sending it. A `query` error carries no `statusCode` while the turn's newest `usage_update` reports `used` above `size`, and the turn's newest `session.compaction_complete` did not fail for a cause other than `context_limit`. A failure that names no `failureReason` counts as another cause.
-- The provider rejects the prompt after history was dropped, which arrives as `errorType` `context_limit`.
-- The answer stays cut at a length limit, such as a full window. An `assistant.usage` event carries `finishReason` `length` from an `initiator` other than `sub-agent`, and no later model request follows.
-
-A later `usage_update` voids a report, so a cut answer that the runtime continues ends by its own stop reason. A cancelled turn keeps its own handling, and a usage-limit refusal outranks a token limit. The runtime's `Error:` text after a report does not count as model output until the next `usage_update`, so a prompt rejected before any model request carries no unaccounted spend, and marks the turn earned earlier stay.
-
-These endings stay unrecognized, and the turn ends completed:
-
-- A provider rejection with no history to drop, or with a text the runtime does not classify. It arrives as a `query` error with a `statusCode`, as any failed request does.
-- A prompt over the window while compaction fails in an outage. A healthy session ends the same way when the newest tool results alone do not fit, and completes once the provider is back.
-
-Every model request sends a `usage_update` before its model text. The Copilot usage declaration rests on that order and reads no message identifier. The runtime's own text chunks carry no message identifier and no metadata, while model text on the captured bring-your-own-key route carries a `messageId`. It held on the bring-your-own-key route, in the frames above, where a `usage_update` (frame 7) comes ahead of the first tool call and another (frame 10) ahead of the next request. It held on the hosted provider too: a text-only request runs `usage_update` at frame 6 and the first model text at frame 7, and a tool-forcing request runs `usage_update` (6), `tool_call` (7), `tool_call_update` (9), a second `usage_update` (10), then the model's text (11).
-
-Runtime text of Copilot's own can precede the first `usage_update`, so the rule reads model text, not any chunk. Two such lines were seen. The notice "Warning: No token count multiplier is known ..." appears for a model id the multiplier table does not know, such as `scripted-model`. On the hosted provider, the credential verification session starts with `Info: Disabled tools: ...` at frame 6, then `usage_update` at frame 7, and the model's text at frame 8 (`"SORTIE_CRE"`). Neither line counts as the model being reached.
-
-The notice depends on the model id. `claude-sonnet-4.5` is known to the installed Copilot CLI and prints no notice; `scripted-model` does. The default-declaration row of the gated suite names the known id, so that its interrupt scenarios measure the default path and not a property only the Copilot declaration describes.
+An over-budget prompt ends the same way, but the runtime rejects it itself, before any upstream request. The last frames are a `usage_update` with `used` above `size`, the `query` error without a `statusCode`, the text `Error: Request exceeds the model's prompt budget after reserving output ...`, and `end_turn`.
 
 ## Native headless observations
 
-Prompt mode, `-p <prompt> --output-format json`, emits JSON Lines on stdout. The terminal is a `result` event that carries `exitCode` and `sessionId`. The recall turn of the profile resumes the seed's session with `--resume <session id>` and returns the phrase the seed asked it to remember. A recall prompt that asks for "the phrase from earlier" lets a small model answer with its own earlier reply, `STORED`, which reads as lost history; the profile asks which phrase it was told to remember.
+Prompt mode, `-p <prompt> --output-format json`, emits JSON Lines. The terminal is a `result` event with `exitCode` and `sessionId`. The recall turn of the profile resumes with `--resume <session id>` and returns the phrase of the seed.
 
-The CLI offers no single-document JSON output, so the profile declares the plain-JSON surface absent. The run corroborated the declaration.
+A recall prompt that asks for "the phrase from earlier" lets a small model answer with its own earlier reply, `STORED`, which reads as lost history. The profile asks which phrase it was told to remember.
 
-A refused model or an endpoint failure ends a `-p` launch with exit status 1 and an error on stderr, and no result event. The stream is silent on failure, so that case is not inducible on this surface. A request the model declines ends the launch with a `result` event whose `exitCode` is 0 and with empty standard error, unlike the exit status 1 of a refused model or an endpoint failure. The result event is written at exit, so cancellation is not inducible either.
+A refused model or an endpoint failure ends with exit status 1, an error on stderr, and no `result` event, so the stream is silent on failure. The `result` event is written only at exit, so a cancellation leaves none either. A request that the model declines ends with a `result` whose `exitCode` is 0 and with empty standard error.
+
+The CLI offers no single-document JSON output, so the profile declares the plain-JSON surface absent. The run corroborated that.
 
 ## Workspace trust and process boundary
 
 The containment boundary held under measurement: every launch ran inside the run-scoped root, no project settings applied, and every process-group member observed was the launched command or its descendant.
 
-A tool server declared in `session/new` needs no trust switch. It loaded over HTTP in a workspace the runtime did not trust, and the capture's tool-server row passed without one. There is no trust switch to add on this route: `--trust-folder` is a prompt-mode switch, and the CLI refuses it beside `--acp`.
+A tool server declared in `session/new` needs no trust switch. It loaded over HTTP in a workspace that the runtime did not trust. `--trust-folder` is a prompt-mode switch, and the CLI refuses it beside `--acp`.
 
 A workspace `.mcp.json` is a separate path. In prompt mode it loaded only with `--trust-folder`; without the switch the file was ignored.
+
+## Failure modes worth recognizing
+
+- **A run fails with no events at all.** The process exited before the handshake, for example on a configuration file it cannot parse or a rejected switch. The early-exit report has the exit status and the tail of standard error, which holds the diagnosis.
+- **A resume has no history although the journal is on disk.** Look at the journal, not at the resume logic. It is line-delimited JSON, and a raw character sequence that breaks a line-oriented parse takes the whole history with it.
+- **A process starts, prints nothing, and never exits.** This was seen under environment managers that wrap the shell and rearrange its file descriptors. Nothing on Sortie's side fixes it, and the stall timeout ends the turn.
+- **Session state collects** under the user's home directory, outside the workspace, so removing a workspace does not remove it.
+
+Confirm the second and the third against the current release before you treat either as known.
+
+## Verifying a change
+
+The Copilot fixtures of the gated `clientprotocol` suite cover this route, locally and over SSH: a scripted-model scenario, a usage-limit answer, and a config-option answer (`testdata/config_option/copilot_agent.json`, which sets the `agent` option to a workspace profile). The gate is in the [protocol notes](agent-client-protocol-adapter-notes.md#verifying-a-change). Traps:
+
+- The working case needs a real credential: one of the token variables that the CLI accepts, or an authenticated `gh`.
+- The scripted-model case uses the CLI's settings for an own provider. The offline switch turns off GitHub authentication, telemetry, and update traffic.
+- The scripted-model case isolates `HOME` and the XDG directories and puts the runtime home inside them, so a version-manager shim that reads `HOME` fails to start. Name the binary by an absolute path.
+- The `(default declaration)` row names `claude-sonnet-4.5`, because an unknown id makes the CLI print its multiplier notice as agent text. The interrupt scenarios would then measure a property that only the Copilot declaration describes.
 
 ## Excluded capability cases
 

@@ -1,131 +1,205 @@
 # Codex adapter notes
 
-Working notes for anyone changing Sortie's Codex adapter in `internal/agent/codex`.
+Working notes for whoever changes the `codex` kind in `internal/agent/codex`. The fact that explains most of the adapter: one `codex app-server` process lives for the whole session, and a turn is a request on one thread. So there is no exit code per turn, and the signals of a failure are in the channel.
 
-Last updated: 2026-10-30
+What every adapter must do is in the [adapter contract](agents/adapter-contract.md). The settings of the kind are in [agent-kind-settings.md](configuration/agent-kind-settings.md#codex).
 
 ## Where to get the volatile facts
 
-The binary describes its own protocol. `codex app-server generate-json-schema --out <dir>` writes the JSON Schema set for the wire protocol and `codex app-server generate-ts --out <dir>` writes the equivalent TypeScript declarations, both generated from the types the running binary uses. That makes them the version-exact answer to any wire-format question, and the first thing to consult before you believe a payload shape from anywhere else, this file included. They are easy to miss because top-level help marks their parent command experimental, and both require an output directory.
+The binary describes its own protocol. `codex app-server generate-json-schema --out <dir>` writes the JSON Schema of the wire protocol, and `codex app-server generate-ts --out <dir>` the TypeScript declarations. Both come from the types that the running binary uses, so consult them before you believe a payload shape from anywhere else, this file included. Top-level help marks their parent command as experimental, and both need an output directory.
 
-Two cautions about that schema, and both are durable.
+Cautions about that schema:
 
-The schema is authoritative for what the app-server *declares* and unreliable for what it *enforces*, and the two come apart field by field rather than surface by surface. One request rejects every value a field does not declare; another field is marked required and is not enforced at all. Read enforcement off a probe of the specific field you care about, never off the schema.
+- **It is reliable for what the app-server declares, not for what it enforces.** One request rejects every value that a field does not declare. Another field is marked required and is not enforced at all. Probe the field you care about.
+- **Two schemas cover this ground.** The vendor's published configuration schema describes the agent's own configuration file. The generated protocol schema describes what may travel on a request. Where they disagree, the surface that the value crosses governs, and Sortie's settings reach wire fields. The configuration type accepts aliases that the wire type does not. So a value that works in an operator's own file can be rejected when Sortie sends it.
 
-Two different schemas cover this ground and they govern different surfaces: the vendor's published configuration schema describes what an operator may write in the agent's own configuration file, while the protocol schema each release generates describes what may travel on a request. They agree almost everywhere. Where they disagree, the surface the value crosses governs, and this bites in practice because our pass-through configuration reaches wire fields and not the agent's configuration file. A value an operator has watched work in their own config file can be rejected outright when Sortie sends the same string on the wire, because the configuration type accepts aliases the wire type does not.
-
-One more before you probe anything: resolve what the name on the path actually is. A version manager puts a shell-script shim where the binary appears to be, so `file`, `strings`, and argument-parser probes describe the launcher rather than the agent, and both a clean exit and a failure may be the shim's rather than the binary's.
+Before you probe anything, resolve what the name on the path is. A version manager puts a shell shim there. `file`, `strings`, and argument probes then describe the launcher, and a clean exit or a failure can be the shim's.
 
 ## Shape of the integration
 
-This is the one adapter in the fleet that does not fork per turn. `StartSession` launches the app-server once, performs the initialization handshake, authenticates if the runtime has no credentials of its own, and starts or resumes a thread; every turn afterwards is a request on that one thread over JSON-RPC on stdio. The session's identity is the thread ID. The default command is two tokens, and only the first is resolved on the path.
+`StartSession` launches the app-server once, performs the handshake, authenticates if the runtime has no credentials of its own, and starts or resumes a thread. Every turn after that is a request on that thread, over JSON-RPC on stdio. The thread ID is the session ID. The default command has two words, and only the first is resolved on the path.
 
-Everything downstream follows from the process outliving the turn. There is no per-turn exit code to classify, so the shared decision's work rows are structurally unreachable for this adapter: it observes no per-turn process exit at all. The failure signal in its place is the channel itself: stdout closing before the turn reports completion, a read error on stdout, a failed write of the turn request. Teardown belongs to the session, not the turn, which is why the graceful-then-forced shutdown sequence lives in `StopSession` and not on the cancellation path.
+The process outlives the turn, and that has these consequences:
 
-The handshake requests the experimental capability, but the adapter registers no client-side tools on thread start. Sortie's tools reach the agent through the MCP tool server described below.
+- The failure signal is the channel itself: stdout closes before the turn reports completion, a read of stdout fails, or the turn request cannot be written.
+- Teardown belongs to the session. That is why the staged shutdown is in `StopSession` and not on the path of a cancellation.
 
-Resume is a soft path. When the app server answers `thread/resume` with an error response, or gives no answer within the read bound, the adapter starts a fresh thread rather than failing the session. That keeps a run alive at the cost of a real trap: a session that looks resumed may be a new thread with no history at all. The session reports that it carried no history, and the shared warning names the requested id and the verdict. A `thread/resume` that loses the app-server connection fails the start instead of starting a new thread.
+The handshake requests the experimental capability, but the adapter registers no client-side tools when it starts a thread. Sortie's tools reach the agent through the [tool server](#how-the-tool-server-reaches-this-adapter).
+
+**Resume is soft.** When the app-server answers `thread/resume` with an error, or gives no answer within the read bound, the adapter starts a new thread. The run stays alive, but a session that looks resumed can be a thread without any history. The session then reports that it carried none, and the shared warning names the requested ID and the verdict. A `thread/resume` that loses the connection fails the start instead.
 
 ## Turns, cancellation, and what an interrupt means
 
-A Sortie turn is one turn request and the events that follow it until the runtime reports completion. On cancellation the adapter writes a single best-effort interrupt straight to the runtime's stdin, deliberately not through the cancelled context, and then keeps reading only until the runtime's own completion arrives, stdout closes, or the read timeout elapses. Past that bound it returns cancelled rather than waiting forever for an acknowledgement that may never come. The runtime acknowledges no client response at all, which is why that bound exists and why it is also the backstop for every refusal described below.
+A turn is one request and the events after it, until the runtime reports completion. On cancellation, the adapter writes one best-effort interrupt straight to the runtime's stdin, deliberately not through the cancelled context. It then reads until the runtime's completion arrives, stdout closes, or the read timeout passes. After that it returns as cancelled.
 
-One distinction is deliberate and worth preserving. Any status the runtime reports in a `turn/completed` notification after *we* already cancelled the turn is reported as a cancellation, whatever word the runtime used. The same `interrupted` status when our context was still live stays a failure, because from the orchestrator's side an interruption nobody asked for must not release the claim in place of a retry.
+The runtime acknowledges no client response. That is why this bound exists, and it also backs every refusal described in the next section.
+
+Any status in a `turn/completed` that arrives after Sortie cancelled the turn is reported as a cancellation, whatever word the runtime used. The same `interrupted` status while the context was live stays a failure. An interruption that nobody asked for must lead to a retry and not release the claim.
 
 ## Approvals and requests only a person can answer
 
-The thread-level approval policy defaults to never-ask, and config validation refuses any other value: an unattended run has nobody to answer, so a policy that lets the agent stop and ask is rejected before the run starts rather than discovered at 3am.
+The approval policy of the thread defaults to never-ask, and validation [refuses any other value](configuration/agent-kind-settings.md#codex).
 
-Requests still arrive, and the shape of a refusal is dictated by the response schema of the specific request, not by our preference. Some responses can express a decline, and the agent proceeds by another route inside the same turn. Others declare no value that means no: their schema requires a grant object or an answer, so the only way to refuse is a JSON-RPC error, and those requests end the attempt as human-input-required because refusing them leaves the agent nothing to continue with. When you add a new recognized request, decide which of those two it is by reading its response schema, then let `agentcore.DecideHumanRequest` classify it. The adapter never constructs a posture itself.
+Requests still arrive, and the response schema of each request dictates how it can be refused:
 
-The error code and message used for the refusals that cannot be expressed as a result are pinned rather than derived. The schema enumerates no values for either, and the runtime acknowledges nothing, so an unaccepted code produces silence rather than an error. The bounded wait above is what keeps that silence from hanging a turn.
+- **The response can express a decline.** The agent goes on by another route in the same turn.
+- **The response has no value that means no**, because its schema requires a grant object or an answer. The only refusal is a JSON-RPC error. Such a request ends the turn as `turn_input_required`, because the agent has nothing to continue with.
 
-An orchestrator-initiated cancellation outranks any of this: a recognized request that arrives after the context is already done finalizes as cancelled, not as human input required.
+When you recognize a new request, read its response schema to decide which of the two it is, and let `agentcore.DecideHumanRequest` classify it. The adapter never constructs a posture itself.
+
+The code and message of an error refusal are pinned. The schema lists no values for either, and the runtime acknowledges nothing, so a code it does not accept produces silence and not an error. The bounded wait after a cancellation keeps that silence from hanging a turn.
+
+A cancellation outranks all of this: a request that arrives after the context is done finalizes as cancelled.
 
 ## The trusted-project trap
 
-On thread start the runtime may record the working directory as a trusted project in the user-level configuration, on its own, with no prompt on this surface (the interactive UI asks first; the app-server does not). It does that when the request carries a working directory, the path has no trust level yet, and the requested sandbox permits writing there, which is exactly the shape of a normal Sortie run.
+On thread start the runtime can record the working directory as a trusted project in the user's configuration. It does so without a prompt on this surface, while the interactive UI asks first. The conditions are that the request carries a working directory, the path has no trust level yet, and the requested sandbox permits writing there. That is the shape of a normal Sortie run.
 
-The decision then outlives everything you would expect to reset it. It is recorded once, against the resolved repository root or the working directory, and it persists in the user's own configuration rather than in the workspace, so deleting the workspace does not undo it. A path already marked trusted keeps loading that project's own configuration, and starting the MCP servers that configuration declares, on later runs whatever sandbox is requested, because the sandbox is consulted only when deciding whether to record trust for a path that has none yet. Since Sortie derives the workspace path from the issue identifier and reuses it, one earlier run arms every later run at that path.
+The record outlives what you would expect to reset it:
 
-Two consequences worth holding onto. Anything that arrives with the checkout under the agent's own configuration directory is live in the same run that grants the trust. And servers started from that layer run as children of the app-server and are not confined by the sandbox value we send: that value governs the commands the agent executes, not the transports it connects to.
+- It is recorded once, against the resolved repository root or the working directory. It is in the user's own configuration, so deleting the workspace does not undo it.
+- A trusted path loads that project's configuration on later runs, and starts the MCP servers it declares, whatever sandbox is requested. The sandbox is consulted only to decide whether to record trust.
+- Sortie derives the workspace path from the issue identifier and reuses it. So one earlier run arms every later run at that path.
+
+Two consequences matter most. What arrives with the checkout under the agent's configuration directory is live in the same run that grants the trust. And servers started from that layer are children of the app-server and not confined by the sandbox that Sortie sends, which governs the commands of the agent only.
+
+What an operator can do is in [Security](security.md#what-an-operator-can-do).
 
 ## How the tool server reaches this adapter
 
-`StartSession` parses the worker-generated MCP configuration and re-expresses each declared server as a `-c mcp_servers.<name>=<inline table>` override on the app-server command line, one override per server, so the operator's own `[mcp_servers]` entries in `config.toml` are kept, not replaced. On a local launch the runtime spawns the declared server itself, over stdio, which is the same sidecar every other kind uses; nothing changes about how the sidecar answers a tool call.
+`StartSession` parses the generated MCP configuration and expresses each server as one `-c mcp_servers.<name>=<inline table>` override on the command line of the app-server. The operator's own `[mcp_servers]` entries in `config.toml` are therefore kept. On a local launch the runtime starts Sortie's server itself, over stdio. The general rules are in [Tools](agents/tools.md#delivery-to-the-runtime).
 
-Every override also carries `default_tools_approval_mode="approve"`. The runtime asks for approval before calling a tool that declares no annotations, Sortie's own tools declare none, and under the never-ask thread policy that ask becomes a refusal handed back to the model: the call never reaches the server, and the turn still ends as a success. The key applies to every server the adapter renders, the operator's `mcp_config` servers included, which matches the blanket grant the Claude Code adapter launches with; an operator who declares a server for an unattended run has consented to its use. Entries in the operator's own `config.toml` are left as they are. A tool item that completes as `failed` or `declined` reaches the orchestrator as a tool error, so a refused call never reads as a successful one.
+### Approval in advance
 
-On an SSH launch the server stays on the orchestrator host and the runtime reaches it as an HTTP server through the launch's reverse forward. The overrides name Sortie's tool server by the forwarded address and each operator HTTP server by its URL, and they carry header values by the name of an environment variable Sortie sets, so no value reaches an argument list. Operator stdio servers are left out. The overrides depend on the forward's outcome, so they travel on the SSH session's standard input beside the carried variables rather than on the local `ssh` process's argument list. A refused or unconfirmed forward starts the app-server without Sortie's own override, and the session opens with the gap declared. The app-server connects to the tool server at `thread/start`, so `StartSession` waits for that first connection within `read_timeout_ms` and declares the gap when none arrives.
+Every override carries `default_tools_approval_mode="approve"`. The runtime asks before it calls a tool that declares no annotations, and Sortie's tools declare none. Under never-ask, that question becomes a refusal that only the model sees: the call never reaches the server, and the turn still ends as a success.
 
-Credentials travel by name, not by value. On a local launch, Sortie adds each stdio server's environment entries to the app-server's process environment and lists the names in the override's `env_vars`, so the runtime resolves them from the environment it hands the spawned server. A name stays a literal `env` value in the override when the app-server's environment already holds it with another value, or when stdio servers declare it with different values, because `env_vars` passes a variable only under its own name; Sortie then logs a warning naming the server and the variable, never the value. The runtime gives a spawned MCP server only a small fixed set of its own environment variables, so a passthrough name is both how a credential is delivered and how it stays off the command line that the local process table shows.
+Which servers get the key is in [`mcp_config`](configuration/agent-kind-settings.md#mcp_config). Sortie's own server gets it too. An operator who declares a server for an unattended run has consented to its use. Entries in the operator's `config.toml` stay as they are. A tool item that completes as `failed` or `declined` is reported as a tool error, so a refused call never reads as a successful one.
 
-An HTTP-transport entry (an operator's own `mcp_config`, never Sortie's own server) renders as `url` plus a header table that carries variable names rather than header values, on the same reasoning as the stdio branch: a value on the override would sit in the app-server's argument list. Every header value is carried by reference through a variable Sortie sets in the app-server's environment, named `SORTIE_MCP_HEADER_<k>` with `<k>` numbered from 1, and the server's table lists each header against its variable in `env_http_headers`. The value never reaches the command line, where every local user could read it. A bearer-token header has a second form on the runtime side. `codex mcp add --help` and `codex mcp get` on the installed binary give the exact keys.
+### Values travel by name
 
-The runtime reports a declared server's startup outcome on `mcpServer/startupStatus/updated`. A failure status is logged at warn, naming the server and the reported reason; it never fails the turn or the session, so a session that lost its tools this way still completes and the log is the only place that says so.
+- **Stdio servers, on a local launch.** Sortie adds their environment entries to the process environment of the app-server and lists the names in `env_vars`. The runtime gives a spawned server only a small fixed set of its own variables. So a name in `env_vars` both delivers a credential and keeps it off the command line, which the process table shows.
+- **When a name cannot be used.** `env_vars` passes a variable only under its own name, so an entry with a conflicting value stays a literal `env` value. The conditions and the warning, which never shows the value, are in [`mcp_config`](configuration/agent-kind-settings.md#mcp_config).
+- **HTTP servers of the operator.** The override holds `url` and, in `env_http_headers`, each header with the variable that carries its value, `SORTIE_MCP_HEADER_<k>`. A bearer header has a second form on the side of the runtime. `codex mcp add --help` and `codex mcp get` give the exact keys.
+
+### On an SSH launch
+
+The server stays on Sortie's host, and the runtime reaches it over HTTP through the reverse forward. The overrides depend on the outcome of the forward, so they travel on the standard input of the SSH session, beside the carried variables, and not in the arguments of the local `ssh` process. A refused or unconfirmed forward starts the app-server without Sortie's override.
+
+The app-server connects to the tool server at `thread/start`. `StartSession` waits for that first connection within `agent.read_timeout_ms`. What a missing connection means is in [A session without Sortie's tools](agents/tools.md#a-session-without-sorties-tools).
+
+### A server that does not start
+
+The runtime reports the startup of each declared server on `mcpServer/startupStatus/updated`. A failure logs the warning `MCP server failed to start` with the server and the reason. It never fails the turn or the session, so the log is the only place that says the tools are gone.
 
 ## Usage accounting
 
-Usage does not ride on the turn's completion payload; it arrives on its own notification, and if you go looking for a usage member on the completion event you will not find one.
+The sources of this kind, and how a turn settles, are in [usage-accounting.md](agents/usage-accounting.md). The registered kind converts nothing itself: it feeds `usage.Ledger` from the notification `thread/tokenUsage/updated`, its live source, and from the thread's rollout file, its records source. The completion event of a turn carries no usage.
 
-The registered kind converts nothing itself. It feeds `usage.Ledger` from two sources it declares: the app-server's `thread/tokenUsage/updated` notifications are the live source, and the thread's rollout file is the records source. `incremental` arrival and `per_model` attribution derive from those declarations. The ledger converts, discards repeats, takes the resume replay as the run's starting point, and decides whether a turn's figure is complete; the adapter parses and declares.
+### The live notification
 
-The live source is declared `SpendSessionCumulative` with `ReplayLastFigure`. The notification carries two breakdowns. `tokenUsage.total` is cumulative over the thread, every turn and every run that resumed it included, so the total the thread held when the run started is not the run's spend. `tokenUsage.last` is the request's own counts and is read only as the `Own` part of a reading. The mapping reads `inputTokens`, `outputTokens`, `cachedInputTokens`, and `cacheWriteInputTokens` and nothing else: `inputTokens` already holds both cache classes, and `reasoningOutputTokens` and `totalTokens` are not read because output already holds reasoning. The served model is the one the thread operation's response reported, replaced by each non-empty `model/rerouted` `toModel`, and it is stamped on every reading.
+It carries two breakdowns. `tokenUsage.total` is cumulative over the thread, with every turn and every run that resumed it. So the total at the start of the run is not the run's spend. `tokenUsage.last` is the request's own counts.
 
-The notification names a turn, and the adapter discards none by turn id; every reading reaches the ledger and the ledger attributes it. A notification follows each completed request once that request's tool calls have drained. A request whose process dies before then never gets one, and no later total includes it. The ledger counts a reading of the turn that adds input or output over the turn's provisional counts as a new request, so a total repeated unchanged adds nothing and raises no event; each new request raises one `token_usage` event. A `turn/start` result that names no turn id leaves the turn with no in-turn reading, and it settles from the records.
+- The mapping reads `inputTokens`, `outputTokens`, `cachedInputTokens`, and `cacheWriteInputTokens`. `inputTokens` already holds both cache classes. `reasoningOutputTokens` and `totalTokens` are not read, because output already holds reasoning.
+- The notification names a turn, and the adapter discards none by that ID. The ledger attributes each reading.
+- It follows each completed request once the tool calls of that request have drained. A request whose process dies before that never gets one, and no later total includes it.
+- A reading that adds input or output to the turn's provisional counts is a new request and raises one `token_usage` event. A repeated total adds nothing and raises none. Settlement raises none either, and the terminal event carries the figure.
+- A `turn/start` result without a turn ID leaves the turn with no live reading, and it settles from the records.
 
-After the `thread/resume` response and before any `turn/start`, the app-server sends the last total the rollout file persisted once, under the previous run's last turn id. It counts nothing: the ledger holds it as the history position, and the run's spend is every later total less it. When the replay never arrives, the ledger re-derives the position from the turn's first reading less its `last`. When that position is non-zero it is an estimate that could hide history inside the turn, so the turn settles incomplete and estimated, and its figure is a lower bound. A new thread starts from zero.
+**Keep the count members pointers**, and the `tokenUsage` object too. A payload without a usage object emits nothing and leaves the "measured" flag alone. An absent or null count makes the reading unknown. With value types, the difference between "we do not know" and "it cost nothing" is lost without a trace.
 
-The settling message is `turn/completed`. Status `interrupted` is a cancelled reply. Status `failed` is a reply and settles like `completed`. Params that do not decode, or carry no status, count as no `turn/completed`, as do stdout closing, a malformed line, and the cancel deadline. Such a turn settles from the records when it reached the model.
+### The replay after a resume
 
-The rollout file lives on the host that ran the runtime, at `$CODEX_HOME/sessions/<YYYY>/<MM>/<DD>/rollout-<local date and time>-<thread id>.jsonl`, with `CODEX_HOME` defaulting to `~/.codex`. The date and time come from that host's local clock when the thread was created, so the name cannot be derived from the thread id. `thread/start` and `thread/resume` each report the absolute path as `result.thread.path`; the schema marks it unstable and allows null. The adapter uses only the part of it under the home: the last four elements, when a `sessions` element stands fifth from the end. The home resolves where the runtime resolves it, from the session's own environment, so a reported path cannot lead a read outside the home. Any other path, and a null one, leaves the records source unavailable and logs `rollout path unrecognized` at debug. The reader never lists a directory and never globs.
+After the `thread/resume` response and before any `turn/start`, the app-server sends the last total that the rollout file holds, once, under the last turn ID of the previous run. The ledger takes it as the starting point, and it counts nothing.
 
-Two line types are read. A `token_usage_record` line is one model request: `payload.response_id` is its identity, and `payload.usage` holds `input_tokens`, `output_tokens`, `cached_input_tokens`, and `cache_write_input_tokens`, with the same cache placement as the live source. A `turn_context` line sets the served model, which every later record takes through its `payload.model`. Every other line type is skipped without decoding its payload, `event_msg` lines of type `token_count` included: they mirror the live notification, and reading both would count each request twice. A rollout capture of a turn the runtime rerouted mid-turn does not exist, so whether a reroute writes a new `turn_context` line is unverified; a records-settled turn names the latest one.
+When the replay never arrives, the ledger derives the starting point from the turn's first reading less its `last`. If that is not zero, it is an estimate that could hide history inside the turn, so the turn's figure is a lower bound. A new thread starts from zero.
 
-A line that does not decode, and a record whose payload does not decode, names no `response_id`, or lacks a count, is an unknown reading under the line identity `<file name>:<ordinal>`, the ordinal counting from 1 over every delivered line. At the boundary read such a line, for example one a kill cut short mid-append, is history. Written during the run, it stops counting, and the turn is inexact.
+### What settles a turn
 
-The runtime writes a record when the response completes, before its tool calls run. A killed process therefore keeps every request that completed, including one killed during its tool calls, which the live stream never reports. A resume appends to the same file and writes no token record, so the lines present before the run are history, excluded by identity at the boundary.
+The settling message is `turn/completed`. `interrupted` is a cancelled reply. `failed` is a reply and settles like `completed`. These count as no `turn/completed`: parameters that do not decode or carry no status, a closed stdout, a malformed line, and the deadline after a cancellation. Such a turn settles from the records when it reached the model.
 
-The file is read at `StartSession` of a resumed thread, to fix the boundary, and at the end of a turn the live stream left unsettled: one that was interrupted, ended without `turn/completed`, or has no in-turn reading, and one whose boundary is still unknown. A completed turn with a known boundary reads nothing. Every read goes through the shared remote read: a local session opens the file under the resolved home, and a remote session runs one process over its own SSH launch, where the remote shell resolves `CODEX_HOME`. Each read is bounded by the agent read timeout and capped at 64 MiB for the file and 10 MiB for a line, runs under a context that outlives the turn's cancellation, and is never retried. A missing file fails the read, because a resumed thread has its file and a new thread's file holds every request that completed. A failed read leaves the turn as if the records held nothing: the live delta stands as a lower bound when the turn has one, and otherwise the turn has no figure while the provisional counts already reported stay in the snapshot. A failed read logs `rollout read failed` at debug, except a missing file at a turn-end read. A missing file at the boundary read is the visible sign of a home the runtime resolves differently from the session's environment, for example an agent command of `env CODEX_HOME=/x codex app-server`, under which every read of the session misses.
+### Where the rollout file is
 
-The figure that leaves the adapter is run-cumulative and monotone. `agentcore.RunUsage` holds the snapshot: each in-turn request sets the turn's provisional contribution, and the settlement replaces it with the run figure. Settlement emits no event, because the orchestrator counts every `token_usage` event as an API request; the terminal event carries the snapshot.
+It is on the host that ran the runtime, at `$CODEX_HOME/sessions/<YYYY>/<MM>/<DD>/rollout-<local date and time>-<thread id>.jsonl`. `CODEX_HOME` defaults to `~/.codex`. The date and time come from that host's local clock at the creation of the thread, so the name cannot be derived from the thread ID.
 
-Every count member of both breakdowns is a pointer, and so is the `tokenUsage` object itself. A payload that carries no usage object at all emits nothing and leaves the measurement flag alone, and a count that is absent or null makes the reading unknown instead of zero, so a turn whose last in-turn reading lacks a count has no live figure and settles from the records. Flatten any of these to a value type and the difference between "we do not know" and "it cost nothing" dies silently.
+`thread/start` and `thread/resume` report the absolute path as `result.thread.path`. The schema marks it as unstable and allows null. The adapter uses only the part under the home: the last four elements, when a `sessions` element stands fifth from the end. It resolves the home from the session's own environment, where the runtime does, and over SSH the remote shell resolves it. So a reported path cannot lead a read outside the home.
+
+Any other path, and a null one, leaves the records unavailable and logs `rollout path unrecognized` at debug level. The reader never lists a directory and never globs.
+
+### Lines of the rollout file
+
+| Line type | Read |
+| --- | --- |
+| `token_usage_record` | One model request. `payload.response_id` is its identity. `payload.usage` holds `input_tokens`, `output_tokens`, `cached_input_tokens`, and `cache_write_input_tokens`, with cache inside input. |
+| `turn_context` | `payload.model` is the served model of every later record. |
+| Any other | Skipped without decoding its payload. |
+
+- **Do not read `event_msg` lines of type `token_count`.** They mirror the live notification, and reading both would count each request twice.
+- **A line that does not decode**, and a record whose payload does not decode, has no `response_id`, or lacks a count, is an unknown reading, identified by `<file name>:<ordinal>`. The ordinal counts from 1 over every delivered line. At the first read of a resumed thread such a line is history, for example one that a kill cut short. Written during the run, it stops the counting, and the turn is inexact.
+- **The runtime writes a record when the response completes**, before its tool calls run. So a killed process keeps every request that completed, also one killed during its tool calls, which the live stream never reports.
+- **A resume appends** to the same file and writes no token record, so the lines from before the run are history.
+
+### When the rollout file is read
+
+It is read at the start of a resumed thread. It is read at the end of a turn only in these cases: the turn was interrupted, ended without `turn/completed`, or has no live reading, or its starting point is unknown.
+
+Each read has the [general limits](agents/usage-accounting.md#how-a-turn-settles), runs under a context that outlives the cancellation of the turn, and is never retried. After a failed read, the live figure stands as a lower bound. Without one, the turn has no figure, and the provisional counts already reported stay.
+
+A missing file fails the read, because a resumed thread has its file, and the file of a new thread holds every completed request. A failed read logs `rollout read failed` at debug level, except for a missing file at the end of a turn.
+
+**A missing file at the start of a resumed thread** is the visible sign of a home that the runtime resolves differently from the session's environment. An agent command of `env CODEX_HOME=/x codex app-server` does this, and every read of the session then misses.
 
 ## Model reporting
 
-The effective model rides on the response of whichever thread operation opens the session: `thread/start`'s `result.model`, a sibling of the `thread` object rather than a member of it, or `thread/resume`'s `result.model` on the same shape. Both are session-scoped, read once and stored rather than re-read per turn: the passthrough model sent on `thread/start` and `turn/start` requests is never read back as the effective one, so the stored value is the runtime's own report, not a mirror of what Sortie asked for.
+The effective model is `result.model` in the response of `thread/start` or `thread/resume`, a sibling of the `thread` object and not a member of it. It is read once per session and stored. So it is the runtime's own report and not a mirror of the model that Sortie sent.
 
-A live turn can later be rerouted to a different model. `model/rerouted`'s `toModel` replaces the stored model when it is non-empty; an empty `toModel` leaves the stored model unchanged, and either way a notification event still fires so stall detection keeps seeing activity.
+`model/rerouted` can change it during a turn: a `toModel` that is not empty replaces the stored model, and an empty one changes nothing. A notification event fires either way, so that stall detection sees activity. Each usage reading is stamped with the stored model. In a turn that settles from the records, the latest `turn_context` line names it.
 
-`thread/start` and `thread/resume` also report the thread's rollout file as `result.thread.path`, a member of the `thread` object, which the adapter reads for usage accounting.
-
-The `thread/start` and `thread/resume` shapes were captured from a real binary. `testdata/thread_start_response.jsonl` is the `thread/start` capture with the machine-specific `result` members removed; the `thread` object is untouched. The `testdata/rollout/*_appserver.jsonl` captures hold the app-server stream of new, resumed, interrupted, and killed threads, and the rollout captures beside them hold the files those threads wrote. Only the `model/rerouted` shape stays derived from the generated schema, because it cannot be provoked on demand, so `testdata/model_rerouted.jsonl` is derived, not captured. Treat that shape as unverified.
+**The shape of `model/rerouted` is unverified.** It cannot be provoked on demand, so `testdata/model_rerouted.jsonl` is derived from the generated schema. Whether a reroute writes a new `turn_context` line is unknown too. The other thread and rollout fixtures are captures of a real binary.
 
 ## Failure modes worth recognizing
 
-Stdout closing before a turn completes is reported as a port failure, and it is the most common way a broken session presents: the handshake succeeded, a turn started, and then nothing.
+- **Stdout closes before a turn completes.** This is the most common way a broken session presents: the handshake succeeded, a turn started, and then nothing. It is reported as `port_exit`.
+- **A turn dies on a read error after a large diff or tool output.** Suspect the cap on a line first. It is [Sortie's own](agents/process-lifecycle.md#reading-and-writing-the-agents-streams), not a limit of the server, and a larger notification fails the read.
+- **A handshake or authentication failure** tears the process down before any session exists, so it never presents as a turn failure.
 
-The stdio reader caps a single line, and that cap is ours rather than a documented server limit. A single very large notification would fail the read rather than being split. If a turn dies mid-way on a read error after a large diff or tool output, suspect the cap first.
+## Usage limits
 
-A usage limit ends a turn with a failed `turn/completed` whose `error.codexErrorInfo` is `usageLimitExceeded`, preceded by a standalone `error` notification that carries the same info. The adapter maps that name to `usage_limit` and takes the reset instant from the `account/rateLimits/updated` notifications that arrive before the failure. Each carries `params.rateLimits` with a `limitId` and `primary` and `secondary` windows holding `usedPercent` and `resetsAt` in Unix seconds. Every window of every notification is a usage window: `windowDurationMins` is its length, `limitName` its scope, and `usedPercent` its share in percent. The usage component merges the windows of every notification of the session, and a null window keeps the held one. A window names its model in `limitName`, except on the `codex` bucket and where `limitName` is null or the `limitId` itself. On the failure the reset is the latest future `resetsAt` among windows at `usedPercent` 100 or more that name no model or the configured model, and every window counts when no model is configured. A window at 100 with no `resetsAt`, or with a `resetsAt` already past when it was reported, leaves no instant, and a window whose `resetsAt` passed after it was reported no longer counts. The hold is never model-only. The refused turn reports no token usage. A refused run with no token figure counts toward `agent.max_sessions`. The adapter does not set `ShowsRequests`, because the remote compaction that the OpenAI provider can use was never run, so it is not known to leave a sign in the turn. The error message ("try again at 3:45 PM") is the app-server host's local time with no zone and is never parsed. The same name also covers account states that never reset on their own, which carry no usable instant and take the ordinary backoff.
+A usage limit ends the turn with a failed `turn/completed` whose `error.codexErrorInfo` is `usageLimitExceeded`. A standalone `error` notification with the same info comes before it. The adapter maps the name to `usage_limit`. What follows is in [usage-limit-hold.md](orchestration/usage-limit-hold.md).
 
-A context window exceeded ends a turn the same way with `error.codexErrorInfo` `contextWindowExceeded`. The adapter maps that name to `turn_token_limit`, which the scheduler does not retry, because Sortie cannot know whether the next run fits, and no usage window resets it.
+**The reset** comes from the `account/rateLimits/updated` notifications that arrive before the failure. Each has `params.rateLimits` with a `limitId` and the windows `primary` and `secondary`, which hold `usedPercent` and `resetsAt` in Unix seconds.
 
-On a full window Codex overwrites its token counter with a marker (`inputTokens` 0, `outputTokens` 0, `totalTokens` equal to the window). The marker is not output, so by itself it does not show the turn reaching the model, and a prompt refused at the full window carries no unaccounted spend. Messages, reasoning, and tool items still mark the turn.
+- The reset is the latest future `resetsAt` among the windows at `usedPercent` 100 or more that name no model or the configured model. Without a configured model, every window counts.
+- A window at 100 without `resetsAt`, or with one that had already passed when it was reported, leaves no reset.
+- A window whose `resetsAt` passed after it was reported no longer counts.
+- Never parse the error message ("try again at 3:45 PM"). It is the local time of the app-server's host, without a zone.
 
-Two endings stay unrecognized and end `turn_failed`. A cut answer arrives as `codexErrorInfo` `other`, which unrelated failures also carry, so it is retried. A prompt above 1,048,576 characters is rejected before the model reads it.
+The hold never covers only a model. `usageLimitExceeded` also covers account states that never reset by themselves. They carry no usable reset and take the ordinary backoff.
 
-A handshake or authentication failure tears the subprocess down and returns before any session exists, so those never present as turn failures.
+**A refused run without a token figure counts** toward `agent.max_sessions`. The refused turn reports no usage. The adapter does not set `ShowsRequests`, because the remote compaction that the OpenAI provider can use was never run, so it is not known to leave a sign in the turn.
+
+### Usage windows
+
+Every window of every notification is a [usage window](agents/usage-windows.md): `windowDurationMins` is its length, `limitName` its scope, and `usedPercent` its share in percent. The usage component merges the windows of all notifications of the session, and a null window keeps the held one. `limitName` names the model of a window, except on the `codex` bucket, and except where it is null or equals the `limitId`.
+
+## Token limits
+
+A full context window ends a turn with `error.codexErrorInfo` `contextWindowExceeded`, which the adapter maps to [`turn_token_limit`](agents/adapter-contract.md#token-limit-of-the-model).
+
+On a full window Codex overwrites its token counter with a marker: `inputTokens` 0, `outputTokens` 0, and `totalTokens` equal to the window. The marker does not show that the turn reached the model. A prompt refused at the full window therefore has no unaccounted spend. Messages, reasoning, and tool items still mark the turn.
+
+These endings stay unrecognized and end `turn_failed`:
+
+- A cut answer arrives as `codexErrorInfo` `other`, which unrelated failures also carry, so it is retried.
+- A prompt above 1,048,576 characters is rejected before the model reads it.
 
 ## Verifying a change
 
-Unit tests are thorough about the protocol on purpose, because there is no cheap way to re-derive it. The live tests in `integration_test.go` are gated on `SORTIE_CODEX_TEST=1` and skip cleanly without it. The other `SORTIE_CODEX_*` variables they read are described in that file. Traps:
+Unit tests cover the protocol thoroughly on purpose, because there is no cheap way to derive it again. The live tests in `integration_test.go` are gated on `SORTIE_CODEX_TEST=1`. The other `SORTIE_CODEX_*` variables are described in that file. Traps:
 
 - The scripted-model case runs the kill, cancellation, and continuation scenarios, locally and in the SSH lab. A killed turn settles from the rollout file, which the case finds under the isolated `CODEX_HOME`.
-- The runtime ignores the `OPENAI_BASE_URL` variable, and a project-local config file ignores provider keys. The scripted-model case points the runtime at its loopback endpoint with `-c` overrides that define a custom provider.
+- The runtime ignores the variable `OPENAI_BASE_URL`, and a project-local config file ignores provider keys. The scripted-model case points the runtime at its loopback endpoint with `-c` overrides that define a custom provider.
 - The scripted-model case sets `CODEX_HOME` inside an isolated `HOME`, which also confines the automatic trusted-project record. A version-manager shim that reads `HOME` then fails to start, so name the binary by an absolute path.
-- The Linux sandbox needs user namespaces. The nightly runner enables them as [the official action](https://github.com/openai/codex-action/blob/main/action.yml) does, and runs `codex sandbox -- /usr/bin/true` first, so a broken setup fails as a setup error.
+- The Linux sandbox needs user namespaces. The nightly runner enables them as [the official action](https://github.com/openai/codex-action/blob/main/action.yml) does, and runs `codex sandbox -- /usr/bin/true` first, so that a broken setup fails as a setup error.
 - On a hosted runner the workspace sandbox cannot bring up loopback, so every command fails before it runs. The scripted turn case therefore runs under `dangerFullAccess`.
-- Under `dangerFullAccess` the runtime calls an MCP tool without asking for approval, so that sandbox cannot prove the adapter's approval grant. The tool-server case runs under `workspaceWrite` with the `never` approval policy, where the call reaches the server only if the grant works.
+- Under `dangerFullAccess` the runtime calls an MCP tool without asking, so that sandbox cannot prove the approval grant. The tool-server case runs under `workspaceWrite` with the policy `never`, where the call reaches the server only if the grant works.
 - A catalog model reaches MCP tools through tool search or a code-mode cell. The scripted case uses an unknown model slug, which turns both off, so the tools appear directly in the request. All routes end as the same `mcpToolCall` item under the same grant.

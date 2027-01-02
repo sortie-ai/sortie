@@ -135,11 +135,11 @@ var commonValues = []contractValue{
 }
 
 var runValue = object("run", "The run that produced the event",
-	str("session_id", "sess-1", "The session identifier, empty until one is accepted").empty(),
+	str("session_id", "sess-1", "The session identifier, empty until one is accepted and on an event no dispatch produced").empty(),
 	str("dispatch_id", "disp-1", "The dispatch identifier, empty on an event no dispatch produced").empty(),
-	count("attempt", "The retry or continuation attempt, 0 on the first run"),
-	flag("has_attempt", "Whether the notification carries an attempt"),
-	str("agent", "claude-code", "The dispatch-frozen agent kind, empty when none is resolved").empty(),
+	count("attempt", "The retry or continuation attempt, 0 on the first run and on an event no dispatch produced"),
+	flag("has_attempt", "Whether the notification carries an attempt, false on the first run and on an event no dispatch produced"),
+	str("agent", "claude-code", "The dispatch-frozen agent kind, empty when none is resolved and on an event no dispatch produced").empty(),
 	str("source", "sortie-host", "The Sortie instance, the host name by default, empty when the host name is unknown").empty(),
 	str("sent_at", "2026-06-10T14:03:05Z", "The send time"),
 	str("chain_id", "chain-1", "The stage chain identifier, empty except on a stage event").empty(),
@@ -148,22 +148,33 @@ var runValue = object("run", "The run that produced the event",
 var (
 	vElapsed       = seconds("elapsed_seconds", 3723, "Run time")
 	vTurns         = count("turns", "Turns taken")
-	vRetry         = flag("retry_scheduled", "The issue is re-queued")
-	vRef           = str("ref", "9f2c1ab", "The commit under test")
+	vFixTurns      = count("turns", "Continuation turns run")
+	vRef           = refValue("The commit under test")
 	vPR            = count("pr_number", "The pull request")
 	vOwner         = str("owner", "acme", "The repository owner")
 	vRepo          = str("repo", "widgets", "The repository name")
 	vTargetState   = str("target_state", "Done", "The tracker state the transition targeted")
 	vStageFrom     = str("from_stage", "todo", "The source stage rule")
 	vStageTo       = str("to_stage", "review", "The target stage rule")
-	vStageReason   = closedStr("stage_reason", "Why the issue was not advanced, empty on an advanced stage", "failed", "ceiling").empty()
 	vHopCount      = count("hop_count", "The hop count")
 	vAgentTextBody = str("agent_text", "Waiting for a decision on the schema.", "The agent's statement, masked of registered secrets, empty when the agent gave none").empty()
 )
 
-func ciFailureValues() []contractValue {
+func refValue(doc string) contractValue {
+	return str("ref", "9f2c1ab", doc)
+}
+
+func retryScheduled(doc string) contractValue {
+	return flag("retry_scheduled", doc)
+}
+
+func stageReason(doc string) contractValue {
+	return closedStr("stage_reason", doc, "failed", "ceiling").empty()
+}
+
+func ciFailureValues(ref contractValue) []contractValue {
 	return []contractValue{
-		vRef,
+		ref,
 		count("attempts", "CI-fix continuations run"),
 		count("failing_count", "Failing checks"),
 		flag("has_failing_checks", "failing_count is above zero"),
@@ -179,31 +190,33 @@ func ciFailureValues() []contractValue {
 
 var contractEvents = []contractEvent{
 	{event: domain.EventTypeSessionStarted},
-	{event: domain.EventSessionCompleted, values: []contractValue{vElapsed, vTurns, vRetry}},
+	{event: domain.EventSessionCompleted, values: []contractValue{
+		vElapsed, vTurns, retryScheduled("The issue is re-queued"),
+	}},
 	{event: domain.EventSessionStopped, values: []contractValue{
 		vElapsed, vTurns,
 		closedStr("stop_reason", "The soft stop the agent signaled", "blocked", "needs-human-review", "no-change-needed"),
 		vAgentTextBody,
 	}},
 	{event: domain.EventSessionFailed, values: []contractValue{
-		vElapsed, vRetry,
+		vElapsed, retryScheduled("A retry is scheduled"),
 		count("next_attempt", "The scheduled attempt, 0 when no retry is scheduled"),
 	}},
 	{event: domain.EventEscalationCIFailure, cases: []contractCase{
-		{name: "exhausted", values: ciFailureValues()},
+		{name: "exhausted", values: ciFailureValues(vRef)},
 		{name: "triage", values: []contractValue{vRef}},
-		{name: "handoff", values: append(ciFailureValues(),
+		{name: "handoff", values: append(ciFailureValues(refValue("The commit under test, or the branch when no commit is known")),
 			closedStr("reason", "Why the handoff needs a person",
 				"limit_reached", "fixes_used_up", "fix_refused", "triage", "merge_conflict", "checks_unreadable",
 				"other_app_failed", "commit_missing", "pull_request_closed", domain.HandoffReasonWriteRefused),
 		)},
 	}},
 	{event: domain.EventEscalationReviewComments, cases: []contractCase{
-		{name: "exhausted", values: []contractValue{vPR, str("branch", "feature/login", "The pull request branch"), vTurns}},
+		{name: "exhausted", values: []contractValue{vPR, str("branch", "feature/login", "The pull request branch"), vFixTurns}},
 		{name: "triage", values: []contractValue{vPR}},
 	}},
 	{event: domain.EventEscalationBotReview, cases: []contractCase{
-		{name: "exhausted", values: []contractValue{vPR, vTurns}},
+		{name: "exhausted", values: []contractValue{vPR, vFixTurns}},
 		{name: "triage", values: []contractValue{vPR}},
 	}},
 	{event: domain.EventEscalationMergeConflicts, cases: []contractCase{
@@ -251,11 +264,15 @@ var contractEvents = []contractEvent{
 		flag("has_stopped_in_flight", "stopped_in_flight is above zero"),
 	}},
 	{event: domain.EventHandoffHeld, values: []contractValue{
-		vRef.empty(), vPR,
+		refValue("The pushed commit, empty when it is not known").empty(), vPR,
 		seconds("limit_seconds", 7200, "The longest the handoff waits"),
 	}},
-	{event: domain.EventStageAdvanced, values: []contractValue{vStageFrom, vStageTo, vHopCount, vStageReason}},
-	{event: domain.EventStageNotAdvanced, values: []contractValue{vStageFrom, vStageTo, vHopCount, vStageReason}},
+	{event: domain.EventStageAdvanced, values: []contractValue{
+		vStageFrom, vStageTo, vHopCount, stageReason("Always empty on this event"),
+	}},
+	{event: domain.EventStageNotAdvanced, values: []contractValue{
+		vStageFrom, vStageTo, vHopCount, stageReason("Why the issue was not advanced: the next label could not be added, or the hop ceiling was reached"),
+	}},
 	{event: domain.EventAgentMessage, values: []contractValue{
 		str("title", "Schema decision", "The agent's title").operatorView(),
 		str("body", "Which column type should hold the amount?", "The agent's body").operatorView(),

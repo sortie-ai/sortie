@@ -165,15 +165,15 @@ The distinction that survives is not between reading and writing. It is between 
 Named by document and topic rather than by section, since the numbering is not stable.
 
 1. A new reaction-contract document under the architecture specification, sibling to the auto-merge reaction contract, describing the trigger, the polling model, the terminal-target rule, the idempotency latch, and the failure matrix.
-2. `06-configuration-specification.md`: the `reactions.merge_completion` block, its fields, their defaults, and their validation rules, including the absence of environment indirection and the restart-to-apply reload behavior.
-3. `07-orchestration-state-machine.md`: the transition into the completion state as a third orchestrator-driven tracker write, and its place relative to the handoff transition.
-4. `08-polling-scheduling-and-reconciliation.md`: the new reconciliation pass, its interaction with the terminal workspace sweep, and the reason this reaction kind has no pending-entry expiry.
-5. `11-issue-tracker-integration-contract.md`: the tracker-writes boundary, restated as the three orchestrator-written states and the event-versus-judgement distinction that separates them from agent-driven mutation.
-6. `14-auto-merge-reaction-contract.md`: the relationship between the two kinds, and a note that the already-merged path through the error handler does not itself close the issue.
-7. `19-failure-model-and-recovery-strategy.md`: the per-error-kind posture, and the absence of a continuation fallback as the reason escalation replaces silent degradation.
-8. `24-persistence-schema.md`: the new reaction kind value stored in the fingerprint table, and the use of the merge commit identifier as the fingerprint.
-9. `09-workspace-management-and-safety.md`: the cleanup consequence, and an explicit statement that terminal-gated cleanup remains the only mechanism and is still unbounded for the uncovered cases.
-10. `docs/workflow-reference.md`: the configuration block in the workflow file syntax reference.
+2. Configuration specification: the `reactions.merge_completion` block, its fields, their defaults, and their validation rules, including the absence of environment indirection and the restart-to-apply reload behavior.
+3. Orchestration state machine: the transition into the completion state as a third orchestrator-driven tracker write, and its place relative to the handoff transition.
+4. Polling, scheduling, and reconciliation: the new reconciliation pass, its interaction with the terminal workspace sweep, and the reason this reaction kind has no pending-entry expiry.
+5. Issue tracker integration contract: the tracker-writes boundary, restated as the three orchestrator-written states and the event-versus-judgement distinction that separates them from agent-driven mutation.
+6. Auto-merge reaction contract: the relationship between the two kinds, and a note that the already-merged path through the error handler does not itself close the issue.
+7. Failure model and recovery strategy: the per-error-kind posture, and the absence of a continuation fallback as the reason escalation replaces silent degradation.
+8. Persistence schema: the new reaction kind value stored in the fingerprint table, and the use of the merge commit identifier as the fingerprint.
+9. Workspace management and safety: the cleanup consequence, and an explicit statement that terminal-gated cleanup remains the only mechanism and is still unbounded for the uncovered cases.
+10. Workflow reference: the configuration block in the workflow file syntax reference.
 
 ## Confirmation
 

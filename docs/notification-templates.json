@@ -78,7 +78,7 @@
           "name": "session_id",
           "kind": "string",
           "may_be_empty": true,
-          "description": "The session identifier, empty until one is accepted"
+          "description": "The session identifier, empty until one is accepted and on an event no dispatch produced"
         },
         {
           "name": "dispatch_id",
@@ -89,18 +89,18 @@
         {
           "name": "attempt",
           "kind": "int",
-          "description": "The retry or continuation attempt, 0 on the first run"
+          "description": "The retry or continuation attempt, 0 on the first run and on an event no dispatch produced"
         },
         {
           "name": "has_attempt",
           "kind": "bool",
-          "description": "Whether the notification carries an attempt"
+          "description": "Whether the notification carries an attempt, false on the first run and on an event no dispatch produced"
         },
         {
           "name": "agent",
           "kind": "string",
           "may_be_empty": true,
-          "description": "The dispatch-frozen agent kind, empty when none is resolved"
+          "description": "The dispatch-frozen agent kind, empty when none is resolved and on an event no dispatch produced"
         },
         {
           "name": "source",
@@ -192,7 +192,7 @@
         {
           "name": "retry_scheduled",
           "kind": "bool",
-          "description": "The issue is re-queued"
+          "description": "A retry is scheduled"
         },
         {
           "name": "next_attempt",
@@ -280,7 +280,7 @@
             {
               "name": "ref",
               "kind": "string",
-              "description": "The commit under test"
+              "description": "The commit under test, or the branch when no commit is known"
             },
             {
               "name": "attempts",
@@ -372,7 +372,7 @@
             {
               "name": "turns",
               "kind": "int",
-              "description": "Turns taken"
+              "description": "Continuation turns run"
             }
           ]
         },
@@ -402,7 +402,7 @@
             {
               "name": "turns",
               "kind": "int",
-              "description": "Turns taken"
+              "description": "Continuation turns run"
             }
           ]
         },
@@ -680,7 +680,7 @@
           "name": "ref",
           "kind": "string",
           "may_be_empty": true,
-          "description": "The commit under test"
+          "description": "The pushed commit, empty when it is not known"
         },
         {
           "name": "pr_number",
@@ -721,7 +721,7 @@
             "ceiling"
           ],
           "may_be_empty": true,
-          "description": "Why the issue was not advanced, empty on an advanced stage"
+          "description": "Always empty on this event"
         }
       ]
     },
@@ -751,7 +751,7 @@
             "ceiling"
           ],
           "may_be_empty": true,
-          "description": "Why the issue was not advanced, empty on an advanced stage"
+          "description": "Why the issue was not advanced: the next label could not be added, or the hop ceiling was reached"
         }
       ]
     },

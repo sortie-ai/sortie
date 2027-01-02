@@ -1,143 +1,211 @@
 # Linear adapter notes
 
-Notes for a developer changing Sortie's Linear tracker adapter: what GraphQL costs us that REST does not, where Linear's model and ours disagree, and the traps that are invisible until they bite.
+Working notes for whoever changes the Linear tracker adapter (`tracker.kind: linear`), and the meaning of the `tracker` keys for this kind. Linear has one GraphQL endpoint and real workflow states. The adapter sends its queries through the shared HTTP client. There is no GraphQL library among the dependencies, and none SHOULD be added. What every tracker adapter must do is in the [tracker contract](trackers/tracker-contract.md), and the order and confirmation of writes in [tracker-writes.md](trackers/tracker-writes.md).
 
-Last updated: 2027-01-01
+## Settings
 
-## GraphQL through a REST-shaped toolkit
+The keys are those of every tracker, described in [tracker-settings.md](configuration/tracker-settings.md). For Linear they mean:
 
-Every call is a POST of `{ query, variables }` to one URL, and the response is a JSON envelope. There is no GraphQL client library and none is needed.
+| Key | Meaning |
+| --- | --- |
+| `endpoint` | `https://api.linear.app/graphql` when unset. Linear cannot be self-hosted, so another value serves tests only. |
+| `api_key` | A personal API key, which begins with `lin_api_`. |
+| `project` | The team key, for example `ENG`. |
+| `active_states`, `terminal_states`, `handoff_state`, `in_progress_state` | Names of the team's workflow states. |
+| `query_filter` | A Linear `IssueFilter` as a JSON object, see [Query filter](#query-filter). |
 
-Two assumptions in the shared HTTP toolkit do not survive the switch, and the adapter resolves each rather than bending the toolkit. Rate-limit and complexity headers must be readable on success, so the client sends through the variant that returns headers alongside the body. And the pagination cursor travels inside the `variables` object rather than a URL parameter, so the REST token paginator does not apply and the adapter keeps its own loop of the same shape.
+The key is sent in the `Authorization` header as it is. A `Bearer` in front of it is refused, and so is white space around it. `SORTIE_LINEAR_API_KEY` is only the variable name that `sortie validate` suggests, as in `api_key: $SORTIE_LINEAR_API_KEY`. It is no setting of its own.
 
-Error classification stays in the toolkit's mold: the adapter registers its own error and transport classifiers, and adds a body-level pass that REST adapters have no need for.
+```markdown
+---
+tracker:
+  kind: linear
+  api_key: $SORTIE_LINEAR_API_KEY
+  project: ENG # the prefix in ENG-123
+  query_filter: '{ "labels": { "name": { "eq": "agent-ready" } } }'
+  active_states: [Todo, In Progress]
+  terminal_states: [Done, Canceled, Duplicate]
+  handoff_state: In Review
 
-## Errors live in the body, not the status
+agent:
+  kind: claude-code
+  max_turns: 10
+---
 
-This is the property that shapes the whole adapter. Linear returns application errors inside HTTP 200 bodies. A response is an error if and only if the body carries a non-empty top-level `errors` array, or the HTTP layer itself failed. Entity-not-found and argument-validation both arrive on 200; an invalid credential fails at the HTTP layer and carries the same body shape anyway.
+Fix {{ .issue.identifier }}: {{ .issue.title }}
+{{ if .issue.description }}
+{{ .issue.description }}
+{{ end }}
+```
 
-So classification inspects the body first and falls back to the status only when there is no errors array. Any new decode path must run the classifier before it looks at `data`, or it will read a null field and report the wrong failure.
+### The team key, not a project
 
-Classify on `extensions.type`, the lowercase phrase, and treat `extensions.code` as diagnostic. Several unrelated codes map onto one type, and the type is what Linear's own client keys on. The rate-limit signal is the single exception, accepted from either field, because Linear reports it under a generic input-error type.
+`tracker.project` names a team and not a Linear project. Workflow states belong to a team, and so do the numbers in `ENG-123`. A Linear project spans teams and owns neither.
 
-`feature not accessible` is grouped with the auth errors on purpose. It means the workspace plan does not include a capability, which is operator-actionable and never resolves by waiting. Classifying it as an API error would make it retryable and the orchestrator would retry a billing limitation forever.
+### Query filter
 
-## Not-found is a message, not a code
+The value is parsed as JSON and becomes part of the filter of the candidate listing, beside the adapter's own conditions for team and state. Linear requires all of them together. These values are configuration errors that stop the start:
 
-There is no dedicated not-found type or code. A missing entity arrives under the same generic input-error type as a bad argument, and the only signal separating them is the message prefix. The message check therefore runs before every type-based rule; move it later and every not-found becomes a payload error, and the orchestrator stops distinguishing a deleted issue from a malformed query.
+- text that is not JSON, or JSON that is not an object;
+- an object with `team` or `state` at its top level, which would replace the adapter's own conditions.
 
-## The non-null abort, and why batches use filters
+```yaml
+tracker:
+  kind: linear
+  # Only issues with the label "Bug" and an assignee.
+  query_filter: '{ "labels": { "name": { "eq": "Bug" } }, "assignee": { "null": false } }'
+```
 
-The root issue field is non-null in the schema. When its resolver fails, the executor propagates null to the root, nulls the entire `data` object, and abandons the sibling root fields in the same operation. An aliased batch of issue lookups is therefore all-or-nothing: one missing issue wipes the results for every other issue in the batch.
+`sortie validate` does not check this filter. The filter travels in the variables of the request and never in the query text, and its map is built anew for each call, because calls run at the same time.
 
-That is fatal for exactly the operations that need batching, since state reconciliation is the place where a deleted or renamed issue is the normal case, not the exception. Both state-batch operations use connection filters (`id: { in: ... }` and a team plus number filter) instead, where a missing issue is simply an absent node. Never rewrite them as alias batches, however much cheaper it looks.
+### Checks of `sortie validate`
 
-## Team key, not project
+These checks run without a request and never print the key. An error blocks dispatch, and a warning does not.
 
-`tracker.project` holds a Linear team key, not a Linear project, for these reasons: workflow states are team-scoped, so the state model this adapter is built around is only well defined relative to one team; the team key is the visible prefix of every issue identifier, which makes it the least surprising thing for an operator to configure; and Linear projects are cross-team containers that own neither states nor identifiers, so filtering by one would still need a team for state resolution.
+| Check | Severity | Reported when |
+| --- | --- | --- |
+| `tracker.endpoint.invalid` | error | The address is not an absolute `http` or `https` address with a host |
+| `tracker.project.format` | error | The team key contains white space |
+| `tracker.project.format` | warning | The team key contains a `/`, as `owner/repo` would |
+| `tracker.api_key.sortie_linear_api_key_hint` | warning | The key is empty, but `SORTIE_LINEAR_API_KEY` is set |
+| `tracker.api_key.sortie_linear_api_key_missing` | warning | The key is empty and the variable is not set |
+| `tracker.api_key.linear_whitespace` | warning | White space stands around the key |
+| `tracker.api_key.linear_prefix` | warning | The key does not begin with `lin_api_` |
+| `tracker.active_states.untrimmed_element`, `tracker.terminal_states.untrimmed_element` | error | White space stands around a state name |
+| `tracker.states.overlap` | warning | One name is in both lists |
 
-Reads filter by team key directly, so no team UUID lookup is needed. Only the label-create path needs the UUID, and it resolves one per call.
+White space around a state name is an error here and only a warning on the other trackers, because the start fails on such a name. Whether the key works and the states exist is checked at the start, see [States](#states).
 
-## States are team-scoped names with a category attached
+## Errors are in the body, not in the status
 
-Operators configure state names and the adapter treats them as opaque strings, matching the other adapters. The category that Linear attaches to each state is not used for selection, because a team can hold several states in the same category and the category alone cannot tell them apart. It is used as a tripwire: an active state whose category closes an issue, or a terminal state whose category does not, gets a warning and no failure.
+Linear answers many failed requests with status 200 and a list `errors` in the body. So the adapter looks at `errors` first and at the HTTP status only when that list is absent. A new query MUST go through this check before it reads `data`. Otherwise it finds a null field and reports the wrong failure.
 
-The startup preflight fetches the team's states once, fails construction when a configured name or the team key does not exist, and caches each name's canonical casing. That cache is mandatory, not a nicety: the state filter's `in` comparison is case-sensitive and has no case-insensitive counterpart, so a name whose casing drifts from Linear's returns zero issues, silently, forever. Every fetch sends canonical-cased names for that reason.
+The rules are applied in this order:
 
-Transitions take a state UUID, never a name, so the transition path resolves the name against the issue's own team in the same query that fetches the issue. Resolving through the issue rather than a cached team map is what keeps a multi-team workspace safe. There is no transition graph: any state can move to any state, so resolve-then-update is the entire flow, and an empty resolution means the name does not exist in that team rather than that the move is disallowed.
+| Sign in `errors` | Kind |
+| --- | --- |
+| A message that begins with `entity not found` | `tracker_not_found` |
+| The code `RATELIMITED` or the type `ratelimited` | `tracker_api_error` |
+| The type `authentication error`, `forbidden`, or `feature not accessible` | `tracker_auth_error` |
+| The type `invalid input`, `user error`, or `graphql error`, or any other marked as a user error | `tracker_payload_error` |
+| The type `internal error`, `network error`, `lock timeout`, or `bootstrap error` | `tracker_transport_error` |
+| Anything else | `tracker_api_error` |
 
-## Identifiers: three values, and the filter accepts two
+- **The message decides about "not found".** A missing entity has the same type as a wrong argument. If this rule moves behind the types, a deleted issue looks like a broken query.
+- **The type decides the rest.** Several codes share one type, so the code serves diagnosis. The rate limit is the exception, because Linear reports it under the type for wrong input.
+- **A feature missing from the plan is an auth error on purpose.** It means that the workspace does not pay for the feature. As an API error it would be tried again forever.
 
-An issue carries a UUID, a human identifier such as `ENG-123`, and a number that is unique only within its team. The UUID is the domain ID and the human identifier is the domain identifier. Single-issue queries and the update mutation accept either form, and nothing in the response says which one was used, so the adapter passes verbatim whichever form it was given and never derives one from the other.
+A mutation has failed when `errors` is not empty, whatever its `success` says. `success: false` without errors is `tracker_api_error`. Data that comes together with errors is never used.
 
-The issue filter has no identifier field. Identifier batches therefore split the trailing integer off each identifier and filter by the configured team plus that number set, skipping anything whose trailing part is not an integer. The team half of the identifier is not read, because every identifier the orchestrator passes belongs to the configured team. Before assuming an identifier filter has appeared, check the published schema or the endpoint's own introspection rather than this paragraph.
+### One missing issue can empty a whole answer
 
-## Writes: append fields, never replace fields
+The `issue` field of the schema cannot be null. When one issue is missing, Linear empties the whole `data`, including the other issues asked for in the same query. So the state reads MUST NOT ask for several issues by aliases in one query. They use a filter on ids or numbers, where a missing issue is simply absent. Deleted issues are normal in these reads.
 
-The issue-update input exposes both a replace-style collection field and an append/remove pair for the same collection. Writing through the replace field means reading the current set first, and because that set is itself a paginated connection, the obvious implementation reads one page, writes back what it read plus the addition, and silently deletes every member beyond the first page.
+## Identifiers
 
-The adapter never uses the replace form. Labels are attached through the append field and detached through the remove field, which need no read of the issue's label set, have no pagination, and leave no race window. Any future write to a collection-valued field must audit the schema for an `added*`/`removed*` pair before reaching for the replace-style name, and any code that genuinely must replace a set has to paginate that connection to exhaustion first, missing-cursor guard included.
+An issue has a UUID, a readable key such as `ENG-123`, and a number that is unique in the team. Sortie's `id` is the UUID and its `identifier` the key. Queries and changes of one issue accept either, and the adapter passes on what it was given.
 
-Mutations carry one shared result policy: a non-empty errors array is a failure whatever the payload's success flag says, and a success flag of false with no errors maps to an API error. The adapter never consumes partial data; a populated `data` alongside errors still fails the call.
+The issue filter has no field for the key. To read states by key, the adapter takes the number after the last hyphen and filters by these numbers and the configured team. A key without a number at its end is skipped. The team part of the key is not read, because every key Sortie passes belongs to the configured team.
+
+Both state reads ask for at most 50 issues in one request.
+
+## States
+
+A team's states have names, and each has a fixed category: `triage`, `backlog`, `unstarted`, `started`, `completed`, `canceled`, or `duplicate`. Sortie works with the names and keeps their spelling. The category selects nothing, because several states of a team can share one.
+
+At the start the adapter checks the key, then reads the team's states once:
+
+- An unknown team, or a name in `active_states`, `terminal_states`, or `handoff_state` that the team does not have, stops the start.
+- An active state in a category that closes the issue logs the warning `active state has terminal category`. The opposite logs `terminal state has non-terminal category`. Neither stops the start.
+- The spelling of every state is remembered.
+
+**Every listing sends the remembered spelling.** Linear's filter compares names with their letter case and has no other way. A name in another case would find no issue, without an error. The state lists follow a reload, but the remembered spellings do not: a state created after the start is sent as configured, and a name unknown to the team is no longer refused.
+
+A move needs the id of the target state. The adapter [looks the name up](trackers/tracker-writes.md#state-transitions) in the query that also reads the issue, and in the team of that issue. This keeps it right in a workspace with several teams.
+
+## Writes add and remove, they never replace
+
+The input for changing an issue has a field that replaces a whole collection, and a pair of fields that add and remove. The adapter uses only the pair. A replacement would need all current members first. They come in pages, and a write after the first page would delete the rest.
+
+Before you write to another collection, look for its `added` and `removed` fields in the schema. If there is none, read all pages first.
+
+A comment is posted as Markdown, exactly as given. An address of an issue or a person in it stays a plain link. Linear's editor makes an interactive mention only while a person types, so never write a comment that needs one.
+
+Sortie's writes start the webhooks and automations of the workspace like any other change.
 
 ## Labels
 
-Attaching a label by name is a compound operation, because Linear attaches labels by UUID. Resolve the name, create the label when nothing matched, then append the id.
+Linear attaches a label by its id, so `add_label` first looks the name up, ignoring letter case. A label of the configured team comes before one of the workspace, and labels of other teams are ignored. When none exists, the adapter creates one for the issue's team, because labels of the workspace often need more rights.
 
-Resolution must compare the configured project against the label's team **key**. The label's team object also carries a UUID, and matching a team key against that UUID field never matches, which silently demotes every team-scoped label to the workspace-scoped fallback. That bug is invisible in tests that use only workspace labels.
+- **Compare `tracker.project` with the team's key, not with its id.** The label's team object has both. A comparison with the id never matches, and every label of the team is then silently passed over in favor of one of the workspace. A test with workspace labels only does not notice.
+- **Somebody else can create the label at the same moment.** After a create that fails as invalid, the adapter looks the name up once more, and reports the first error only when it still finds nothing.
+- **A key with all needed scopes can still be refused.** A setting of the team decides whether all members or only owners may create labels. The refusal is `tracker_auth_error`. Change that setting, or create the label once by hand.
 
-Label creation always passes a team id, so the label is team-scoped: workspace-level label management is likelier to need elevated access. A concurrent create is expected rather than exceptional, so any payload-class create failure triggers one re-resolve, and only a re-resolve that still finds nothing surfaces the original error.
+`remove_label` takes the ids from the labels of the issue, never from a search by name. Linear can have a label of the team and one of the workspace with the same name, and the search could return the one the issue does not carry. All matching labels go in one request.
 
-Label creation is also gated by a team-level permission setting that decides whether all members or only owners may create labels, so a correctly scoped key can still be refused. That is the one operation a well-configured key can fail. The remedies are to flip that team setting or to pre-create the escalation label once, after which resolution finds it and the create path never runs. Label failures are non-fatal to the orchestrator either way. Linear's own permissions documentation is the place to check what the setting is currently called.
+Both changes return up to 50 labels of the issue. When there are more, the answer confirms nothing, and the adapter reads the labels instead.
 
-Removal takes label ids from the issue's own labels and never from a name lookup. Linear can hold a team label and a workspace label of one name, a name lookup returns one of them, and the issue may carry the other, so the issue's labels are read first and every one that names the requested label is removed in a single `removedLabelIds` mutation. Both label mutations select the issue's labels in their payload, capped at 50 with a next-page flag; a payload that reports another page cannot confirm anything, so the adapter reads the issue's labels instead.
+### Single-select label groups
 
-Linear does not document what happens when an add targets a label that shares a single-select group with a label already on the issue. It may replace the sibling, reject the mutation as invalid input, report `success: false`, or accept it and change nothing. The error classifier cannot tell a group conflict from any other rejection.
+A label group can allow one of its labels per issue. A group counts as such unless its type is `multiSelect`. Linear does not document what happens when an issue already has another label of the group: it may replace that label, refuse the change, or accept it and do nothing.
 
-A label is in a single-select group when its parent group's `groupType` is not `multiSelect`; a group without a type behaves as single-select. A label the adapter created has no parent.
+So the adapter tries the plain addition first. When the label is not on the issue afterward, whatever the answer was, it reads the issue's labels, removes the others of the group, and adds the label again. If the last request fails, the issue has none of the group's labels, and the error is returned.
 
-The plain add runs first. For a grouped label, any outcome other than the label being on the issue leads to a read of the issue's labels, removal of the labels that share the target's parent, and a second add. If Linear replaces the sibling itself, that costs one mutation. The gap between the removal and the second add is accepted: a request that fails there leaves the issue with neither the old group labels nor the new one.
+## Paging
 
-No input combines `addedLabelIds` with `removedLabelIds`, and removing an id the issue lacks is unverified, so the removal is settled by the confirming read.
+Lists are connections with a cursor. One loop reads the listings, the comments, and the labels of an issue to the end. The states of the team and the search for a label by name read one page of 50, so a configured state beyond it stops the start as unknown. A cursor is passed back unchanged. Its form differs even inside one response, so never build or parse one.
 
-## Pagination
+- **A next page without a cursor is `tracker_missing_end_cursor`.** Ending the loop there would lose data without a sign.
+- **The loop can start from a cursor.** The direct read of an issue brings its first page of comments along, and the loop continues from there. A change that starts it from the beginning would return these comments twice, and a test with one page would not notice.
+- **The order of the server is only a hint.** The adapter sorts comments by time itself, because Linear returns the newest first. It does not sort candidates, which is the orchestrator's task.
 
-Every connection is a Relay cursor connection, and one loop walks all of them: send `first`, read `pageInfo`, stop when there is no next page.
+### Labels and blockers inside an issue
 
-Cursors are opaque. Their encoding is not even uniform across connections in one response, so pass an end cursor back verbatim and never parse or construct one.
+The listings, the direct read, and the read of states with labels bring the first 25 labels of each issue. The listings and the direct read also bring the first 25 relations.
 
-A page that claims another page while omitting the end cursor raises a missing-cursor error rather than ending the walk. Silent truncation here is data loss, and the by-id read applies the same guard to its inline first page of comments before handing the cursor onward.
+An issue with more labels gets the others from a separate query, which starts from the cursor. If that fails, the whole read fails, because a missing label could hide a stage label from dispatch.
 
-A caller may seed the cursor to resume a connection past a page it already holds; the loop preserves that seed instead of restarting from the beginning. That is what keeps the inline comment page from being fetched twice and duplicated, so a refactor that resets the cursor breaks comment collection in a way no single-page test notices.
+More relations are not read. The adapter logs the warning `nested connection truncated` and marks the blockers as incomplete, which [holds the issue](orchestration/blockers.md#which-trackers-report-blockers).
 
-The nested labels connection of an issue node is the exception to nested-first-page reads. It selects the first 25 labels with an end cursor, and an issue whose connection reports another page gets the rest from the issue labels query, seeded with that cursor, before normalization. A label list that omitted a label would hide a stage label from dispatch, so a failed completing request fails the read, and a next page without an end cursor raises the missing-cursor error without sending a request. The other nested connection, the inverse relations that carry blockers, stays capped at its first page; its truncation is logged with the issue and the connection named, which keeps a dropped blocker observable instead of imaginary.
+### Changes of comments
 
-The comment change read filters on `updatedAt` and starts the filter 30 seconds before the point, because Linear stamps `updatedAt` before the comment is committed (seen 14 ms to 170 ms earlier than `createdAt`). Without the lookback, a comment stamped before the point and committed after the previous read would never be read. A comment the lookback returns again is already known to the caller, so it costs no extra request. The result also holds any comment whose `updatedAt` moved without an edit, such as one in a resolved thread.
+The change read filters by update time and starts 30 seconds before the last point. Linear stamps a comment before it is stored, 14 to 170 ms earlier in our measurements, so a comment could otherwise fall between two reads. With fewer than 50 changed comments it costs one request. The result can hold comments nobody edited, for example those of a resolved thread.
 
-Never depend on server-side ordering. Connection order and the priority sort argument are both treated as hints. The adapter does not decide the dispatch order; it returns candidates in server order and fills the priority rank the orchestrator sorts by. Comments are re-sorted into chronological order after collection because agents read them as a narrative.
+## Fields
 
-## Field mapping
+- **Priority**: `0` means "no priority" and becomes null, like null itself. The levels 1 to 4 are Urgent, High, Medium, and Low. Linear does not send these names as a list, so the adapter holds them.
+- **Branch name**: `branchName`, always present. Its form is a template of the workspace, by default with the user's handle in front, so never parse it.
+- **Assignee**: the display name, else the name, else the email. Only people are assignees. Linear reports agents in other fields, which the adapter does not read, so an issue that only an agent works on has no assignee.
+- **Blockers**: relations of the type `blocks`, read from the side of the blocked issue. The source of the relation is the blocker.
+- **Text**: descriptions and comments are Markdown and pass unchanged.
+- **Issue type**: always empty, because Linear has none.
 
-Priority is a small integer where zero means no priority, so zero and null both normalize to nil rather than to a top-priority value. The level is also the priority rank, and levels 1 to 4 take the names Urgent, High, Medium, and Low, which the adapter holds itself.
+### Authors of comments
 
-`branchName` is always present and always opaque. Its format is a workspace-level template, and the default prefix derives from the acting user's handle, so nothing may parse it or assume a shape.
+| The comment has | Identity | Kind |
+| --- | --- | --- |
+| A user that is an app | The user's id | `bot` |
+| A user and a bot actor | The user's id | `app`: an app acted for a person |
+| Any other user | The user's id | `person` |
+| An external user | The external user's id | `external` |
+| Only a bot actor | The actor's id, empty when it has none | `bot` |
+| None of these | Empty | Empty |
 
-The assignee is strictly a human user. Agents and applications surface through separate fields the adapter does not read, so an agent-driven issue with no human assignee normalizes to an empty assignee rather than to the agent's name. Comment authors have the same split, which is why author resolution falls back through the bot actor before giving up. The adapter also selects the external user, for the author's identity and kind only, so the display author still resolves through the user and the bot actor. A user with a bot actor reads as an app acting for a person, and a comment with an external user and a bot actor keeps the bot's name as its display author.
-
-Blockers come from the issue's inverse relations. The relation record lives on the blocked issue, and the blocker is the relation's source issue, so reading a blocked issue gives you the blockers directly. The relation type is compared case-insensitively after trimming, and the blocker slice is always non-nil.
-
-Descriptions and comment bodies are markdown and pass through untouched. There is nothing to flatten and no wrapper to build on the write side either.
-
-What the adapter writes is stored verbatim, and that includes text it might be tempting to treat as rich. An interactive mention is something Linear's editor produces while a human is typing or pasting, not something the stored body encodes, so an issue or user URL an agent puts in a comment reaches human readers as a plain link. Never compose comment text whose meaning depends on a mention rendering.
+The name to show comes from the user, else from the bot actor. A comment by an external user through a bot actor therefore shows the name of the bot.
 
 ## Rate limits
 
-No quota may be hardcoded. Linear derives the request limit from the size of the workspace, scaling it with the number of paid seats, so the published headline figure describes no particular workspace and the limit your test workspace reports will not be the limit an operator's workspace reports. The response headers are the only source of truth for the workspace you are actually calling.
+No limit is in the code, and none SHOULD be added. Linear sets the number of requests by the number of paid seats, so a published figure or the one of a test workspace fits no other workspace. Only the headers of a response tell the limit.
 
-The request quota belongs to the user, and every key of that user shares it. The comment feed's reads compete with the poll loop and with anything else running on that person's keys.
+- **The limit belongs to the person, not to the key.** All keys of one person share it.
+- **There is a second budget for complexity.** A header gives the cost of the query just made. The published formula is an upper bound, because it counts the page size asked for and not the rows returned. Do not shrink a page because of the formula.
+- **The adapter only watches.** When no request is left, it logs the warning `rate limit exhausted`.
+- **Reset times are in milliseconds.** Divide by 1000 before you compare them with a Go time.
 
-There is also a complexity budget, and the response reports the cost of the query just executed. That header, not any published scoring formula, is the authoritative cost. The formula is a worst-case upper bound because it multiplies each connection's cost by the page size you asked for, while the charge tracks the rows actually returned, so a query that requests a large page and matches few issues costs a fraction of its estimate. Sizing a query against the formula therefore leads you to shrink pages that were never expensive.
+## Testing a change
 
-The adapter's rate-limit behavior is purely observational. It logs once when the request window is exhausted and otherwise does nothing: classification marks the condition retryable and the orchestrator owns the delay. The one delay the adapter does apply is at construction, where a transient preflight failure is retried on a bounded backoff before construction fails.
+The live suite runs with `SORTIE_LINEAR_TEST=1` and is skipped without it. It needs `SORTIE_LINEAR_API_KEY` and `SORTIE_LINEAR_TEAM_KEY`. `SORTIE_LINEAR_ENDPOINT` and `SORTIE_LINEAR_ACTIVE_STATES` are optional. A key for this one team that may read, write, and create comments is enough, except for creating a label.
 
-One trap in the headers: the reset values are epoch milliseconds, not seconds. Divide before comparing against a Go time value, or you will report a reset date thousands of years out.
+The team needs states for the configured active, terminal, and handoff names, and an issue with a label, a comment, a blocking relation, and a sub-issue. The tests undo their writes, apart from one comment with a timestamp.
 
-## Config and validation
-
-The API key is sent verbatim in the `Authorization` header with no scheme prefix. A `Bearer` prefix is rejected, and it is the most common integration bug with this API. Surrounding whitespace fails authentication for the same reason, which is why the offline validator warns about it and about a key missing the expected prefix. No diagnostic ever contains the key.
-
-The endpoint defaults to Linear's single hosted GraphQL URL; there is no self-hosted Linear, so an override serves tests and mocks only. A present value must parse as an absolute http(s) URL with a host, and the failure message carries only the userinfo-stripped form: the standard URL parse error quotes the whole raw URL, which would print a password into the log.
-
-`tracker.query_filter` is a JSON object merged into the fetch filter as extra sibling fields, which Linear ANDs with the adapter's own constraints. The top-level team and state keys are rejected so an operator cannot widen the team or state scope out from under the state model, the fragment travels in the variables object rather than the query text, and the filter map is rebuilt per call so concurrent fetches never share it.
-
-Configured state names are validated online, by the preflight, not offline. The offline validator only checks shapes it can decide without a network call: endpoint form, a team key that looks like a team key rather than an owner/repo path, and state list elements. Padded state names are errors here rather than warnings, because construction rejects them. An empty state name fails the workflow load on every tracker, so it never reaches this validator.
-
-Writes are ordinary data changes, so they emit whatever webhooks and automations the operator has configured in their workspace. Sortie polls and consumes no webhooks itself, so this is an operator-awareness note rather than a dependency.
-
-## What to verify when you change this adapter
-
-The integration suite is gated on `SORTIE_LINEAR_TEST=1` and skips cleanly without it. It needs `SORTIE_LINEAR_API_KEY` and `SORTIE_LINEAR_TEAM_KEY`, and optionally an endpoint override and an active-states list. A key restricted to the configured team, with permission to read, to write, and to create comments, covers every operation except creating a label.
-
-The workspace behind it needs a team whose states cover the configured active, terminal, and handoff names, and at least one issue carrying a label, a comment, a blocking relation to another issue, and a sub-issue, since those are what exercise the normalization paths. Write tests are shaped to leave the workspace as they found it, apart from one comment test that deliberately leaves a timestamped trace.
-
-For schema shapes, filter fields, enum values, scopes, and quota figures, use the endpoint's own introspection, the published schema, Linear's developer documentation, or Context7. Any of those beats a value copied into this file, and the introspection response beats all of them, because it describes the deployment you are actually calling.
+For schema, filter fields, and values, ask the endpoint by introspection. It is right even where the documentation is not.

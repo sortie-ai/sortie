@@ -25,9 +25,11 @@ An agent orchestrator that ships as one statically-linked binary with no runtime
 
 ### Always
 
-- Read the architecture section your task touches before implementing. Drift from the spec is a bug.
+- Read the document your task touches before implementing; `docs/README.md` names it. Drift from the spec is a bug.
 - Implement adapter integrations as new packages behind the existing Go interface — additive only. When a shared mechanism lacks what the adapter needs, extend it with an optional hook (for a per-turn kind, an `agentcore.ForkPerTurnHooks` field) instead of copying it.
-- Keep documentation true in the same change. Whenever a spec, plan or code change alters the API or behavior (a feature, a fix, a refactor that changes a contract), find every document it makes wrong (architecture sections, `docs/workflow-reference.md`, adapter notes, guides, env and config references, event and API schemas, `CHANGELOG.md`) and update it in that change. A task that never mentions docs, or names only some of them, does not exempt the rest. Accepted ADRs in `docs/decisions/*.md` keep their Ask-first protection: report them as stale instead of editing them.
+- Keep documentation true in the same change. Whenever a spec, plan or code change alters the API or behavior, find every document it makes wrong and correct it there, whether or not the task mentions docs. `CHANGELOG.md` counts. Accepted ADRs in `docs/decisions/*.md` keep their Ask-first protection: report them as stale instead of editing them.
+- State each rule once, in the document `docs/README.md` names for its subject. Rewrite the sentence or table row that is no longer true instead of adding one beside it, and remove what the change makes obsolete. Anywhere else, write at most one sentence with a link and without the default, limit or condition. If you find a second full copy of the rule you are changing, replace it with the link in the same change.
+- Keep documents readable in parts: one subject per file, aim under 20 KB and never over 40 KB, one idea per paragraph or list item, aim under 100 words and split above 150. No paragraphs in table cells, and no numbers in file names or headings.
 
 ### Ask first
 
@@ -40,16 +42,13 @@ An agent orchestrator that ships as one statically-linked binary with no runtime
 - Use CGo or any library requiring a C toolchain. It breaks the single-binary deployment model.
 - Put integration-specific logic (Jira field names, Claude Code CLI flags) in orchestrator core packages.
 - Weaken workspace path containment, workspace-key sanitization, or cwd validation before agent launch. These are security boundaries.
-- Reference `docs/architecture.md`, `docs/decisions/*.md`, section numbers, ADR numbers, or ticket IDs in any comment, godoc or inline. Those belong in specs and plans.
+- Reference a Markdown page of this repository from source code, from anything the program prints or serves (messages, `docs/openapi.json`, generated pages, the dashboard), or from a file a client copies (`examples/`). Comments also never cite a section number, an ADR number, or a ticket ID. Say the fact itself, or link to the published documentation where a client needs more.
 - Downgrade the `go` directive in `go.mod`, or add or modify `toolchain` directives, unless explicitly asked.
 
 ## Reference docs
 
 Consult these for the area you are working on, not as a blanket prerequisite:
 
-- `docs/architecture.md` - the index. A system-at-a-glance plus a routing table mapping each task to the one section it needs. It is a map, not a second source of truth.
-- `docs/architecture/NN-<slug>.md` - the specification, one file per section; `NN` is a file ordinal, not the section number (file 14 holds section 11C). Open only the section the index routes you to; on conflict the section file wins.
+- `docs/README.md` - the only index of the specification, settings, contracts and adapter notes: one line per document. Open the document it names for your task. The document wins over its index line.
 - `docs/decisions/*.md` - accepted ADRs. Read when discussing or revising a prior design choice.
-- `docs/workflow-reference.md` - WORKFLOW.md syntax.
-- `docs/*-adapter-notes.md` - API details, response examples and implementation tips per integration.
 - `RELEASING.md` - the ordered checklist for cutting a release.

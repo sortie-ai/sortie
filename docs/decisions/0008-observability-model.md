@@ -8,7 +8,7 @@ decision-makers: Serghei Iakovlev
 
 ## Context and Problem Statement
 
-Sortie is a long-running orchestration daemon that dispatches coding agent sessions, manages retry queues, and reconciles tracker state. Operators need visibility into what the system is doing: which issues are being worked, how many tokens have been consumed, whether agents are stalled, and what errors have occurred. The architecture document (Section 13) specifies structured logging, a runtime snapshot interface, an optional human-readable status surface, and an embedded HTTP server with a JSON API and HTML dashboard. However, the architecture intentionally leaves the observability *model* open — it prescribes the data that must be observable (Section 13.3) but not the telemetry exposition strategy.
+Sortie is a long-running orchestration daemon that dispatches coding agent sessions, manages retry queues, and reconciles tracker state. Operators need visibility into what the system is doing: which issues are being worked, how many tokens have been consumed, whether agents are stalled, and what errors have occurred. The architecture document (Logging, Status, and Observability) specifies structured logging, a runtime snapshot interface, an optional human-readable status surface, and an embedded HTTP server with a JSON API and HTML dashboard. However, the architecture intentionally leaves the observability *model* open — it prescribes the data that must be observable ([runtime snapshot](../openapi.json)) but not the telemetry exposition strategy.
 
 The Go ecosystem has consolidated around two dominant observability paradigms:
 
@@ -34,7 +34,7 @@ Sortie's deployment model is distinctive: a single binary with zero infrastructu
 
 ## Considered Options
 
-- **Embedded HTTP server with JSON API + HTML dashboard** — the [architecture Section 13.7](../architecture/18-logging-status-and-observability.md#137-http-server) spec: bespoke observability surface with `curl`/browser access, no standard telemetry format, no integration with external monitoring systems.
+- **Embedded HTTP server with JSON API + HTML dashboard** — the [HTTP server](../server/http-server.md) spec: bespoke observability surface with `curl`/browser access, no standard telemetry format, no integration with external monitoring systems.
 - **Prometheus `/metrics` endpoint** — standard `/metrics` endpoint via `prometheus/client_golang` scraped by existing Prometheus infrastructure.
 - **Structured logs only** — emit all observability as structured `log/slog` key=value lines consumed by log aggregation (Loki, Elasticsearch, CloudWatch).
 - **Unix socket + reverse proxy** — JSON API and metrics over a Unix domain socket; operators configure a reverse proxy for external access.
@@ -48,20 +48,20 @@ This is a **layered observability model** with three tiers:
 
 ### Tier 1: Structured Logs (Always On)
 
-Structured `log/slog` output remains the foundational observability layer. Every dispatch, retry, reconciliation, worker lifecycle event, and error emits a structured log line with `issue_id`, `issue_identifier`, and `session_id` context fields (per architecture Section 13.1). This tier requires zero configuration and zero dependencies.
+Structured `log/slog` output remains the foundational observability layer. Every dispatch, retry, reconciliation, worker lifecycle event, and error emits a structured log line with `issue_id`, `issue_identifier`, and `session_id` context fields (per [fields of a log record](../observability/logging.md#fields-of-a-record)). This tier requires zero configuration and zero dependencies.
 
 Structured logs are the safety net: when the HTTP server is disabled, when Prometheus is not scraping, when the dashboard is not open — logs are always there. They are the audit trail, the forensic record, and the first place an operator looks when something goes wrong.
 
 ### Tier 2: Embedded JSON API + HTML Dashboard (Default on Port 7678)
 
-The embedded HTTP server specified in [architecture Section 13.7](../architecture/18-logging-status-and-observability.md#137-http-server) provides:
+The embedded HTTP server specified in [HTTP server](../server/http-server.md) provides:
 
 - **JSON API** (`/api/v1/*`) for programmatic access to runtime state, per-issue detail, run history, and operational triggers.
 - **Dashboard** (`/`) for browser-based monitoring with zero external tools: a client-side application compiled into the binary, served under `/ui/` and reading only the JSON API; `/` redirects to it.
 
-This tier is enabled by default on port 7678 and serves Sortie-specific data that has no standard metric equivalent: workspace paths, agent event messages, retry queue reasons, `.sortie/status` values, run history context, and per-issue debugging detail. It satisfies the architecture's runtime snapshot requirement (Section 13.3) and the human-readable status surface requirement (Section 13.4).
+This tier is enabled by default on port 7678 and serves Sortie-specific data that has no standard metric equivalent: workspace paths, agent event messages, retry queue reasons, `.sortie/status` values, run history context, and per-issue debugging detail. It satisfies the architecture's [runtime snapshot](../server/api-rules.md#the-moment-an-answer-describes) requirement and the [human-readable status surface](../server/dashboard.md) requirement.
 
-The JSON API shapes conform to the endpoints and recommended baseline shapes in architecture Section 13.7.2.
+The JSON API shapes conform to the endpoints and recommended baseline shapes in the [JSON API description](../openapi.json).
 
 ### Tier 3: Prometheus `/metrics` Endpoint (Co-located with HTTP Server)
 
@@ -114,7 +114,7 @@ Histogram bucket selection is an implementation detail deferred to the implement
 
 #### Metric Instrumentation Boundaries
 
-Metric instrumentation follows the architecture's layer model (Section 3.2):
+Metric instrumentation follows the architecture's layer model ([layers and the direction of dependencies](../overview.md#layers-and-the-direction-of-dependencies)):
 
 - **Coordination Layer** (orchestrator) owns all gauges and most counters: session counts, slot availability, dispatch outcomes, worker exits, retry scheduling, reconciliation actions, poll cycles, and handoff transitions.
 - **Integration Layer** (adapters) owns `sortie_tracker_requests_total`: each tracker adapter increments the counter on API call completion without the orchestrator knowing tracker-specific details.
@@ -149,11 +149,11 @@ No single tier satisfies all personas. The combination provides:
 
 ### Considered Options in Detail
 
-**Embedded HTTP server with JSON API + HTML dashboard.** The [architecture Section 13.7](../architecture/18-logging-status-and-observability.md#137-http-server) spec: `GET /api/v1/state`, `GET /api/v1/<identifier>`, `POST /api/v1/refresh`, and a browser dashboard at `/` built on that API. Pros: zero dependencies, full control over Sortie-specific data presentation (retry queue delays, turn counts, `.sortie/status`), aligns with single-binary deployment. Cons: diverges from Go ecosystem conventions, no alerting integration (operators cannot define PromQL alerts), no historical time-series queries, custom dashboard maintenance burden, and bespoke JSON shapes require custom clients. This option is chosen as the primary surface because the Sortie-specific context it provides has no standard metric equivalent.
+**Embedded HTTP server with JSON API + HTML dashboard.** The [HTTP server](../server/http-server.md) spec: `GET /api/v1/state`, `GET /api/v1/<identifier>`, `POST /api/v1/refresh`, and a browser dashboard at `/` built on that API. Pros: zero dependencies, full control over Sortie-specific data presentation (retry queue delays, turn counts, `.sortie/status`), aligns with single-binary deployment. Cons: diverges from Go ecosystem conventions, no alerting integration (operators cannot define PromQL alerts), no historical time-series queries, custom dashboard maintenance burden, and bespoke JSON shapes require custom clients. This option is chosen as the primary surface because the Sortie-specific context it provides has no standard metric equivalent.
 
 **Prometheus `/metrics` endpoint.** Standard Prometheus exposition via `prometheus/client_golang`. Pros: industry standard (26,000+ importers, CNCF #1 monitoring tool), alerting via PromQL for free, historical queries via Prometheus/Grafana, pure Go library (~3 MB, no CGo), interoperates with Alertmanager/Thanos/Cortex/Mimir, and forward-compatible with OTel via Prometheus 3.x OTLP ingestion. Cons: requires a running Prometheus instance (violates zero-infrastructure for operators without one), lacks rich Sortie-specific context (workspace paths, agent event messages), no built-in dashboard. This option is chosen as the opt-in integration point for production monitoring stacks.
 
-**Structured logs only.** All observability as structured `log/slog` key=value lines consumed by log aggregation (Elasticsearch/Loki/Splunk/CloudWatch). Pros: zero new dependencies, works with any aggregation tool, captures full event context. Cons: log-to-metric pipelines are fragile and silently break on log format changes, no standardized metric schema (no reusable dashboards or alert rules), no point-in-time state snapshots, query latency for aggregation questions, and the [architecture Section 13.3](../architecture/18-logging-status-and-observability.md#133-runtime-snapshot--monitoring-interface) runtime snapshot requirement cannot be satisfied by logs alone. Retained as the always-on Tier 1 baseline but insufficient as the sole observability surface.
+**Structured logs only.** All observability as structured `log/slog` key=value lines consumed by log aggregation (Elasticsearch/Loki/Splunk/CloudWatch). Pros: zero new dependencies, works with any aggregation tool, captures full event context. Cons: log-to-metric pipelines are fragile and silently break on log format changes, no standardized metric schema (no reusable dashboards or alert rules), no point-in-time state snapshots, query latency for aggregation questions, and the [runtime snapshot](../server/api-rules.md#the-moment-an-answer-describes) requirement cannot be satisfied by logs alone. Retained as the always-on Tier 1 baseline but insufficient as the sole observability surface.
 
 **Unix socket + reverse proxy.** JSON API and metrics over a Unix domain socket. Pros: no TCP port binding, avoids port conflicts, socket permissions provide host-level access control. Cons: requires reverse proxy configuration for remote access (contradicts zero-infrastructure principle), non-standard Prometheus service discovery, less convenient debugging (`curl --unix-socket` vs `curl http://localhost:8080/`). Deferred — this is a transport concern, not a model concern; it can be offered as a future listener option without affecting metric definitions, API shapes, or dashboard implementation.
 
@@ -176,10 +176,10 @@ This is the first non-trivial third-party dependency beyond the existing three. 
 
 ## Spec Sections Requiring Update
 
-1. **Section 13.4** — Clarify that the "optional human-readable status surface" is the HTML dashboard at `/` when the HTTP server is enabled.
-2. **Section 13.7** — Add `/metrics` to the HTTP server route list. Document that it serves Prometheus exposition format via `prometheus/client_golang`.
-3. **Section 3.3** — Add `prometheus/client_golang` to the external dependencies list (conditional: only linked when the HTTP server is enabled; but in practice, always linked in the binary).
-4. **Section 18.2** — Add "Prometheus `/metrics` endpoint exposes defined gauges, counters, and histograms when the HTTP server is enabled" to the recommended extensions checklist.
+1. **Optional Human-Readable Status Surface** — Clarify that the "optional human-readable status surface" is the HTML dashboard at `/` when the HTTP server is enabled.
+2. **HTTP Server** — Add `/metrics` to the HTTP server route list. Document that it serves Prometheus exposition format via `prometheus/client_golang`.
+3. **External Dependencies** — Add `prometheus/client_golang` to the external dependencies list (conditional: only linked when the HTTP server is enabled; but in practice, always linked in the binary).
+4. **Recommended Extensions** — Add "Prometheus `/metrics` endpoint exposes defined gauges, counters, and histograms when the HTTP server is enabled" to the recommended extensions checklist.
 
 ## Consequences
 

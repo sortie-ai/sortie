@@ -1,112 +1,179 @@
-# Sortie documentation
+# Sortie documentation index
 
-These pages are for working on Sortie itself. To install, configure, and run Sortie, read the [user documentation](https://docs.sortie-ai.com) instead. New to the codebase? Start with the architecture index; it gives the system at a glance and routes each task to the one section it needs. Come back to the reference when you need exact `WORKFLOW.md` syntax, to the adapter pages when you add or change an integration, and to the decisions when you want to know why Sortie is built the way it is.
+These pages are for working on Sortie itself. To install, configure, and run Sortie, read the [user documentation](https://docs.sortie-ai.com).
 
-- **Reference**
-  - [Workflow file](workflow-reference.md) - `WORKFLOW.md` syntax for workflow authors: every field, its default, and its validation
-  - [Agent-to-orchestrator protocol](agent-to-orchestrator-protocol.md) - out-of-band signaling from the agent to the orchestrator through sentinel files
-  - [File-based tasks](file-based-tasks-spec.md) - informational RFC for tasks kept as files instead of tracker issues
-  - [OpenAPI description](openapi.json) - the OpenAPI 3.2 description of every JSON API and health route, generated from the response types and the route table
-  - [Notification templates](notification-templates.md) - every name a notification template can use, generated from the contract table of the renderer
-- **Adapters**
-  - **Agent adapters**
-    - [Concepts](agent-adapter-concepts.md) - kinds, package boundaries, and the ACP qualification
-    - [Add or refresh an agent adapter](agent-adapter-howto.md) - the ordered procedure for a new kind or a refresh of an existing one
-    - [Claude Code](claude-code-adapter-notes.md) - model mismatches and known traps
-    - [Codex](codex-adapter-notes.md) - process model and trust and approval collisions
-    - [Copilot CLI](copilot-adapter-notes.md) - Copilot through the generic ACP adapter, its usage records and quota pull
-    - [OpenCode](opencode-adapter-notes.md) - OpenCode through the generic ACP adapter and its usage export
-    - [Agent Client Protocol](agent-client-protocol-adapter-notes.md) - the generic ACP adapter: pinned schema artifact and runtime selection
-    - [Kiro CLI](kiro-adapter-notes.md) - Kiro through the generic ACP adapter
-    - [Gemini CLI](gemini-adapter-notes.md) - Gemini through the generic ACP adapter and its token accounting
-  - **Tracker and SCM adapters**
-    - [Jira](jira-adapter-notes.md) - tracker decisions and failure modes
-    - [Linear](linear-adapter-notes.md) - GraphQL costs and model mismatches
-    - [GitHub](github-adapter-notes.md) - SCM design decisions and traps
-    - [GitLab](gitlab-adapter-notes.md) - SCM design decisions and traps
-    - [Gitea](gitea-adapter-notes.md) - SCM design decisions and traps
-- **Architecture and design**
-  - **Architecture**
-    - [Architecture index](architecture.md) - the system at a glance and a routing table from task to section; the section files below are the source of truth
-    - [Problem statement](architecture/01-problem-statement.md) - what Sortie automates and how work splits between the orchestrator and the agent
-    - [Goals and non-goals](architecture/02-goals-and-non-goals.md) - what the system commits to and what it excludes
-    - [System overview](architecture/03-system-overview.md) - main components, the six abstraction layers, and their dependency rule
-    - [Core domain model](architecture/04-core-domain-model.md) - domain entities, their fields, and identifier normalization
-    - [Workflow specification](architecture/05-workflow-specification.md) - `WORKFLOW.md` discovery, the front-matter schema, and the prompt-template contract
-    - [Configuration specification](architecture/06-configuration-specification.md) - source precedence, dynamic reload, preflight validation, and the cheat sheet
-    - [Orchestration state machine](architecture/07-orchestration-state-machine.md) - issue states, the run-attempt lifecycle, and recovery rules
-    - [Polling, scheduling, and reconciliation](architecture/08-polling-scheduling-and-reconciliation.md) - the poll loop, candidate selection, concurrency caps, retries, and reconciliation
-    - [Workspace management and safety](architecture/09-workspace-management-and-safety.md) - workspace layout, retention, hooks, `.sortie` artifacts, and safety invariants
-    - [Agent adapter contract](architecture/10-agent-adapter-contract.md) - the adapter interface, session lifecycle, event types, and error mapping
-    - [Issue tracker integration contract](architecture/11-issue-tracker-integration-contract.md) - required tracker operations, normalization, the error contract, and the write boundary
-    - [CI feedback contract](architecture/12-ci-feedback-contract.md) - the CI status provider interface and CI feedback in the reconcile loop
-    - [PR review comment feedback contract](architecture/13-pr-review-comment-feedback-contract.md) - reading human review comments, fingerprinting, and debounce
-    - [Auto-merge reaction contract](architecture/14-auto-merge-reaction-contract.md) - the SCM write surface, merge preconditions, and the token-scope preflight
-    - [Bot review comment feedback contract](architecture/15-bot-review-comment-feedback-contract.md) - bot-author classification and non-debounced bot review dispatch
-    - [Merge conflict reaction contract](architecture/16-merge-conflict-reaction-contract.md) - conflict detection, episodic retry, and escalation
-    - [Prompt construction and context assembly](architecture/17-prompt-construction-and-context-assembly.md) - template inputs, rendering rules, and retry and continuation semantics
-    - [Logging, status, and observability](architecture/18-logging-status-and-observability.md) - logging conventions, the runtime snapshot, metrics, and the HTTP status surface with the roles its routes require
-    - [Failure model and recovery strategy](architecture/19-failure-model-and-recovery-strategy.md) - failure classes, restart recovery, and operator intervention points
-    - [Security and operational safety](architecture/20-security-and-operational-safety.md) - trust boundaries, filesystem safety, secret handling, and operator authentication
-    - [Reference algorithms](architecture/21-reference-algorithms.md) - pseudocode for startup, the poll tick, dispatch, and worker retry handling
-    - [Test and validation matrix](architecture/22-test-and-validation-matrix.md) - expected test coverage per area and the integration profile
-    - [Implementation checklist](architecture/23-implementation-checklist.md) - the definition of done: conformance requirements and operational validation
-    - [Persistence schema](architecture/24-persistence-schema.md) - the SQLite schema, table definitions, migration strategy, store ownership, and identity records
-    - [Webhook support](architecture/25-webhook-support.md) - the webhook-ingress design held as a future extension
-    - [Agent-authored workspace files](architecture/26-agent-authored-workspace-files.md) - the `.sortie/status` and `.sortie/review_verdict.json` files the agent leaves
-    - [SSH worker extension](architecture/27-appendix-a-ssh-worker-extension.md) - the optional remote-execution model for workers over SSH
-    - [Label command and read-only review contract](architecture/28-label-command-and-read-only-review-contract.md) - PR label-command detection and the read-only review and read-write fix dispatches
-    - [Merge completion reaction contract](architecture/29-merge-completion-reaction-contract.md) - the post-merge continuation trigger, the review wait, and terminal-target selection
-  - **Decisions**
-    - [Decision index](decisions/README.md) - every record with its status, in MADR format
-    - [Use Go as the core runtime](decisions/0001-use-go-as-core-runtime.md)
-    - [Use SQLite for persistence](decisions/0002-use-sqlite-for-persistence.md)
-    - [Use adapter interfaces for integration extensibility](decisions/0003-adapter-based-integration.md)
-    - [Use YAML front matter for workflow files](decisions/0004-workflow-file-format.md)
-    - [Use Go `text/template` for prompt rendering](decisions/0005-prompt-template-engine.md)
-    - [Use `fsnotify` for filesystem event watching](decisions/0006-use-fsnotify-for-file-watching.md)
-    - [Use handoff state transitions to signal agent completion](decisions/0007-handoff-state-and-tracker-writes.md)
-    - [Use an embedded dashboard with Prometheus metrics for observability](decisions/0008-observability-model.md)
-    - [Use an MCP stdio sidecar for agent tool execution](decisions/0009-mcp-stdio-sidecar-for-tool-execution.md)
-    - [Keep `TrackerAdapter` as a unified interface](decisions/0010-keep-tracker-adapter-unified.md)
-    - [Use first-match-wins dispatch rules in `WORKFLOW.md` front matter](decisions/0011-dispatch-rule-configuration.md) - superseded by the decision to let a dispatch rule carry its agent kind's settings
-    - [Extend `SCMAdapter` with write methods for auto-merge reactions](decisions/0012-auto-merge-reaction.md)
-    - [Use cumulative per-issue token counts for the agent cost budget](decisions/0013-agent-cost-budget.md)
-    - [Use an adapter family for operator notifications](decisions/0014-operator-notifications.md)
-    - [Detect PR label commands by polling the label-event journal](decisions/0015-pr-label-command-detection.md)
-    - [Place forge integrations in one package per forge](decisions/0016-place-forge-integrations-in-one-package-per-forge.md)
-    - [Close the tracker issue when a managed pull request merges](decisions/0017-close-tracker-issue-on-managed-pr-merge.md)
-    - [Bound workspace retention by age independently of tracker state](decisions/0018-bound-workspace-retention-by-age.md)
-    - [Keep usage data on the host and aggregate across instances by pull](decisions/0019-keep-usage-data-on-the-host.md)
-    - [Withhold the handoff transition only when absence of work is observed](decisions/0020-withhold-handoff-on-observed-absence-of-work.md)
-    - [Run self-review before ending the run on the completion signal](decisions/0021-run-self-review-before-ending-on-the-completion-signal.md)
-    - [Release a parked issue on a human gesture in the tracker](decisions/0022-release-a-parked-issue-on-a-human-gesture.md)
-    - [Scope the CI verdict to the pull request's current head](decisions/0023-scope-the-ci-verdict-to-the-current-head.md)
-    - [Start a new feedback epoch when the pull request head moves](decisions/0024-start-a-new-feedback-epoch-when-the-head-moves.md)
-    - [Refuse agent requests that only a human could answer](decisions/0025-refuse-agent-requests-only-a-human-could-answer.md)
-    - [Re-read the issue state before recording an absence failure](decisions/0026-re-read-issue-state-before-recording-absence-failure.md)
-    - [Give the consecutive-absence ceiling its own setting](decisions/0027-give-the-consecutive-absence-ceiling-its-own-setting.md)
-    - [Let the agent declare that nothing needed changing](decisions/0028-let-the-agent-declare-that-nothing-needed-changing.md)
-    - [Adopt the Agent Client Protocol as a single generic agent transport](decisions/0029-adopt-agent-client-protocol-as-a-generic-agent-transport.md)
-    - [Keep both kinds registered and retire a hand-written one only at parity](decisions/0030-keep-both-kinds-registered-and-retire-only-at-parity.md)
-    - [Let a dispatch rule carry the settings of the agent kind it selects](decisions/0031-let-a-dispatch-rule-carry-its-agent-kinds-settings.md)
-    - [Route Outbound Messages Through Per-Destination Event Subscriptions](decisions/0032-route-outbound-messages-through-per-destination-event-subscriptions.md)
-    - [Advance an issue to the next stage by swapping a stage label](decisions/0033-advance-an-issue-to-the-next-stage-by-swapping-a-stage-label.md)
-    - [Build the dashboard as a React application committed and embedded in the binary](decisions/0034-build-the-dashboard-as-an-embedded-react-application.md)
-    - [Retain agent events per run and stream them on the change stream](decisions/0035-retain-agent-events-per-run-and-stream-them-on-the-change-stream.md)
-    - [Label usage, runtime and exit counters by model](decisions/0036-label-usage-runtime-and-exit-counters-by-model.md)
-    - [Supply a built-in prompt for every reaction run](decisions/0037-supply-a-built-in-prompt-for-every-reaction-run.md)
-    - [Price runs from a layered rate table and record the price when the run is written](decisions/0038-price-runs-from-a-layered-rate-table-and-record-the-price-at-write.md)
-    - [Account for agent spend in one usage component fed by each runtime's own reports](decisions/0039-account-for-agent-spend-in-one-usage-component.md)
-    - [Keep the Codex and Claude Code kinds as the routes to their CLIs](decisions/0040-keep-the-codex-and-claude-code-kinds-as-the-routes-to-their-clis.md)
-    - [Reset a usage-limit refusal at the latest reset of its gating windows](decisions/0041-reset-a-usage-limit-refusal-at-the-latest-reset-of-its-gating-windows.md)
-    - [Hand the agent every unseen issue comment through one shared feed](decisions/0042-hand-the-agent-every-unseen-issue-comment-through-one-shared-feed.md)
-    - [Keep stable routes of the JSON API backward compatible within `v1`](decisions/0043-keep-stable-routes-of-the-json-api-backward-compatible-within-v1.md)
-    - [Let a dispatch rule set the model and launch arguments of a protocol runtime](decisions/0044-let-a-dispatch-rule-set-the-model-and-launch-arguments-of-a-protocol-runtime.md)
-    - [Run one coordinator over one store per trust boundary](decisions/0045-run-one-coordinator-over-one-store-per-trust-boundary.md)
-    - [Let operators replace notification text with templates over a versioned variable set](decisions/0046-let-operators-replace-notification-text-with-templates-over-a-versioned-variable-set.md)
-    - [Own operator accounts in the store and authenticate them on one listener](decisions/0047-own-operator-accounts-in-the-store-and-authenticate-them-on-one-listener.md)
-    - [Hold the handoff until the pull request's checks finish](decisions/0048-hold-the-handoff-until-the-pull-requests-checks-finish.md)
-- **Process**
-  - [Contributing](../CONTRIBUTING.md) - setup, making a change, code and testing conventions, commits and PRs
-  - [Releasing](../RELEASING.md) - the ordered checklist for cutting a release
+This is the only index of `docs/`: one line per document, grouped by directory. Find the line that names your subject and open that document. The document wins over its index line.
+
+**Where a setting is described.** Each block of `WORKFLOW.md` has one document, with the key, type, default, environment variable, and reload in a table at its top. [The workflow file](configuration/workflow-file.md#top-level-keys) names the document of every top-level key. Keys of one tracker or agent runtime are also in its adapter notes.
+
+## Start here
+
+- [overview.md](overview.md): purpose, goals, non-goals, components, layers, external dependencies, deployment, webhooks
+- [domain-model.md](domain-model.md): issue, run attempt, live session, retry entry: fields, identifiers, who owns runtime state
+- [security.md](security.md): trust boundary, secret masking, what an agent can reach, untrusted input, outbound requests
+
+## Configuration
+
+- [workflow-file.md](configuration/workflow-file.md): `WORKFLOW.md`: where it is found, front matter, parsing, top-level keys, unknown keys, examples
+- [loading-and-reload.md](configuration/loading-and-reload.md): which source wins, environment overrides, `.env`, `SORTIE_*`, `$VAR`, value types, reload while running
+- [validation.md](configuration/validation.md): `sortie validate`, dispatch preflight, warnings, advisories, form of errors
+- [tracker-settings.md](configuration/tracker-settings.md): `tracker`: endpoint, key, project, `query_filter`, state lists, handoff and in-progress states, `handoff_evidence`
+- [agent-settings.md](configuration/agent-settings.md): `agent`: kind, command, time limits, `max_turns`, concurrency, session, token, and cost ceilings
+- [agent-kind-settings.md](configuration/agent-kind-settings.md): `claude-code` and `codex` blocks, `model`, `effort`, `mcp_config`
+- [agent-client-protocol-settings.md](configuration/agent-client-protocol-settings.md): `args`, `env`, `permissions`, `config_options`, model not applied
+- [retired-agent-kinds.md](configuration/retired-agent-kinds.md): how a retired agent kind is converted to its replacement
+- [hooks.md](configuration/hooks.md): `hooks`: when each runs, shell, variables, secrets, timeouts, leftover processes
+- [prompt-templates.md](configuration/prompt-templates.md): variables, functions, partials, turns of a run, template errors
+- [reaction-prompts.md](configuration/reaction-prompts.md): variables of a reaction run (`ci_failure`, `review_comments`), built-in prompts
+
+## Orchestration
+
+- [polling-and-selection.md](orchestration/polling-and-selection.md): `polling`, poll tick, eligible candidates, slots, concurrency, held issues
+- [candidate-order.md](orchestration/candidate-order.md): `dispatch.candidate_order`: how waiting issues are sorted
+- [dispatch-rules.md](orchestration/dispatch-rules.md): `dispatch`: rules, match keys, rule settings, what a claim keeps
+- [stages.md](orchestration/stages.md): stage labels, `next`, chains, passes, hops and their ceiling, waiting for the target label
+- [once-mode.md](orchestration/once-mode.md): `sortie --once`: issues taken, exit status, result file
+- [blockers.md](orchestration/blockers.md): when a blocker stops an issue, read budget, failed reads
+- [run-lifecycle.md](orchestration/run-lifecycle.md): claim states, steps of a run attempt, turn loop, what each worker exit does
+- [retry-and-backoff.md](orchestration/retry-and-backoff.md): retry slot, what starts a retry, backoff delay, put-back reasons, what a retry keeps, retry on request
+- [usage-limit-hold.md](orchestration/usage-limit-hold.md): provider usage limit: how a refusal is recognized, reset, hold
+- [spend-ceilings.md](orchestration/spend-ceilings.md): session, token, and money budgets per issue, daily, weekly, and monthly ceilings, budget holds
+- [reconciliation.md](orchestration/reconciliation.md): stall detection, tracker state refresh, when an active run is stopped
+- [parks.md](orchestration/parks.md): issues that wait for a person: reasons, parking label, release
+- [handoff.md](orchestration/handoff.md): moving a finished issue to a person: conditions, evidence of work, withheld handoff, absence ceiling, target state, failed write
+- [handoff-hold.md](orchestration/handoff-hold.md): `hold_handoff`: waiting for pull request checks before the handoff
+- [handoff-hold-checks.md](orchestration/handoff-hold-checks.md): which checks count, verdict, required checks that wait for a person, token rights
+- [handoff-hold-end.md](orchestration/handoff-hold-end.md): reasons a hold ends, delayed handoff write, what a person is told
+- [self-review.md](orchestration/self-review.md): `self_review`: iterations, verification commands, `review_verdict.json`
+- [comment-feed.md](orchestration/comment-feed.md): `comment_feed`: whose issue comments reach the agent, when one counts as given
+- [issue-outcome.md](orchestration/issue-outcome.md): record of how the latest work ended, which record wins
+- [startup-and-recovery.md](orchestration/startup-and-recovery.md): startup steps in order, runs active at the stop, recovery of pending reactions
+- [workspaces.md](orchestration/workspaces.md): `workspace`: path, key, reuse, removal, retention sweep, path containment
+
+## Reactions to pull requests
+
+- [watch.md](reactions/watch.md): rules all reactions share: common settings, start, marks, tries, `watch_window_ms`, ends, restart
+- [waits.md](reactions/waits.md): why nothing happens on a pull request: `wait` values, next check
+- [escalation.md](reactions/escalation.md): `escalation`, `escalation_label`: triggers, effect, what ends one
+- [triage-command.md](reactions/triage-command.md): `triage`: a script that answers before an agent runs
+- [ci-feedback.md](reactions/ci-feedback.md): `ci_failure`: head, check status, CI fix run, log excerpt
+- [review-comments.md](reactions/review-comments.md): `review_comments`: human reviews, debounce, continuation budget
+- [outdated-comments.md](reactions/outdated-comments.md): comments outdated by a push: which still reach a run
+- [bot-review.md](reactions/bot-review.md): `bot_review`: who counts as a bot, selection, escalation
+- [merge-conflict.md](reactions/merge-conflict.md): `merge_conflicts`: detection, rebase run, conflict episode
+- [auto-merge.md](reactions/auto-merge.md): `auto_merge`: preconditions, merge call, token scope check
+- [label-commands.md](reactions/label-commands.md): `label_commands`: review and fix runs started by a label
+- [merge-completion.md](reactions/merge-completion.md): `merge_completion`: moving the tracker issue after the merge
+
+## Trackers and forges
+
+- [tracker-contract.md](trackers/tracker-contract.md): what a tracker adapter provides: reads, writes, normalization, priority, paging, error kinds
+- [tracker-writes.md](trackers/tracker-writes.md): what Sortie writes: transitions, labels, comments
+- [label-states.md](trackers/label-states.md): issue state from labels on GitHub, Gitea, and GitLab
+- [forge-contract.md](trackers/forge-contract.md): `SCMAdapter`, `CIStatusProvider`: operations, errors, registration
+- [forge-adapters.md](trackers/forge-adapters.md): what the GitHub, Gitea, and GitLab adapters share
+- [file-tracker.md](trackers/file-tracker.md): issues from a JSON file (`kind: file`): fields, null values, comments, errors
+
+## Agents
+
+- [adapter-contract.md](agents/adapter-contract.md): what an agent adapter provides: operations, declarations, permission requests, sessions, timeouts, error kinds, turn outcome
+- [process-lifecycle.md](agents/process-lifecycle.md): agent process: launch, environment, signals and grace, process groups, reaping, streams
+- [events.md](agents/events.md): agent event types, fields, messages, `tool_result`
+- [usage-accounting.md](agents/usage-accounting.md): token counters, sources, unmeasured runs, completeness, split by model
+- [turn-records.md](agents/turn-records.md): tokens, cost, and tool calls recorded per turn
+- [usage-windows.md](agents/usage-windows.md): provider quota windows (plan limits) and how Sortie asks for them
+- [tools.md](agents/tools.md): Sortie's tools over MCP: `tracker_api`, `sortie_status`, `workspace_history`, `cost_budget`, `notify_operator`
+- [status-file.md](agents/status-file.md): `.sortie/status`: `blocked`, `needs-human-review`, `no-change-needed`, format, when it is read and removed
+- [workspace-files.md](agents/workspace-files.md): `.sortie/scm.json`, `dispatch.json`, reserved names, links
+- [credential-verification.md](agents/credential-verification.md): credential check before the first turn, cache, refusal
+- [ssh-workers.md](agents/ssh-workers.md): `worker`: remote hosts, environment, stop, requirements
+
+## Adapter notes: working notes per integration
+
+- [jira-adapter-notes.md](jira-adapter-notes.md): Jira Cloud and Data Center: credentials, JQL, blockers, transitions
+- [linear-adapter-notes.md](linear-adapter-notes.md): Linear: team key, GraphQL errors, labels, paging, rate limits
+- [github-adapter-notes.md](github-adapter-notes.md): GitHub: fields, checks, label journal, job log, merge, rate limits
+- [gitea-adapter-notes.md](gitea-adapter-notes.md): Gitea and Forgejo: token scopes, labels, reviews, statuses
+- [gitlab-adapter-notes.md](gitlab-adapter-notes.md): GitLab: project path, labels, mergeability, pipelines, bots
+- [agent-client-protocol-adapter-notes.md](agent-client-protocol-adapter-notes.md): shared protocol kind: pinned schema, usage declarations, limits
+- [claude-code-adapter-notes.md](claude-code-adapter-notes.md): Claude Code: turn end, journal, usage, resume
+- [codex-adapter-notes.md](codex-adapter-notes.md): Codex: app server, approvals, trusted projects, rollout file
+- [copilot-adapter-notes.md](copilot-adapter-notes.md): Copilot CLI: token records, quota, trust
+- [opencode-adapter-notes.md](opencode-adapter-notes.md): OpenCode: permissions, usage export, limits
+- [kiro-adapter-notes.md](kiro-adapter-notes.md): Kiro CLI: credits, usage and token limits
+- [gemini-adapter-notes.md](gemini-adapter-notes.md): Gemini CLI: entry points, usage limits, trust
+
+## Observability
+
+- [logging.md](observability/logging.md): `logging`: level, format, record fields, masking
+- [log-records-issues.md](observability/log-records-issues.md): log messages on dispatch, runs, handoff, parks, stages, reactions
+- [log-records-budgets.md](observability/log-records-budgets.md): log messages on budgets and spend ceilings
+- [log-records-service.md](observability/log-records-service.md): log messages on start, stop, configuration, sweep, HTTP server
+- [log-records-access.md](observability/log-records-access.md): log messages on refused callers, setup, accounts
+- [metrics.md](observability/metrics.md): `GET /metrics`: every Prometheus metric and its labels
+- [notifications.md](observability/notifications.md): `notifications`: events, receivers, `tracker_comment`, deprecated keys
+- [notification-delivery.md](observability/notification-delivery.md): Slack, Telegram, Discord, webhook body, secrets, failures
+- [notification-template-rules.md](observability/notification-template-rules.md): writing a template: syntax, `locale`, escaping, `--render`
+- [notification-templates.md](notification-templates.md): generated: values and functions per event; same data in [notification-templates.json](notification-templates.json)
+- [attention.md](observability/attention.md): attention list: causes, severity, item identity, acknowledgement
+- [status-sentences.md](observability/status-sentences.md): wording of `status_text`, stall and hold texts, `next_outcomes`
+- [health-checks.md](observability/health-checks.md): `/livez`, `/readyz`, probes during a stop, Kubernetes values
+- [run-statistics.md](observability/run-statistics.md): `sortie stats`, `/api/v1/stats`: ranges, breakdowns, missing figures
+- [pricing.md](observability/pricing.md): `token_rates`, `price_table`: rate lookup, cost, download
+- [event-retention.md](observability/event-retention.md): stored agent events of a run: limits and pruning
+
+## Server and API
+
+- [http-server.md](server/http-server.md): `server`: port, TLS, reverse proxy, credentials over plain HTTP
+- [authentication.md](server/authentication.md): roles, modes, order of checks, `Host` allowlist, cross-origin, refusals
+- [sessions-and-passwords.md](server/sessions-and-passwords.md): sign-in, cookie, passwords, invite and reset links
+- [external-sign-in.md](server/external-sign-in.md): OIDC single sign-on, group to role mapping, proxy assertion, identity headers
+- [api-tokens.md](server/api-tokens.md): service accounts, personal tokens, expiry, replacement, leak
+- [declarative-access.md](server/declarative-access.md): `access`: accounts and tokens declared in the workflow file
+- [admin-commands.md](server/admin-commands.md): first administrator, setup token, recovery, `sortie admin`, host socket
+- [audit-trail.md](server/audit-trail.md): who changed what: recorded events, reading, export
+- [dashboard.md](server/dashboard.md): dashboard rules: refetch, pausing, unknown figures, roles
+- [dashboard-access.md](server/dashboard-access.md): sign-in screens, exposure banner, serving `/ui/`
+- [api-rules.md](server/api-rules.md): JSON API: parameters, errors, null and zero, paging, operator actions
+- [issue-status.md](server/issue-status.md): `status` precedence, order of `active`, `pr_loop`
+- [event-stream.md](server/event-stream.md): `GET /api/v1/events`: frames, signals, reset, reconnect
+- [openapi.json](openapi.json): generated: every route, parameter, and member. Read it with `jq`, never as a whole
+
+List the operations:
+
+```sh
+jq -r '.paths | to_entries[] | .key as $path | .value | to_entries[] | "\(.key) \($path): \(.value.summary)"' docs/openapi.json
+```
+
+Show one path with the schemas it names:
+
+```sh
+jq --arg path /api/v1/refresh '.components.schemas as $all | .paths[$path] | ., ([.. | objects | ."$ref" // empty | split("/") | last] | unique | map({(.): $all[.]}) | add)' docs/openapi.json
+```
+
+A schema can name further schemas. Show one by name:
+
+```sh
+jq '.components.schemas.RefreshResponse' docs/openapi.json
+```
+
+## Storage
+
+- [stores-and-migrations.md](storage/stores-and-migrations.md): `db_path`, one Sortie per database, store lock, migrations, SQLite, PostgreSQL, standby, leases
+- [tables-runs.md](storage/tables-runs.md): `run_history`: columns, status, tokens, recorded cost
+- [tables-usage.md](storage/tables-usage.md): usage by model, turns, events, session metadata, totals
+- [tables-issues.md](storage/tables-issues.md): retries, parks, holds, hops, outcomes, notices, comments
+- [tables-reactions.md](storage/tables-reactions.md): fingerprints, escalations, activity, triage answers
+- [tables-identity.md](storage/tables-identity.md): principals, roles, sessions, tokens, `audit_events`
+
+## Contributing
+
+- [testing.md](contributing/testing.md): contract rules, conformance suites, live suites, nightly runs
+- [adding-an-agent-adapter.md](contributing/adding-an-agent-adapter.md): steps for a new agent kind or protocol runtime, or to remove a kind
+- [runtime-qualification.md](contributing/runtime-qualification.md): `tools/qualify`: cases, grades, verdicts, refresh
+- [CONTRIBUTING.md](../CONTRIBUTING.md): setup, code conventions, commits, pull requests
+- [RELEASING.md](../RELEASING.md): release checklist
+
+## Decisions
+
+- [decisions/README.md](decisions/README.md): why Sortie is built this way: every decision record with its status

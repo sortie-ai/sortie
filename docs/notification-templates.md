@@ -27,14 +27,16 @@ The operator view of `slack`, `telegram`, and `discord` adds the object `run`. T
 | Name | Kind | Values | May be empty | Meaning |
 | --- | --- | --- | --- | --- |
 | `run` | object |  |  | The run that produced the event |
-| `run.session_id` | string |  | yes | The session identifier, empty until one is accepted |
+| `run.session_id` | string |  | yes | The session identifier, empty until one is accepted and on an event no dispatch produced |
 | `run.dispatch_id` | string |  | yes | The dispatch identifier, empty on an event no dispatch produced |
-| `run.attempt` | int |  |  | The retry or continuation attempt, 0 on the first run |
-| `run.has_attempt` | bool |  |  | Whether the notification carries an attempt |
-| `run.agent` | string |  | yes | The dispatch-frozen agent kind, empty when none is resolved |
+| `run.attempt` | int |  |  | The retry or continuation attempt, 0 on the first run and on an event no dispatch produced |
+| `run.has_attempt` | bool |  |  | Whether the notification carries an attempt, false on the first run and on an event no dispatch produced |
+| `run.agent` | string |  | yes | The dispatch-frozen agent kind, empty when none is resolved and on an event no dispatch produced |
 | `run.source` | string |  | yes | The Sortie instance, the host name by default, empty when the host name is unknown |
 | `run.sent_at` | string |  |  | The send time |
 | `run.chain_id` | string |  | yes | The stage chain identifier, empty except on a stage event |
+
+No dispatch produces an escalation event, `auto_merge.merged`, `budget.held`, or `handoff.held`.
 
 ## Events
 
@@ -64,7 +66,7 @@ The event offers no values beyond the common ones.
 | Name | Kind | Values | May be empty | Meaning |
 | --- | --- | --- | --- | --- |
 | `elapsed_seconds` | float (seconds) |  |  | Run time |
-| `retry_scheduled` | bool |  |  | The issue is re-queued |
+| `retry_scheduled` | bool |  |  | A retry is scheduled |
 | `next_attempt` | int |  |  | The scheduled attempt, 0 when no retry is scheduled |
 
 ### `escalation.ci_failure`
@@ -94,7 +96,7 @@ The event offers no values beyond the common ones.
 
 | Name | Kind | Values | May be empty | Meaning |
 | --- | --- | --- | --- | --- |
-| `ref` | string |  |  | The commit under test |
+| `ref` | string |  |  | The commit under test, or the branch when no commit is known |
 | `attempts` | int |  |  | CI-fix continuations run |
 | `failing_count` | int |  |  | Failing checks |
 | `has_failing_checks` | bool |  |  | failing_count is above zero |
@@ -114,7 +116,7 @@ The event offers no values beyond the common ones.
 | --- | --- | --- | --- | --- |
 | `pr_number` | int |  |  | The pull request |
 | `branch` | string |  |  | The pull request branch |
-| `turns` | int |  |  | Turns taken |
+| `turns` | int |  |  | Continuation turns run |
 
 #### Case `triage`
 
@@ -129,7 +131,7 @@ The event offers no values beyond the common ones.
 | Name | Kind | Values | May be empty | Meaning |
 | --- | --- | --- | --- | --- |
 | `pr_number` | int |  |  | The pull request |
-| `turns` | int |  |  | Turns taken |
+| `turns` | int |  |  | Continuation turns run |
 
 #### Case `triage`
 
@@ -219,7 +221,7 @@ The event offers no values beyond the common ones.
 
 | Name | Kind | Values | May be empty | Meaning |
 | --- | --- | --- | --- | --- |
-| `ref` | string |  | yes | The commit under test |
+| `ref` | string |  | yes | The pushed commit, empty when it is not known |
 | `pr_number` | int |  |  | The pull request |
 | `limit_seconds` | float (seconds) |  |  | The longest the handoff waits |
 
@@ -230,7 +232,7 @@ The event offers no values beyond the common ones.
 | `from_stage` | string |  |  | The source stage rule |
 | `to_stage` | string |  |  | The target stage rule |
 | `hop_count` | int |  |  | The hop count |
-| `stage_reason` | string | `failed`, `ceiling` | yes | Why the issue was not advanced, empty on an advanced stage |
+| `stage_reason` | string | `failed`, `ceiling` | yes | Always empty on this event |
 
 ### `stage.not_advanced`
 
@@ -239,7 +241,7 @@ The event offers no values beyond the common ones.
 | `from_stage` | string |  |  | The source stage rule |
 | `to_stage` | string |  |  | The target stage rule |
 | `hop_count` | int |  |  | The hop count |
-| `stage_reason` | string | `failed`, `ceiling` | yes | Why the issue was not advanced, empty on an advanced stage |
+| `stage_reason` | string | `failed`, `ceiling` | yes | Why the issue was not advanced: the next label could not be added, or the hop ceiling was reached |
 
 ### `agent.message`
 

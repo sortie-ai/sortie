@@ -1,170 +1,245 @@
 # Gitea adapter notes
 
-What to know before you change `internal/scm/gitea`: the design decisions behind it, the places Gitea's model does not line up with ours, and the traps that cost someone a day.
+Working notes for whoever changes the Gitea adapter (`gitea` as `tracker.kind` or as the `provider` of a reaction), and the meaning of the `tracker` keys for this kind. Gitea is self-hosted, and the adapter uses its REST API v1 only, because Gitea has no GraphQL. Rules that GitHub and GitLab share are in [forge-adapters.md](trackers/forge-adapters.md), and how labels become a state is in [label-states.md](trackers/label-states.md).
 
-Last updated: 2026-12-31
+## Forgejo and Codeberg
 
-## Shape of the package
+Forgejo and Codeberg come from the same code and use the same base path, header, and paging. The adapter keeps to routes that both have: issues, comments, labels by id, and paging by `Link`. So they should work with this kind, but **no test runs against them**. The projects have diverged, at least in the label routes. Treat a Forgejo server as untested until the live suite has run on it.
 
-One package registers three kinds under the name `gitea`: the tracker, the SCM adapter, and the CI status provider. That is the same combined layout the GitHub adapter uses, and the `internal/scm/` boundary rules apply unchanged: no cross-adapter imports, no importing the orchestrator, and every external response normalized to a domain type before it leaves the package. The orchestrator and `cmd/sortie` reach all three through `internal/registry` and never call into this package directly.
+## Settings
 
-There is no Gitea client library in the dependency set and there should not be one; the zero-runtime-dependency model is the reason. Transport, pagination, and preflight backoff come from `internal/httpkit`, label-state derivation and normalization from `internal/issuekit`, and the forge decisions every SCM adapter shares (error conversion, merge-conflict promotion, bot classification, sortable event ids, the CI aggregate and merge gate) come from `internal/scm/scmcore`. The overlap with the GitHub adapter is transport-shaped rather than domain-shaped, which is why the two share `httpkit` and no base structs.
+The keys are those of every tracker, described in [tracker-settings.md](configuration/tracker-settings.md). For Gitea they mean:
 
-Gitea serves no GraphQL. The REST surface is the whole contract, so anything the GitHub adapter answers with one GraphQL field has to be composed here from several REST reads.
+| Key | Meaning |
+| --- | --- |
+| `endpoint` | The address of the server, for example `https://gitea.example.com`. Required, because there is no public default. |
+| `api_key` | An access token, sent as `Authorization: token <key>`. |
+| `project` | The repository as `owner/repo`, with exactly one slash. |
+| State keys | Names of labels. A missing label is [created on demand](#missing-labels-are-created). |
+| `query_filter` | Parameters of the issue list, see [Query filter](#query-filter). |
 
-## Where Gitea's model does not match ours
+The adapter appends `/api/v1` to the address and accepts an address that already ends in it. `SORTIE_GITEA_TOKEN` is only the variable name that `sortie validate` suggests and no setting of its own.
 
-**No workflow states.** A Gitea issue is open or closed; there is no transition graph and no close-reason field. The adapter derives workflow state from repository labels and couples that to the native flag: a terminal transition also closes the issue, an active transition on a closed issue reopens it. An open issue with no state label is in no state and is never dispatched: labeling an issue is how an operator hands it to Sortie. A closed issue reads terminal whatever its labels, as the terminal label it carries or else as the first configured terminal state, so a workflow names at least one terminal state. This is deliberately the same convention the GitHub adapter uses, so operator configuration is uniform across the open/closed trackers.
+As the `provider` of a reaction, Gitea needs `api_key` and `endpoint`, from [the sources every forge has](trackers/forge-contract.md#registration-and-configuration). `project` is optional there and serves only the [startup check for auto-merge](#token-scopes).
 
-**No review decision.** Gitea has no aggregate review verdict, so `GetReviewDecision` folds one out of the review list, the pull request's requested-reviewers signal, and the base branch's `required_approvals`: latest decision per reviewer wins, any standing changes-requested loses, review-required when `required_approvals` exceeds the number of official approvals, otherwise any approval wins, otherwise a non-empty requested-reviewer list means review-requested, which is not a wait on approval. The base branch comes from a separate branch read, encoded as the branch delete encodes it, and a 404 means no rule. Stale approvals count: Gitea counts one unless the rule sets ignore-stale-approvals, a setting only the admin-only protection route shows. Ordering depends on the review timestamp parsing; a value that will not parse fails the read rather than silently sorting to the epoch.
+```markdown
+---
+tracker:
+  kind: gitea
+  endpoint: https://gitea.example.com
+  api_key: $SORTIE_GITEA_TOKEN
+  project: sortie-ai/sortie
+  active_states: [backlog, in-progress]
+  terminal_states: [done, wontfix]
+  handoff_state: review
+---
 
-**The user's type is not always rendered.** Newer Gitea renders the user's type on a comment's author (`User`, `Organization`, or `Bot`), and the adapter reads `User` as a person and `Bot` as a bot. Forgejo and older Gitea render no type, and the kind is empty there, never a person: a bot on those servers cannot be told from a human by the payload, and no username pattern stands in for it.
+Fix {{ .issue.identifier }}: {{ .issue.title }}
+```
 
-**No priority, no issue type, no parent.** None of these concepts exist. The corresponding domain fields are always empty. Do not add a synthetic mapping for them.
+### Query filter
 
-**Two issue numbers, one usable.** Every issue carries a repo-scoped index and an instance-global id. Only the index is accepted by any per-issue route, and the same entity read through the pull route and the issue route reports two different global ids. Store the index; treat the global id as a trap. The adapter maps both `ID` and `Identifier` to the index and qualifies `DisplayID` to `owner/repo#N` so a bare index is never ambiguous across repositories.
+`query_filter` holds URL parameters for the repository's issue list, joined with `&`. Which reads they narrow is in the [tracker contract](trackers/tracker-contract.md#the-query-filter).
 
-**Mergeability is one boolean.** There is no state string and no tri-state "still computing". The mapping is therefore lossy on purpose: a draft is blocked, a mergeable non-draft is clean, everything else is unknown. A merge conflict and an in-progress recheck are indistinguishable and both land on unknown, which the auto-merge state machine re-enqueues instead of treating as a hard conflict. Do not try to recover a richer signal from this field.
+```yaml
+tracker:
+  kind: gitea
+  # Only issues assigned to the automation account.
+  query_filter: "assigned_by=hermes-bot"
+```
 
-## Label traps
+- `state`, `type`, `page`, and `limit` belong to the adapter. A filter with one of them is a configuration error, at the start and in `sortie validate`.
+- Gitea knows `labels`, `q`, `milestones`, `since`, `before`, `created_by`, `assigned_by`, and `mentioned_by`. Any other key is passed on with the warning `query_filter contains an unrecognized key`. Gitea ignores it and returns every open issue, so a typing error widens the selection.
+- `labels` requires all named labels, with their exact letter case. **One name that matches no label switches the whole filter off.** At the start the adapter logs `query_filter label does not resolve against repository labels` for each such name and goes on, since the label may still be created. For these reasons the adapter never uses this parameter to [select by state](trackers/label-states.md#candidates).
+- `mentioned_by` does not match an issue whose author mentions themselves. This was seen on the tested version and is not documented.
 
-These are the reason the label plumbing looks more elaborate than it should.
+### Checks of `sortie validate`
 
-**Attaching an unknown label name returns success and does nothing.** Not a 422, not a 404, but a 2xx with an unchanged issue. Any flow that trusts the server to reject a bad label name no-ops invisibly, and a state transition that silently does not happen is the worst outcome available. The adapter therefore resolves every name to a numeric label id itself and attaches by id, never by name. Attaching by id is what makes a resolution failure loud.
+| Check | Severity | Reported when |
+| --- | --- | --- |
+| `tracker.endpoint.missing`, `tracker.endpoint.invalid` | error | No address, or not an absolute `http` or `https` address with a host |
+| `tracker.endpoint.insecure` | warning | The address uses `http`, so the token travels unencrypted |
+| `tracker.endpoint.api_suffix` | warning | The address already ends in `/api/v1` |
+| `tracker.project.format` | error | Not `owner/repo`, or white space in it |
+| `tracker.api_key.sortie_gitea_token_hint`, `tracker.api_key.sortie_gitea_token_missing` | warning | The key is empty |
+| `tracker.api_key.gitea_whitespace` | warning | White space stands around the key, which then fails |
+| `tracker.active_states.untrimmed_element`, `tracker.terminal_states.untrimmed_element` | warning | White space stands around a label name, which then never matches |
+| `tracker.states.overlap` | warning | One name is in both lists |
+| `tracker.query_filter.invalid` | error | The filter does not parse or uses a reserved key |
 
-**Removal is by numeric id only.** A name in the id slot is rejected, and the rejection status is not stable across releases, so do not key on it. Resolve first; the adapter never puts a name in that slot. The id comes from the issue's own label list and not from the repository catalog, because an organization label is attached to the issue and absent from the repository catalog, so a catalog lookup finds nothing to delete. The tracker adapter's removal, its state-label removal during a transition, and the pull request label command all read that list and delete each matching label by the id it reports; the name comparison ignores letter case, and the pull request command trims its label first.
+### Checks at the start
 
-**The organization label read answers 403 to a token scoped without `read:organization`, whoever owns the repository.** Gitea and Forgejo both check the token's scopes before they resolve the owner, so the 404 a user-owned repository gives arrives only for a token that has the scope. The active label check reads either answer as no organization labels and checks the repository's own labels; when an active label, or a label `dispatch.candidate_order` writes, is then missing, the 403 also logs a warning naming the scope, because on an organization repository that label may be an organization label the check could not see. A 401 or any other failure still ends the check with a warning.
+The tracker adapter reads the user of the token and then the repository. Without the second read, a wrong `project` would show up as "not found" on every later call, and Gitea's answer does not say whether the repository or the issue is missing. The retries are those of [every checked start](trackers/tracker-contract.md#checks-at-construction).
 
-**A delete of an id that vanished between the read and the delete answers 404 or 422, depending on the release.** Both are treated as a rejection that the next read of the issue's labels settles: the removal stands when the label is gone, and the rejection is returned when it is still there. The delete answers 204 with no label set, so every removal is confirmed by that read, and an attach is confirmed by the label list in its response.
+## Token scopes
 
-**The server-side `labels` list filter is unusable for correctness.** It is AND across the listed names (an issue must carry all of them) despite documentation to the contrary, it matches case-sensitively while our configured state names are lowercased, and a name that resolves to no label silently disables the whole filter and returns everything. Any one of those disqualifies it for state scoping; the adapter filters states client-side instead. When an operator puts `labels=` in `query_filter`, construction resolves those names against the repository catalog and warns about each one that does not resolve, turning the silent foot-gun into a visible diagnostic.
+A token needs these scopes:
 
-**The label catalog must be paged to exhaustion.** A first-page-only resolver will miss a label defined later in the catalog and then either fail to resolve a real label or create a duplicate of it.
+| Scope | Used for |
+| --- | --- |
+| `write:issue` | Everything the tracker does, creating a label included |
+| `write:repository` | Merging and deleting a branch; Gitea has no finer scopes for the two |
+| `read:user` | The check of the token at the start |
+| `read:organization` | Optional: [labels of an organization](#organization-labels-need-a-scope) |
 
-**Missing state labels are created, not required.** The GitHub adapter can require pre-created labels because a bad name fails loudly there. Here it cannot, so the adapter creates the label on demand instead. Creation needs a color as well as a name.
+A write scope includes the read. A token that may not read the user or the repository fails at the start. A missing `write:issue` shows only at the first call that needs it.
 
-## Review comments: anchors, and the absence of a staleness signal
+**Gitea does not tell a token's scopes.** They appear only in the text of a refused write. The `permissions` of a repository describe the user and not the token: a read-only token of an administrator still shows `push`. The startup check for auto-merge can therefore test only the user's right, see [auto-merge.md](reactions/auto-merge.md#tokens-whose-scopes-cannot-be-read). When a merge or the deletion of a branch is refused for its scope, the adapter rewrites the message so that it names `write:repository`.
 
-This is the most expensive thing in the file to have got wrong.
+## Fields of an issue
 
-The two positional fields on a review comment are **file line numbers, not diff offsets**, and they select the *side* of the diff rather than the freshness of the anchor: one is the new-side line, the other the old-side line, and each is zero when the comment is not anchored to that side. A reader that treats them as diff offsets silently attaches the comment to the wrong line. The adapter takes the new side when it is positive, else the old side, else zero, which keeps the mapping total over every integer pair the route can return.
+- Priority, issue type, and parent do not exist in Gitea and stay empty. Do not derive them from something else.
+- `branch_name` is the issue's `ref`, passed on unchanged.
+- The assignee is the first of the issue's assignees.
+- The list comes newest first and has no sort parameter, so the adapter sorts candidates by creation time.
+- Blockers come from `/issues/{index}/dependencies`. The listing does not carry them, so they are read [for one candidate at a time](orchestration/blockers.md#the-read-budget-of-a-pass).
 
-A zero new-side position therefore **does not mean outdated**. It means the comment is anchored to the old side, which is true the moment the comment is created.
+**Use the index, never the global id**, as on [every forge](trackers/forge-adapters.md#pull-requests-among-issues). The global id even differs when the same pull request is read as an issue.
 
-The route exposes no invalidation field at all. Upstream's internal comment model carries one; the API converter does not put it on the wire. Nothing else is a substitute:
+### The type of a user is not always there
 
-- The commit id on a comment is a *line blame* on the new side and the head-at-creation on the old side. Neither half moves on a later push, and the new-side value routinely names a commit that was never the pull request head. Comparing it against the current head looks like a staleness check and is not one.
-- The review-level stale flag is a generation marker: it flips on any push regardless of what the push touched.
-- The comment's update timestamp moves for an invalidating push, for an ordinary body edit, and not at all for a push that leaves the anchors intact, so it is a superset of invalidation rather than a synonym.
+Newer Gitea gives the type of a comment's author. `User` is a person and `Bot` a bot. Forgejo and older Gitea give none, and any other value is unknown as well. The kind is then empty and never "person". No pattern in the name takes its place.
 
-So the adapter never marks a Gitea review comment outdated. Deriving it from any of the above would drop live feedback on arrival and drop the rest of a review the moment any push lands, which is a stall rather than a fix.
+Reviews do not use the type. For the author of a review, only `bot_usernames` tells a bot from a person, see [bot-review.md](reactions/bot-review.md#who-counts-as-a-bot).
 
-Comments anchored to neither side, and comments anchored outside the diff entirely, are both accepted by the write side and read back intact. Handle them; do not assume the forge rejects them.
+## Labels
 
-## Combined commit status: two traps in one response
+### An unknown name attaches nothing and succeeds
 
-**The obvious total field is the current page's length, not the grand total.** It cannot detect emptiness and it cannot detect truncation. The grand total is only in a response header. Both readers key the empty case on the accumulated status count across every page.
+Gitea answers success when a label is attached by a name that does not exist, and the issue stays as it was. A state change would silently not happen. So the adapter looks up the id of each label and attaches by id. An error in the lookup is then visible.
 
-**The route paginates, and a single-request read is a correctness bug.** A failing status ordered onto a later page reads as passing to both the CI-failure reaction and the auto-merge CI gate. Both readers walk every page through the shared page-number paginator up to the package's page ceiling and log a warning on reaching it.
+### Labels are removed by id
 
-**The top-level aggregate state lies about a commit with no CI**, reporting pending where nothing ran. Trusting it would hold auto-merge forever on a repository without CI. Both readers compute the aggregate from the per-status entries instead, and both go through the same shared merge gate so one forge cannot answer "is CI green" two different ways.
+The route does not take a name, and the status of its refusal changes between versions. The id comes from the issue's own labels and not from the labels of the repository, because a label of the organization is on the issue but not in the repository's list.
 
-The per-status field name for a single entry differs from the top-level aggregate field name. Conflating them is easy and silent.
+The deletion answers 204 without the labels, and a label that vanished in between gives 404 or 422, depending on the version. The [confirming read](trackers/tracker-writes.md#a-success-is-confirmed-never-assumed) settles each case.
 
-**`skipped` is a finished state.** Both the CI provider and the merge gate read it as completed and skipped, so a skipped job neither fails a commit nor holds it unfinished.
+### Missing labels are created
 
-## Required status contexts
+The adapter creates a label that it needs and that the repository lacks, in lower case and with a fixed gray color. Gitea refuses a label without a color. GitHub needs no such step in its adapter, because there a name is passed on as it is.
 
-The branch route that carries the required approvals also carries `enable_status_check` and `status_check_contexts`, and `FetchPullRequestChecks` reads the required checks from there. The entries are patterns: `*` matches any characters, `/` included, and `?` matches one. A pattern that uses other glob syntax, a refused or not-found branch read, or an empty base branch marks the required list as unread, so every check counts as required.
+Read all pages of the repository's labels first. A label on a later page would otherwise be created a second time.
 
-A pattern counts as reported when any status context matches it, one named in `ignore_checks` included, and an `ignore_checks` name equal to a pattern removes the pattern. A refused status read is reported as needing the `read:repository` scope.
+### Organization labels need a scope
 
-## Pagination is not uniform across routes
+The [check for missing labels](trackers/label-states.md#the-check-for-missing-labels) also reads the labels of the organization that owns the repository.
 
-Three different shapes coexist, and picking the wrong helper truncates results without erroring:
+- A token without `read:organization` gets a 403, even when the owner is a person, because Gitea checks the scope before the owner. The adapter then checks the labels of the repository alone. Only when one of the checked names is missing there does it log the warning `organization labels not readable, checking configured labels against repository labels only`.
+- With the scope, a person's repository gives 404, which means "no organization labels".
+- A 401 or any other failure ends the check with a warning.
 
-- The tracker issue routes emit a standard `Link` header; the link-following paginator is correct there.
-- The reviews, review-comments, and timeline routes emit **no** `Link` header. The link-following paginator stops at the first response without one, which would silently truncate a multi-page read to page one. These go through the page-number paginator, wrapped by the package's own helper so the parameter names, the page ceiling, and the conversion to the SCM error boundary are pinned in one place.
-- The per-issue comments route is unpaginated and returns the whole list in one response, ignoring any page-size parameter.
+## Comments and write access
 
-The comments route takes a `since` filter, which the change read uses. The server compares the comment's update time at whole seconds and includes the boundary second, so the point is truncated to the second and a comment updated in that second is read again. The filtered result stays in creation order.
+**Comments.** The route returns all comments of an issue in one answer and ignores a page size. Its `since` filter works on the update time in whole seconds and includes the second it names. The change read therefore cuts its point to the second and reads that second again.
 
-The instance clamps the requested page size to its own configured maximum, which an operator can lower, so never assume the size you asked for is the size you got; iterate on the pagination signal.
+**Who can write.** The adapter reads the repository's list of assignees and looks for the author's login, ignoring letter case. The other routes do not answer the question:
 
-Because the timeline is oldest-first and read forward to the cap, an unusually long timeline truncates its *newest* entries, which is exactly where a label command lives. The adapter warns on reaching the cap.
+- The route for a collaborator's permission answers only for administrators and for the account itself. Everybody else gets 403, whatever the scope. It also leaves out rights that a team has on one part of the repository.
+- The list of collaborators gives no level, and teams can be read only by an owner of the organization.
+- `/assignees/{assignee}` also accepts accounts that may only read pull requests.
 
-## Writes
+The list holds accounts with write access and the person who owns the repository. In an organization it also holds members of teams that may read issues or pull requests without writing, so the answer is too generous there. A site administrator without a role in the repository is missing. The behavior in an organization was read from Gitea's source, because the lab has no organization.
 
-The merge route returns success with an empty body: there is no merge commit SHA to report back, so a successful merge result carries a true flag and an empty SHA.
+A 404 means that the repository is not readable. It is an error and never a refusal of the author.
 
-An already-merged pull request and a stale expected-head SHA are both rejections, distinguished by status. The adapter deliberately does **not** match on the rejection's wording. It re-reads the pull request after a rejection and reports already-merged only when the re-read says merged. Gating on observed state rather than phrasing survives a reworded message and never misfires on a stale-head race. Status-based promotion to a merge conflict is applied on the merge write path only, so the same statuses on any other route keep their own class.
+## Reviews
 
-Gitea's own delete-branch-after-merge and merge-when-checks-succeed options stay unused: Sortie keeps the two-step merge-then-delete flow and gates CI itself.
+### The review decision is composed
 
-Branch names are percent-encoded, slashes included. Deleting an already-absent branch is a not-found error that the caller treats as a successful no-op.
+Gitea has no summary of the reviews. The adapter builds the facts from several reads, and the [shared rule](trackers/forge-adapters.md#decisions-no-adapter-makes-itself) decides:
 
-## Comment author write access reads the assignee list
+- The latest approval or change request of each reviewer counts. Gitea calls the latter `REQUEST_CHANGES`. Dismissed reviews and plain comments are left out. The comments of a dismissed review are not passed on either.
+- The branch route gives `required_approvals` of the base branch. The rule is not met while fewer reviewers than that have an official approval as their latest review. A 404 means that no approval is required. Any other failure fails the read, and so does a value that is not an integer.
+- A requested reviewer counts only when nothing above applies. It means "review requested", which is no wait for a required approval.
 
-**The collaborator permission route cannot answer for another account.** It answers only a site administrator, a repository administrator, or the account asked about; a token whose account can write but does not administer gets `403` for every other login, and no token scope changes that, because scopes only narrow. It also reports one repository-wide level that no per-unit team grant raises, so a member of a team with write on code and issues reads as `read` or `none`. The collaborator list and check report membership without a level, and team membership needs an organization owner.
+An outdated approval counts, as it does for Gitea itself. Gitea has a setting to ignore it, but only administrators can read that setting.
 
-**The issue-assignee list is the substitute.** Any account that can read the repository may read it, and the lookup grants a login that appears in it, matched whole and ignoring letter case. The login is never sent. The list is one unpaginated array of active accounts. It holds the accounts whose access level is write or above, the owner of a repository a user owns, and, on an organization repository, members of the repository's teams that can read issues or pull requests, so team members below write count as granted there. A site administrator who holds no collaboration or team on the repository is absent.
+**A review with an unreadable time fails the read**, if it could change the decision. The order of reviews depends on the time. A substitute value could let an old approval win over the change request that replaced it.
 
-**Its `404` is a failure.** The list is read for the repository, not for the author, so a `404` means the repository is not readable, and the lookup returns it as an error instead of refusing. A `403` from a scoped token without repository read arrives as an auth error. The token needs `read:repository` or `write:repository`.
+### Positions of a comment are line numbers
 
-**The single-account assignee route cannot replace the list.** `GET /repos/{owner}/{repo}/assignees/{assignee}` also counts any account that may read pull requests, so it would grant accounts the list refuses.
+A review comment has a `position` and an `original_position`. Both are line numbers in the file and not offsets in the diff. The first belongs to the new side, the second to the old side, and the side without the comment has `0`. The adapter takes the new side when it is above zero, then the old side, then zero. Comments without a position, or outside the diff, exist and are kept.
 
-**Unobserved.** The list on an organization repository is read from the source, because the lab has no organization.
+**A new side of zero does not mean "outdated".** Every comment on the old side has it from the start.
 
-## The auto-merge scope preflight cannot verify a scope
+### Nothing shows that a comment is outdated
 
-Gitea exposes no scope introspection: no rate-limit endpoint, no scopes response header, and a token's own scopes appear only inside the body of a rejection on a write call. The repository permissions block reports the token *owner's role*, not the token's scope: a read-only token owned by a repository admin still reports push access. And there is one coarse write scope covering both merge and branch delete, with no contents/pull-request split, so the "requires contents" argument is accepted and inert.
+Gitea knows it internally but does not send it, so the adapter never marks a comment as outdated. These fields look like a substitute and are none:
 
-The preflight is therefore layered rather than authoritative: fail open with the "unable to verify" sentinel so auto-merge proceeds, add a user-role push gate that catches a wrong-owner or read-only-collaborator token, and rewrite the runtime rejection on the first write so it names the scope the operator has to grant. If you extend this, keep the fail-open arm. Turning an unverifiable check into a hard failure blocks every correctly configured deployment.
+- The commit of a comment. On the new side it is the commit that last changed the line, and on the old side the head at the time of writing. Neither follows a push.
+- `stale` of a review. Any push sets it, whatever the push changed.
+- The update time. It moves for an edit of the text too.
 
-## No rate limiting, no conditional requests
+Each of them would drop comments that are still valid.
 
-Gitea ships no built-in API rate limiting and sends no rate-limit headers, so there is no budget accounting to do; the self-hosted instance's capacity is the budget and poll cadence is the only pressure control. A reverse proxy in front of the instance may still inject a rate-limit rejection, which the adapter classifies as an API error and logs the retry hint from, leaving backoff to the orchestrator.
+## Mergeability is one boolean
 
-It also sends no `ETag`, so the GitHub adapter's conditional-request cache has nothing to key on here. Do not port it.
+`mergeable` is true or false, without a reason and without "still computing". A draft is `blocked`, a mergeable pull request is `clean`, and everything else is `unknown`. A conflict and a check that is still running look the same, and no other field separates them.
 
-## Configuration and offline validate parity
+So [auto-merge](reactions/auto-merge.md) waits on a conflict, and the [merge conflict reaction](reactions/merge-conflict.md#when-a-conflict-is-known) never starts a run on Gitea.
 
-The endpoint is required (there is no default host), and every constructor parses it through the shared endpoint parser before building a client. Three things about that are load-bearing:
+## The merge call
 
-- The parser's own error text would quote the whole raw URL, which for a `scheme://user:secret@host` endpoint names the credential in the failure message. Every constructor's message carries the redacted form instead.
-- An unbracketed IPv6 host, exactly the form a self-hosted address takes in `ip addr` output, fails to parse. Surfacing that as a configuration error at startup rather than as a transport failure on the first request is intentional.
-- The three constructors do not always see the same value. The resolver copies the `gitea` extensions block into the CI provider's and SCM adapter's config before falling back to the tracker endpoint, so an extensions-level endpoint override wins for those two surfaces. Offline `sortie validate` inspects only the tracker endpoint and never sees the override. That is why the guard lives in each constructor and not in the validate hook alone: a tracker endpoint that validates offline says nothing about what the other two surfaces construct against.
+- A successful merge answers without a body, so the result has no commit.
+- The head commit that Sortie saw is sent along, and a pull request that moved is refused with 409. An already merged one is refused with 405.
+- Sortie deletes the branch and waits for checks itself. Gitea's own options for both stay unused.
+- Branch names are encoded, slashes included.
 
-The validate hook decides its verdict from the same parser call the constructors make, so the offline verdict cannot drift from the construction verdict. The same holds for `query_filter`: construction and validate run the same parser. `query_filter` here is a URL query fragment merged into the issue list request; keys the adapter owns are rejected outright, unrecognized keys pass through with a warning.
+## Commit statuses
 
-Construction runs two preflights, a credential and identity check and a repository check, because Gitea's not-found body cannot distinguish a missing repository from a missing issue. Without the repository preflight, a mistyped project surfaces as a not-found on every subsequent call with no hint where the blame belongs. Transient failures retry with a bounded backoff; auth and not-found failures fail construction immediately.
+Gitea has no check runs. The commit status is the only source for checks, for the CI reactions and for the merge alike.
 
-## What to verify, and what a lab cannot show you
+- **`state` at the top is wrong for a commit without CI.** It says `pending` although nothing ran. The adapter counts the statuses itself.
+- **`total_count` is the length of the page**, not the total. Only a header has the total.
+- **Read every page.** A failure on a later page would otherwise read as passing.
+- **The field of one status is `status`**, while the one at the top is `state`. They are easy to confuse.
 
-The integration suite is env-gated behind a single `SORTIE_GITEA_TEST=1` and runs against a throwaway container the job boots and seeds itself, so no repository secret carries a Gitea credential and no state survives a run. Without the gate every test skips cleanly. Fixture-dependent tests skip with a message naming the missing fixture, so a partially seeded lab reports skips rather than failures.
+| Gitea's status | Check |
+| --- | --- |
+| `success` | Passed |
+| `failure`, `error` | Failed |
+| `warning` | Finished, does not fail |
+| `skipped` | Finished, skipped |
+| `pending`, anything else | Not finished |
 
-**Test prerequisite: the token needs three scopes.** The provisioning script mints issue write, repository write, and user read, and a developer pointing the suite at a hand-made token needs the same set. The mapping is not obvious from the operation list: issue write covers the entire tracker surface including creating a label, repository write is the single coarse scope covering both the merge and the branch delete (there is no contents and pull-request split to grant separately), and user read exists only for the credential-and-identity preflight. Scopes come in read and write variants per category with write implying read, so granting the read variants alongside is redundant rather than safer. A token short of any of the three fails at construction rather than at an assertion, because the preflights run before the first call the test makes: the symptom is every test in the package erroring identically, not one test failing.
+The log excerpt is made from the description and the link of the status. The adapter never opens the link, because it leads to a server that Sortie has no reason to trust.
 
-Provisioning notes worth keeping:
+### Required checks
 
-- A freshly created admin-made user is forced into a password-change state that blocks token creation unless the create command explicitly disables it.
-- Gitea forbids a changes-requested self-review, so the reviewer and the allowlisted bot user must both differ from the pull request author.
-- The seed needs a commit carrying more statuses than fit on one page, or the combined-status pagination bug reappears untested.
+The branch route also carries the patterns of the required checks. Which patterns the adapter understands is in [handoff-hold-checks.md](orchestration/handoff-hold-checks.md#which-checks-count). One with `[`, `]`, `{`, `}`, or a backslash marks the [list as unread](trackers/forge-adapters.md#a-refusal-is-not-an-outage), unless `ignore_checks` names exactly this pattern.
 
-What the lab cannot show you: a lab that runs no CI only ever produces two of the declared per-status values, so the remaining ones are exercised by fixtures and by the fold-unknown-to-pending rule rather than observed. Bot classification is allowlist-only here because Gitea users carry no platform bot marker at all, so the changes-requested read cannot exclude a bot-authored review the way the GitHub adapter can.
+A pattern counts as reported when any status matches it, one in `ignore_checks` included. An entry of `ignore_checks` that equals a pattern removes the pattern. A refused read of the statuses names `read:repository`.
 
-Forgejo and Codeberg are Gitea forks that keep the same API base path, auth header, and pagination model, and the adapter deliberately targets the portable subset (issue and comment routes, id-based label operations, link pagination) so they work behind the same `gitea` kind. That compatibility is a design argument, not a tested one. The forks have diverged on at least the label routes, and the shared surface narrows with every release on either side. Treat a Forgejo deployment as unverified until the gated suite runs against one.
+## Paging differs between routes
 
-Webhooks are the one reaction surface with no implementation here: every read above is poll-based.
+| Routes | Paging |
+| --- | --- |
+| Issues, labels of the repository, dependencies | `Link` header |
+| Reviews, review comments, timeline, commit statuses, labels of an issue | By page number. Most send **no** `Link` header, and a loop that follows it stops after the first page. |
+| Comments of an issue | None, everything in one answer |
 
-## Where to get the facts
+The server can lower the page size, so do not expect the size you asked for.
 
-Do not take route shapes, parameter lists, enum values, or status codes from this document; it deliberately does not carry them. In order of authority:
+The timeline holds the label events of a pull request and is read from the oldest entry. At the page limit the newest entries are missing, and a label command is one of them. The adapter warns when this happens.
 
-1. **The instance's own OpenAPI description**, served by every Gitea deployment. It self-reports the release it belongs to and is the only source that matches the box you are actually talking to. Read it before trusting anything else.
-2. **A live probe against the lab, carrying the token the adapter carries.** Several documented behaviors are contradicted by the instance (the `labels` filter's semantics are the standing example), so the instance wins over the description when they disagree.
-3. **docs.gitea.com**, reachable through Context7, for auth schemes, the scope taxonomy, pagination, and configuration keys.
-4. **Upstream source at the tag the instance reports**, for anything about a mechanism rather than a wire shape. The blame-versus-head behavior of a review comment's commit id, and the existence of an invalidation field that never reaches the wire, are both only visible there.
+## Errors and limits
 
-When a question is "what values can this field take", the answer is to introspect the instance and to fold anything unrecognized into the safe verdict, not to enumerate.
+Gitea answers with `{"message", "url"}`, and only the message is used. A 423 means a locked or archived repository. The error kinds are in the [tracker contract](trackers/tracker-contract.md#http-statuses).
+
+Gitea has no rate limit of its own. A 429 comes from a proxy in front of it. Gitea sends no `ETag` either, so the conditional requests of the GitHub adapter have nothing to work with here.
+
+## Testing a change
+
+The live suite runs with `SORTIE_GITEA_TEST=1` and is skipped without it. `scripts/gitea-integration-provision.sh` starts a container, fills it, and prints the variables, so no stored credential is needed. A test whose data is missing is skipped with a message.
+
+A token made by hand needs the [scopes above](#token-scopes). When every test fails in the same way at the start, the token may not read the user or the repository.
+
+These properties of the test data are easy to lose:
+
+- A user made by an administrator must change the password before a token can be made. The create command has to switch this off.
+- Gitea refuses a change request on one's own pull request. The reviewer and the bot are therefore accounts of their own.
+- One commit needs more statuses than fit on a page.
+
+**What the lab does not show.** Without a CI system it produces only some of the status values. The others are covered by unit tests. It has no organization.
+
+For routes, fields, and values, ask the OpenAPI description of the server itself. It fits the version in front of you. Where a request shows something else, as with the `labels` filter, the request is right.

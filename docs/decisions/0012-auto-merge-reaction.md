@@ -104,14 +104,14 @@ Operators who decline the scope escalation retain previous behavior unchanged; a
 - **Mock surface grows.** Test doubles that satisfy `SCMAdapter` must implement five additional methods. Existing fakes in `internal/scm/github/` and any mocks in `internal/orchestrator/` gain stub implementations.
 - **Scope escalation is a real operational change.** Operators who previously enabled only read-driven reactions retain read-only tokens; enabling auto-merge requires upgrading the token. Startup validation surfaces this clearly, but the upgrade itself is the operator's action and cannot be hidden.
 - **`ErrSCMConflict` requires consumer awareness.** Code paths that handle SCM errors must add a switch arm for the new kind. Falling through to the `ErrSCMAPI` arm degrades merge idempotency silently: the "already merged" case would be treated as a retryable error.
-- **Architecture digest revision required.** Section 1 (Primary Components) and the Section 11B label must be updated when this ADR is accepted. The change is mechanical but must not be forgotten; otherwise the digest contradicts the code.
+- **Architecture digest revision required.** The Primary Components section and the PR Review Comment Feedback Contract label must be updated when this ADR is accepted. The change is mechanical but must not be forgotten; otherwise the digest contradicts the code.
 
 ## Confirmation
 
 The decision is validated when all of the following hold:
 
 1. `internal/domain/scm.go` exposes six methods (`FetchPendingReviews` plus the five new) and six error kinds (`ErrSCMTransport`, `ErrSCMAuth`, `ErrSCMAPI`, `ErrSCMNotFound`, `ErrSCMPayload`, `ErrSCMConflict`).
-2. The architecture digest Section 1 entry for SCM Adapter reads "Read-write multi-method adapter" and lists the six methods.
+2. The architecture digest Primary Components entry for SCM Adapter reads "Read-write multi-method adapter" and lists the six methods.
 3. `internal/scm/github/merge.go` implements the five new methods and maps HTTP 405 and HTTP 409 to `ErrSCMConflict`.
 4. The orchestrator validates write-scope availability at startup and refuses to attempt merges when the validation fails. Validation failure is observable in logs at process start, not only on the first merge attempt.
 5. Consumers of `SCMAdapter` in `internal/orchestrator/` handle `ErrSCMConflict` distinct from `ErrSCMAPI`. The 409 "already merged" case is treated as success; 405 method-not-allowed and 409 head-SHA-mismatch cases re-enqueue.

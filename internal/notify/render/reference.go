@@ -139,6 +139,7 @@ func ReferencePage() []byte {
 	page.WriteString("An event whose facts take variant shapes also offers `case`, whose closed set is the case names of the event.\n\n")
 	page.WriteString("## Operator-only values\n\nThe operator view of `slack`, `telegram`, and `discord` adds the object `run`. The public view of `tracker_comment` never holds it.\n\n")
 	writeValueTable(&page, []contractValue{runValue})
+	page.WriteString("No dispatch produces an escalation event, `auto_merge.merged`, `budget.held`, or `handoff.held`.\n\n")
 	page.WriteString("## Events\n\n")
 	for _, e := range contractEvents {
 		writeEvent(&page, e)

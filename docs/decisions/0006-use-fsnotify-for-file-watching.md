@@ -8,7 +8,7 @@ decision-makers: Serghei Iakovlev
 
 ## Context and Problem Statement
 
-The orchestrator must detect changes to `WORKFLOW.md` at runtime and reload configuration without a process restart (Section 6.2 — dynamic reload semantics). When a reload fails, the last known-good configuration must be retained and an error logged.
+The orchestrator must detect changes to `WORKFLOW.md` at runtime and reload configuration without a process restart ([dynamic reload](../configuration/loading-and-reload.md#reload-while-sortie-runs)). When a reload fails, the last known-good configuration must be retained and an error logged.
 
 The detection mechanism must work reliably across the editors and save patterns used in practice — including the atomic write (write-to-temp + rename) strategy used by Vim, Emacs, most JetBrains IDEs, and VS Code.
 

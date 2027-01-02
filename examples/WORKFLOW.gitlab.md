@@ -115,7 +115,7 @@ its base branch {{ .merge_conflict.base }}. Resolve them now:
 Before making changes, read:
 
 - `AGENTS.md` for build commands and project boundaries
-- `docs/architecture.md` for the relevant specification section
+- The project documentation that covers the task
 - Any existing tests in the area you are modifying
 
 ## Rules
