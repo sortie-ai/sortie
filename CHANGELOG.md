@@ -13,7 +13,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Scripts can act in your name, with at most your role, through personal API tokens that you create in the API or with `sortie admin personal-token` on the machine that runs Sortie. ([#1759](https://github.com/sortie-ai/sortie/issues/1759))
 - Service accounts and their API tokens can be part of a Helm, Terraform, or GitOps deployment, declared under `access` in the workflow file with the secrets kept in environment variables or files. A replaced secret takes effect at the next restart. ([#1761](https://github.com/sortie-ai/sortie/issues/1761))
 - The lists of API tokens, in the API, in `sortie admin`, and in the dashboard, now show when each token was created, so you can find the ones that are due for replacement. ([#1805](https://github.com/sortie-ai/sortie/issues/1805))
-- You can now read what every field, parameter, and status value of the JSON API means in `openapi.json`, including its unit and when it is `null` or absent.
 - Administrators can now manage people, service accounts, and the API tokens of service accounts in the dashboard. ([#1760](https://github.com/sortie-ai/sortie/issues/1760))
 
 ### Changed
