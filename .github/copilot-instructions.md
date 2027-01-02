@@ -71,7 +71,7 @@ test and test-support code (_test.go files, agenttest, tools/qualify) -> waittes
 ## 8. Configuration & template safety
 
 - `text/template` always with `Option("missingkey=error")` (strict mode).
-- Template data map: `attempt` is explicitly `nil` on first run, never absent.
+- Template data map: `attempt` is `0` on the first run, never absent.
 - Failed config reload retains last known-good and emits an error; never silently succeeds.
 - Reads of `Manager.currentConfig`/`currentPrompt` hold the appropriate lock.
 
